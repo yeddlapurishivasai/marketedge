@@ -1,0 +1,186 @@
+import { Fragment, useState, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
+import type {
+  PortfolioCommand, PortfolioDetail, PortfolioPosition, PortfolioSummary, PortfolioWatchItem,
+} from '../portfoliosApi';
+import { displayNumber, displayTime, isActiveWatchItem, isOpenPosition, isPendingCommand, moneyFormatter, pnlTone, positionReturn, riskShareOfEquity, stopDistance } from '../portfolioDisplay';
+
+const riskHelp = 'Swing positions only: estimated loss from entry if filled at the stop, including entry and estimated exit fees. Gaps can produce a larger loss. Agent collateral is not a stop or a loss limit.';
+
+function ProfitValue({ value, currency }: { value: number | null; currency: string }) {
+  const tone = pnlTone(value);
+  return <span className={`portfolio-pnl is-${tone}`}>
+    {tone === 'gain' && '+'}{value == null ? '—' : moneyFormatter(currency)(value)}
+  </span>;
+}
+
+export function PortfolioMetrics({ portfolio, capital }: { portfolio: PortfolioSummary; capital?: ReactNode }) {
+  const money = moneyFormatter(portfolio.currency);
+  const totalPnl = portfolio.equity == null ? null : Number((portfolio.equity - portfolio.contributedCapital).toFixed(6));
+  const riskShare = riskShareOfEquity(portfolio.totalOpenRiskAmount, portfolio.equity);
+  return <dl className="portfolio-metrics" aria-label="Portfolio balances and performance">
+    {capital}
+    <div className="portfolio-metric-equity"><dt>Portfolio equity</dt><dd>{portfolio.equity == null ? 'Unavailable' : money(portfolio.equity)}</dd>
+      <dd className="portfolio-metric-note">{portfolio.equity == null ? 'Position marks unavailable' : 'Cash + marked holdings'}</dd></div>
+    <div><dt>Total P&L</dt>
+      <dd><ProfitValue value={totalPnl} currency={portfolio.currency} /></dd>
+      <dd className="portfolio-metric-note">Realized <ProfitValue value={portfolio.realizedPnl} currency={portfolio.currency} /></dd>
+    </div>
+    <div><dt>Available cash</dt><dd>{money(portfolio.cash)}</dd><dd className="portfolio-metric-note">Unallocated cash</dd></div>
+    <div className="portfolio-risk-metric" title={riskHelp}><dt>{portfolio.agentReservedCapital > 0 ? 'Swing risk at stop' : 'Total open risk'}</dt><dd>{money(portfolio.totalOpenRiskAmount)}</dd>
+      <dd className="portfolio-metric-note">{riskShare != null ? `${riskShare} of equity` : 'At current stops'} · incl. fees</dd>
+      {portfolio.agentReservedCapital > 0 && <dd className="portfolio-metric-note">Agent collateral: {money(portfolio.agentReservedCapital)}</dd>}
+      {portfolio.hasUnboundedOpenRisk && <dd className="portfolio-metric-note">Open short losses can exceed collateral.</dd>}</div>
+  </dl>;
+}
+
+function HistoryTable({ id, title, empty, columns, children, implicitTitle }: {
+  id: string;
+  title: string;
+  empty: string;
+  columns: string[];
+  children: ReactNode[];
+  implicitTitle?: boolean;
+}) {
+  return <section className="card portfolio-panel" aria-labelledby={`${id}-title`} id={id}>
+    <h2 id={`${id}-title`} className={implicitTitle ? 'portfolio-visually-hidden' : undefined}>{title}</h2>
+    {children.length ? <div className="table-scroll portfolio-table-scroll" tabIndex={0} role="region" aria-labelledby={`${id}-title`}>
+      <table className="table" aria-labelledby={`${id}-title`}>
+        <thead><tr>{columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div> : <p className="portfolio-muted">{empty}</p>}
+  </section>;
+}
+
+interface HistoryProps {
+  view: 'positions' | 'watchlist' | 'activity';
+  detail: PortfolioDetail;
+  disabled: boolean;
+  onRemoveWatchItem: (item: PortfolioWatchItem) => void;
+  onClosePosition: (position: PortfolioPosition) => void;
+  onVoidPosition: (position: PortfolioPosition) => void;
+  onCancelCommand: (command: PortfolioCommand) => void;
+}
+
+export function PortfolioHistory({
+  view, detail, disabled, onRemoveWatchItem, onClosePosition, onVoidPosition, onCancelCommand,
+}: HistoryProps) {
+  const editable = !detail.portfolio.archived;
+  const money = moneyFormatter(detail.portfolio.currency);
+  const columns = (headings: string[]) => editable ? [...headings, 'Actions'] : headings;
+  const pendingPositions = new Set(detail.commands.filter(command => isPendingCommand(command.status)).map(command => String(command.positionId)));
+  const tickers = new Map(detail.positions.map(position => [String(position.id), position.ticker]));
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  function disclosure(key: string, ticker: string) {
+    const show = expanded === key;
+    return <button type="button" className="portfolio-disclosure" aria-expanded={show} aria-controls={key}
+      aria-label={`${show ? 'Hide' : 'Show'} ${ticker} details`} onClick={() => setExpanded(show ? null : key)}>
+      <ChevronDown size={16} aria-hidden="true" />
+    </button>;
+  }
+
+  return <>
+    {view === 'positions' && <>
+    <HistoryTable id="portfolio-positions" title="Positions" empty="No positions yet." implicitTitle
+      columns={['Instrument', 'Entry', 'Last price', 'Stop / risk', 'P&L', 'Details']}>
+      {detail.positions.map(position => {
+        const pending = pendingPositions.has(String(position.id));
+        const open = isOpenPosition(position.status);
+        const agent = position.origin === 'agent';
+        const units = position.quantity * (agent ? position.contractMultiplier : 1);
+        const swingPnl = position.lastPrice == null ? null : Number(((position.lastPrice - position.entry) * position.quantity).toFixed(6));
+        const pnl = open ? (agent ? position.unrealizedPnl : swingPnl) : position.realizedPnl;
+        const returnText = positionReturn(pnl, position.entry, units);
+        const derivative = agent && position.instrumentType !== 'stock';
+        const size = derivative
+          ? `${displayNumber(position.quantity)} ${position.instrumentType} ${position.quantity === 1 ? 'contract' : 'contracts'} × ${displayNumber(position.contractMultiplier)}`
+          : `${displayNumber(position.quantity)} ${position.quantity === 1 ? 'share' : 'shares'}`;
+        const key = `position-detail-${position.id}`;
+        return <Fragment key={key}><tr>
+          <th scope="row">{position.ticker}<small>{agent && `${position.direction} · `}{size} · {pending ? 'Close pending' : position.status}</small>
+            <small className="portfolio-narrow-mark">Last {money(position.lastPrice)}</small></th>
+          <td>{money(position.entry)}</td><td>{money(position.lastPrice)}</td>
+          {agent ? <td>No Swing stop<small>Entry collateral {money(position.entryCost)}</small></td> : <td>{open ? money(position.currentStop) : '—'}
+            {open && <small className="portfolio-stop-distance">{stopDistance(position.currentStop, position.lastPrice)}</small>}
+            <small title={riskHelp}>{open ? 'Risk' : 'Initial risk'} {money(open ? position.openRiskAmount : position.initialRiskAmount)}</small></td>}
+          <td><ProfitValue value={pnl} currency={detail.portfolio.currency} />
+            <small className={`portfolio-return portfolio-pnl is-${pnlTone(pnl)}`}
+              title={open ? 'Unrealized return on entry value, before fees' : 'Realized return on entry value'}>{returnText}</small></td>
+          <td>{disclosure(key, position.ticker)}</td>
+        </tr><tr id={key} hidden={expanded !== key} className="portfolio-expanded-row"><td colSpan={6}>
+          <dl className="portfolio-row-facts">
+            <div><dt>Entry</dt><dd>{money(position.entry)}</dd></div>
+            {agent ? <>
+              <div><dt>Managed by</dt><dd>Claw</dd></div>
+              <div><dt>Instrument / side</dt><dd>{position.instrumentType} / {position.direction}</dd></div>
+              <div><dt>Entry collateral</dt><dd>{money(position.entryCost)}{position.direction === 'short' && ' · not a loss limit'}</dd></div>
+            </> : <>
+              <div><dt>Initial stop</dt><dd>{money(position.initialStop)}</dd></div>
+              <div><dt>{open ? 'Current stop' : 'Last recorded stop'}</dt><dd>{money(position.currentStop)}</dd></div>
+              <div title={riskHelp}><dt>Initial trade risk</dt><dd>{money(position.initialRiskAmount)}</dd></div>
+              <div title={riskHelp}><dt>Open risk at stop</dt><dd>{money(position.openRiskAmount)}</dd></div>
+            </>}
+            <div><dt>Last mark</dt><dd>{[position.source, position.markAt && displayTime(position.markAt)].filter(Boolean).join(' · ') || 'Unavailable'}</dd></div>
+            <div><dt>{open ? 'Unrealized P&L · before fees' : 'Realized P&L'}</dt><dd><ProfitValue value={pnl} currency={detail.portfolio.currency} /></dd></div>
+            <div><dt>Return on entry value</dt><dd>{returnText}</dd></div>
+          </dl>
+          {editable && open && <div className="portfolio-row-actions">
+              <button type="button" className="btn btn-outline btn-sm" aria-label={`${agent ? 'Record simulated close' : 'Request close'} for ${position.ticker}`}
+                disabled={disabled || pending} onClick={() => onClosePosition(position)}>{agent ? 'Record simulated close' : 'Request close'}</button>
+              <button type="button" className="btn btn-outline btn-sm" aria-label={`Void ${position.ticker} position`}
+                disabled={disabled} onClick={() => onVoidPosition(position)}>Void</button>
+          </div>}
+        </td></tr></Fragment>;
+      })}
+    </HistoryTable>
+    <HistoryTable id="portfolio-commands" title="Close requests" empty="No close requests yet."
+      columns={columns(['Position', 'Status', 'Requested at'])}>
+      {detail.commands.map(command => <tr key={command.id}>
+        <th scope="row">{tickers.get(String(command.positionId)) ?? command.positionId}</th>
+        <td>{command.status}</td><td>{displayTime(command.at)}</td>
+        {editable && <td>{isPendingCommand(command.status)
+          ? <button type="button" className="btn btn-outline btn-sm" aria-label={`Cancel close command ${command.id}`}
+              disabled={disabled} onClick={() => onCancelCommand(command)}>Cancel request</button>
+          : '—'}</td>}
+      </tr>)}
+    </HistoryTable>
+    </>}
+    {view === 'watchlist' &&
+    <HistoryTable id="portfolio-watchlist" title="Watchlist" empty="No watchlist setups yet." implicitTitle
+      columns={['Instrument', 'Confidence', 'Trigger', 'Max entry', 'Details']}>
+      {detail.watchlist.map(item => {
+        const key = `watch-detail-${item.id}`;
+        return <Fragment key={key}><tr>
+          <th scope="row">{item.ticker}<small>Rank {item.rank} · {item.status}</small></th><td>{displayNumber(item.confidence)} / 100</td>
+          <td>{money(item.trigger)}</td><td>{money(item.maxEntry)}</td><td>{disclosure(key, item.ticker)}</td>
+        </tr><tr id={key} hidden={expanded !== key} className="portfolio-expanded-row"><td colSpan={5}>
+          <dl className="portfolio-row-facts">
+            <div><dt>Confidence</dt><dd>{displayNumber(item.confidence)} / 100</dd></div>
+            <div><dt>Stop</dt><dd>{money(item.stop)}</dd></div><div><dt>Max shares</dt><dd>{displayNumber(item.maxQuantity)}</dd></div>
+            <div><dt>Target session</dt><dd>{item.targetSession || '—'}</dd></div><div><dt>First session</dt><dd>{item.firstSession || '—'}</dd></div>
+            <div><dt>Expires</dt><dd>{item.lastSession || '—'}</dd></div>
+          </dl>
+          <p className="portfolio-setup-notes">{item.reason}</p>
+          {editable && isActiveWatchItem(item.status) && <button type="button" className="btn btn-outline btn-sm" aria-label={`Remove ${item.ticker} from watchlist`}
+            disabled={disabled} onClick={() => onRemoveWatchItem(item)}>Remove</button>}
+        </td></tr></Fragment>;
+      })}
+    </HistoryTable>
+    }
+    {view === 'activity' && <>
+    <HistoryTable id="portfolio-activity" title="Activity" empty="No activity recorded yet." columns={['Time', 'Kind', 'Detail']}>
+      {detail.activity.map(event => <tr key={event.id}>
+        <td>{displayTime(event.at)}</td><td>{event.kind}</td><td className="portfolio-long-cell">{event.detail}</td>
+      </tr>)}
+    </HistoryTable>
+    <HistoryTable id="portfolio-ledger" title="Ledger" empty="No ledger entries yet." columns={['Time', 'Kind', 'Amount', 'Note']}>
+      {detail.ledger.map(entry => <tr key={entry.id}>
+        <td>{displayTime(entry.at)}</td><td>{entry.kind}</td><td>{money(entry.amount)}</td>
+        <td className="portfolio-long-cell">{entry.note || '—'}</td>
+      </tr>)}
+    </HistoryTable>
+    </>}
+  </>;
+}

@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src
+!src/**
+!prompts
+!prompts/long-swing-selection.md
+!python
+!python/yahoo_candles.py
+!python/requirements.txt

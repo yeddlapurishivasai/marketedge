@@ -10,7 +10,39 @@
     <None Include="Scripts\SeedData.sql" />
     <Build Remove="Scripts\PostDeployment.sql" />
     <Build Remove="Scripts\SeedOptionsMarketIndices.sql" />
-    <PostDeploy Include="Scripts\PostDeployment.sql" />
+    <PostDeploy Include="Scripts\PostDeployment.sql" Condition="'$(PortfolioSchemaScope)' == ''" />
     <None Include="Scripts\SeedOptionsMarketIndices.sql" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'Baseline' or '$(PortfolioSchemaScope)' == 'Portfolio'">
+    <PortfolioSchemaFiles Include="Schemas\portfolio.sql;Tables\portfolio\*.sql;Tables\SwingPortfolioContextCertification.sql;Views\SwingPortfolioContextSources.sql;Procedures\SwingPortfolioContext*.sql;Procedures\PortfolioImportExchangeSessions.sql" />
+    <Build Remove="@(PortfolioSchemaFiles)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'Portfolio'">
+    <Build Remove="**\*.sql" />
+    <Build Include="@(PortfolioSchemaFiles)" />
+    <ArtifactReference Include="$(PortfolioBaselineDacpac)">
+      <Private>True</Private>
+    </ArtifactReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'SwingContextBaseline'">
+    <Build Remove="Procedures\SwingPortfolioContextCapture.sql;Procedures\SwingPortfolioContextImport.sql;Procedures\SwingPortfolioContextRead.sql;Procedures\SwingPortfolioContextAvailable.sql" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'SwingContextOnly'">
+    <Build Remove="**\*.sql" />
+    <Build Include="Procedures\SwingPortfolioContextCapture.sql;Procedures\SwingPortfolioContextAvailable.sql" />
+    <ArtifactReference Include="$(PortfolioBaselineDacpac)">
+      <Private>True</Private>
+    </ArtifactReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'PaperPositionsBaseline'">
+    <Build Remove="**\*.sql" />
+    <Build Include="Schemas\portfolio.sql;Tables\portfolio\Core.sql" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'PaperPositionsOnly'">
+    <Build Remove="**\*.sql" />
+    <Build Include="Tables\portfolio\PaperPositions.sql;Tables\portfolio\Ticks.sql" />
+    <ArtifactReference Include="$(PortfolioBaselineDacpac)">
+      <Private>True</Private>
+    </ArtifactReference>
   </ItemGroup>
 </Project>

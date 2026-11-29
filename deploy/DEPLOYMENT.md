@@ -111,6 +111,109 @@ Builds the SQL project (auto-selects the Azure SQL provider) and publishes the s
 .\deploy\deploy-database.ps1 -SeedData
 ```
 
+For an existing Azure SQL database that needs only the new AI portfolio schema, use the
+portfolio-scoped DACPAC. It references the existing schema for compilation but does not publish
+catalog or options objects or run seed scripts. Sign in with an authorized Azure CLI account and
+allowlist only the deployment workstation IP before running:
+
+```powershell
+$report = Join-Path $env:TEMP 'marketedge-portfolio-deploy-report.xml'
+.\deploy\deploy-database.ps1 -UseEntra -PortfolioOnly -RequireAdditive -ReportOnly -ReportPath $report
+# Review the report before applying the same verified scope
+.\deploy\deploy-database.ps1 -UseEntra -PortfolioOnly -RequireAdditive -ReportPath $report
+.\deploy\deploy-api.ps1
+```
+
+The apply command generates a fresh report and blocks any non-create operation or alert. These
+commands leave app settings and the worker unchanged. Azure SQL may normalize `IN` and `BETWEEN`
+when storing check constraint definitions, so a later report can propose dropping and recreating
+equivalent checks. Verify those constraints are present, enabled, and trusted in
+`sys.check_constraints`; do not bypass the create-only guard or republish just to reconcile text.
+
+For an update to the Swing context procedures only:
+
+```powershell
+$report = Join-Path $env:TEMP 'marketedge-swing-context-report.xml'
+.\deploy\deploy-database.ps1 -UseEntra -SwingContextOnly -ReportOnly -ReportPath $report
+.\deploy\deploy-database.ps1 -UseEntra -SwingContextOnly -ReportPath $report
+```
+
+This mode permits only an `Alter` of `dbo.SwingPortfolioContextCapture` and a `Create` or `Alter`
+of `dbo.SwingPortfolioContextAvailable`. It does not run seed scripts, change other database
+objects, or deploy the API. For the available-data workflow, publish these procedures before
+deploying the API that calls them.
+
+#### Existing Swing portfolios → generic paper positions and Swing replay receipts
+
+Use **`-PaperPositionsOnly`**, not a full publish or the create-only `-PortfolioOnly`.
+This mode **only previews**. From the repository root with an already authorized Azure login
+and network path, run:
+
+```powershell
+$out = New-Item -ItemType Directory -Force .\artifacts\positions-previews
+$report = Join-Path $out.FullName ("MarketEdge-" + [guid]::NewGuid().ToString('N') + ".xml")
+.\deploy\deploy-database.ps1 -SqlServer market-edge-dr-sql-server-01.database.windows.net `
+    -DatabaseName MarketEdge -UseEntra -PaperPositionsOnly -ReportOnly -ReportPath $report
+```
+
+Inspect the XML **and its sibling `.sql`**. Both must pass the guard. It accepts the complete
+reviewed legacy upgrade or an exact no-op, never a partial rollout. No seed/pre/post scripts,
+app settings, role memberships, SQL permissions or grant-row updates. Only `PaperPositions.sql`
+and `Ticks.sql` are in the primary package. Other portfolio objects are compile-time references; even the
+unrelated `Portfolios.Enabled` default is outside this rollout.
+
+| Table (`portfolio`) | Intended changes |
+|---|---|
+| `Grants` | Four `NOT NULL BIT` permissions for read/open/close/update, all default `0`. Existing plan/execute grants keep their values. |
+| `Positions` | Widen ticker from 30 to 80 and realized P&L from `decimal(19,6)` to `(28,6)`; add `swing`/`stock`/`long`/`1` defaults. Replace the position values check and open-ticker index (unique for open Swing rows). |
+| `Fills` | Nullable request hash (old fills stay NULL) and unique filtered request index. SQL admits price zero only with `Source='simulated'` and a non-NULL hash; the API additionally requires the direct close operation on an option position. The SQL check alone cannot verify the parent position's instrument. |
+| `CashLedger` | Widen amount from `decimal(19,6)` to `(28,6)`; revise amount check for a zero settlement on a simulated close. |
+| `PositionMarks` | New, empty receipt table keyed by portfolio and request ID, with nonnegative price and a foreign key to the position in the same portfolio. An option update may record a zero mark; that update is not a fill or a cash-ledger event. No legacy marks are manufactured. |
+| `Ticks` | Add nullable `WindowStart` and `ResultJson`, a unique filtered `(PortfolioId, Session, WindowStart)` index for non-NULL windows, and a check for NULL or valid JSON. Preserve historical slot rows and the scheduled-slot index. |
+
+Expected report: **4 Drop** (three named checks and one filtered index), **5 Alter Table**,
+**10 Create** (three replacement checks, three indexes, the marks table with PK, its FK and its price check, and the tick JSON check), zero alerts. No table or column drops.
+`AllowTableRecreation=False` and data-loss blocking remain on. Table names alone can't prove
+the operation is safe: `Test-PaperPositionsPlan.ps1` also compares the complete generated
+SQL with `paper-positions-plan.sql.txt`, including all six `WITH CHECK CHECK` statements.
+Use standalone `DeployReport` and `Script` actions; on Azure, SqlPackage 170.4.83.3's combined
+report/script output omitted the final trust checks. If either check fails, **stop**; do not
+publish the full DACPAC, execute a partial script, or regenerate the allowlist automatically.
+
+**Local rehearsal.** Use a trusted archived *pre-feature* DACPAC containing the complete
+portfolio schema, `sqlcmd`, `sqlpackage` and a localhost SQL Server with Windows authentication.
+The directory passed for evidence must be new. For example, with the archived package from
+the November 28 rehearsal baseline:
+
+```powershell
+.\deploy\tests\Test-PaperPositionsUpgrade.ps1 `
+    -LegacyDacpac .\artifacts\positions-upgrade\legacy.dacpac `
+    -EvidenceDirectory (Join-Path '.\artifacts' ('positions-rehearsal-' + [guid]::NewGuid().ToString('N')))
+```
+
+The harness creates a unique disposable database, inserts fixed representative data (no
+production data), hashes every original column of every portfolio table plus an unrelated
+canary, and executes the checked script in one local transaction. It verifies the hashes,
+linked plan/watch item, open/closed position and fill history, denied new grants, trusted
+constraints and an empty second preview. It drops only the database it created in `finally`.
+
+Rehearsed November 29, 2026 with SqlPackage `170.4.83.3` against the mark- and replay-enabled
+package, including populated morning and afternoon legacy tick slots: all 14 original table digests
+matched, and the second local report had no operations or alerts. The authorized **read-only**
+Azure `MarketEdge` report was byte-identical to the local pre-upgrade report (SHA-256
+`EAF0C21E6A441425B15167008308F1A81540DD05EC357CADE2310802A00E4012`). The corresponding
+production `.sql` passed the same complete-script check. The separately authorized production
+release committed at **2026-11-29 06:32:58 UTC** after verification and cleanup of a same-server
+PITR copy. All 13 original portfolio table projections matched under transaction-held locks;
+the post-commit live preview contained zero operations and zero alerts. No grant values changed.
+
+**Production boundary:** previewing is not approval to apply. Index replacement, decimal
+widening and validating checks may scan/lock populated tables. Re-preview the frozen release
+against the live target before any separately authorized maintenance window. Confirm a tested
+restore/PITR path, control concurrent writes, and require atomic application and post-checks;
+do not grant position rights, deploy the API against a legacy schema, or attempt a destructive
+down-migration as part of this preview.
+
 Typical "fresh database" flow:
 
 ```powershell

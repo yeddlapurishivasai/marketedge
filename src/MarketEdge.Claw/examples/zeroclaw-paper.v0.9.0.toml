@@ -1,0 +1,25 @@
+# Merge into the config of a dedicated ZeroClaw v0.9.0 instance for one portfolio.
+# Replace the path with an absolute host path; use a native executable of that host.
+# Inherit planning-only settings from the launcher or set MCP env via ZeroClaw's
+# secret editor. Do not write real credentials here.
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "marketedge_paper"
+transport = "stdio"
+command = 'C:\MarketEdge\marketedge-swing-shadow.exe'
+args = ["paper-mcp"]
+tool_timeout_secs = 30
+
+[mcp_bundles.marketedge_paper]
+servers = ["marketedge_paper"]
+
+[agents.paper_swing]
+mcp_bundles = ["marketedge_paper"]
+risk_profile = "paper_swing"
+
+[risk_profiles.paper_swing]
+level = "supervised"
+allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan"]
+auto_approve = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan"]

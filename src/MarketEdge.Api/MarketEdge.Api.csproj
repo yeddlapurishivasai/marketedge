@@ -26,6 +26,9 @@
   <ItemGroup>
     <Content Remove="$(SpaRoot)**" />
     <Content Include="Ai\*.skill.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\MarketEdge.Claw\skills\india-swing-watchlist\SKILL.md" Link="Ai\india-swing-watchlist\SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\MarketEdge.Claw\skills\us-swing-watchlist\SKILL.md" Link="Ai\us-swing-watchlist\SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\MarketEdge.Claw\prompts\long-swing-selection.md" Link="Ai\long-swing-selection.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(SpaRoot)**" Exclude="$(SpaRoot)node_modules\**" />
   </ItemGroup>
 

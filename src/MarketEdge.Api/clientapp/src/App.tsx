@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useContext } from 'react';
-import { BrowserRouter, Routes, Route, NavLink, useParams, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Routes, Route, NavLink, useParams, useNavigate } from 'react-router-dom';
 import type { Market, Sector, Stock } from './api';
 import { fetchSectors, fetchStocks, createSector, renameSector, deleteSector, deleteStock, moveStocks } from './api';
 import { formatMarketCap } from './format';
@@ -7,7 +7,7 @@ import { ThemeContext } from './theme';
 import {
   Sun, Moon, ChevronLeft, Search, Plus, Pencil, Trash2,
   ArrowRightLeft, X, TrendingUp, LayoutGrid, BarChart3,
-  IndianRupee, DollarSign, ChevronRight, Activity, Target, Database, Radar, LineChart, Gauge, BrainCircuit
+  IndianRupee, DollarSign, ChevronRight, Activity, Target, Database, Radar, LineChart, Gauge, BrainCircuit, Briefcase
 } from 'lucide-react';
 import JobsPage from './pages/JobsPage';
 import AnalysisPage from './pages/AnalysisPage';
@@ -20,6 +20,7 @@ import BreakoutsPage from './pages/BreakoutsPage';
 import RegimePage, { RegimeBanner } from './pages/RegimePage';
 import AiWorkspacePage from './pages/AiWorkspacePage';
 import OptionsPage from './pages/OptionsPage';
+import { PortfolioDetailPage, PortfoliosPage } from './pages/PortfoliosPage';
 import AuthMenu from './auth/AuthMenu';
 import './styles.css';
 
@@ -99,7 +100,11 @@ function App() {
           <NavBar />
           <Routes>
             <Route path="/" element={<Home />} />
+            <Route path="/portfolios" element={<Navigate to="/" replace />} />
+            <Route path="/portfolios/:portfolioId" element={<PortfolioDetailPage />} />
             <Route path="/:market" element={<MarketMenu />} />
+            <Route path="/:market/portfolios" element={<PortfoliosPage />} />
+            <Route path="/:market/portfolios/:portfolioId" element={<PortfolioDetailPage />} />
             <Route path="/:market/sectors" element={<SectorsPage />} />
             <Route path="/:market/sectors/:sectorId" element={<SectorDetail />} />
             <Route path="/:market/stocks" element={<StocksPage />} />
@@ -168,6 +173,11 @@ function MarketMenu() {
           <div className="menu-card-text"><h3>Index Options</h3><p>NIFTY50 &amp; SENSEX forecasts and hedged alternatives</p></div>
           <ChevronRight size={16} style={{ marginLeft: 'auto' }} />
         </NavLink>}
+        <NavLink to={`/${m}/portfolios`} className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
+          <div className="menu-card-icon analysis"><Briefcase size={22} /></div>
+          <div className="menu-card-text"><h3>Claw Portfolios</h3><p>Simulated portfolios managed by Claw</p></div>
+          <ChevronRight size={16} style={{ color: 'var(--text-muted)', marginLeft: 'auto' }} />
+        </NavLink>
         <div className="menu-card" onClick={() => navigate(`/${m}/sectors`)}>
           <div className="menu-card-icon sectors"><LayoutGrid size={22} /></div>
           <div className="menu-card-text">

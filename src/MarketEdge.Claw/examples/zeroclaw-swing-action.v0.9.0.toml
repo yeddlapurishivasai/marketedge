@@ -1,0 +1,18 @@
+# Example only: merge this child into the SAME portfolio-bound paper_swing agent.
+# Keep its execution identity and feed configuration in its child environment;
+# set MARKETEDGE_PAPER_SWING_ACTIONS=1 only there. No credentials in this file.
+[[mcp.servers]]
+name = "marketedge_swing"
+transport = "stdio"
+command = 'C:\MarketEdge\marketedge-swing-shadow.exe'
+args = ["paper-swing-mcp"]
+tool_timeout_secs = 120
+
+# Extend the existing sections; do NOT create another agent or replace unrelated tools.
+[mcp_bundles.marketedge_paper]
+servers = ["marketedge_paper", "marketedge_swing"]
+
+[risk_profiles.paper_swing]
+level = "supervised"
+allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan", "marketedge_swing__paper_run_swing"]
+auto_approve = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan"]

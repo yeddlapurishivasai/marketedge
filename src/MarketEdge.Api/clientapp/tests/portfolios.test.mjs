@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+import { createElement, Fragment, useState } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import * as jsxRuntime from 'react/jsx-runtime';
+import ts from 'typescript';
+
+function transpile(file, require) {
+  const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const sandbox = { exports: {}, require };
+  vm.runInNewContext(compiled, sandbox);
+  return sandbox.exports;
+}
+
+function loadApi(authFetch) {
+  return transpile('portfoliosApi.ts', id => {
+    assert.equal(id, './api');
+    return { authFetch };
+  });
+}
+
+const portfolio = {
+  id: '36a6c381-67b1-42b0-98ba-657a0e38e766', name: 'Paper Swing', market: 'india',
+  currency: 'INR', strategy: 'long_swing', archived: false, revision: 3,
+  instructions: 'Prefer liquid stocks.', modelAlias: 'configured-model',
+  cash: 10025.375, initialCapital: 12000.25, contributedCapital: 12000.25, equity: null, realizedPnl: -1.375,
+  totalOpenRiskAmount: 3.6315, lastRunAt: null,
+};
+const at = '2026-11-27T13:00:00Z';
+const detail = {
+  portfolio,
+  watchlistPlan: { targetSession: '2026-11-30', publishedAt: at },
+  positions: [
+    { id: 'position-pending', ticker: 'PAPER1', quantity: 1, entry: 20.25, initialStop: 19.2, currentStop: 20,
+      status: 'open', lastPrice: null, markAt: null, source: 'simulation', realizedPnl: null, initialRiskAmount: 1.08945, openRiskAmount: 0.29025 },
+    { id: 'position-open', ticker: 'PAPER2', quantity: 2, entry: 23.625, initialStop: 21, currentStop: 22,
+      status: 'open', lastPrice: 25.25, markAt: at, source: 'simulation', realizedPnl: null, initialRiskAmount: 5.33925, openRiskAmount: 3.34125 },
+    { id: 'position-closed', ticker: 'PAPER3', quantity: 3, entry: 10, initialStop: 9, currentStop: 9,
+      status: 'closed', lastPrice: 9, markAt: at, source: 'simulation', realizedPnl: -1.375, initialRiskAmount: 3.057, openRiskAmount: 0 },
+  ],
+  watchlist: [
+    { id: 'watch-active', ticker: 'WATCH1', rank: 1, confidence: 0.875, reason: 'Strong relative performance.',
+      targetSession: '2026-11-30', firstSession: '2026-11-30', lastSession: '2026-12-02', status: 'active',
+      trigger: 42, maxEntry: 43.125, stop: 40, maxQuantity: 3 },
+    { id: 'watch-expired', ticker: 'WATCH2', rank: 2, confidence: 0.625, reason: 'Expired idea.',
+      targetSession: '2026-11-30', firstSession: '2026-11-30', lastSession: '2026-12-02', status: 'expired',
+      trigger: 30, maxEntry: 31, stop: 29, maxQuantity: 2 },
+  ],
+  activity: [{ id: 'event-1', kind: 'created', at, detail: 'Trading is simulated.' }],
+  ledger: [{ id: 'ledger-1', kind: 'opening', amount: 12000.25, at, note: 'Opening balance' }],
+  commands: [
+    { id: 'command-pending', positionId: 'position-pending', status: 'pending', at },
+    { id: 'command-completed', positionId: 'position-closed', status: 'completed', at },
+  ],
+};
+
+test('list and detail use shared authenticated reads without scheduling work or altering decimals', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push({ path, init });
+    return Response.json(calls.length === 1 ? [portfolio] : detail);
+  });
+  const { signal } = new AbortController();
+  assert.deepEqual(await api.fetchPortfolios(signal), [portfolio]);
+  assert.deepEqual(await api.fetchPortfolio(portfolio.id, signal), detail);
+  assert.deepEqual(calls.map(({ path, init }) => [path, init.method ?? 'GET', init.signal]), [
+    ['/api/portfolios', 'GET', signal],
+    [`/api/portfolios/${portfolio.id}`, 'GET', signal],
+  ]);
+});
+
+test('writes send the exact JSON contract with unchanged revisions, request IDs, and signed decimal amounts', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push([path, init.method, JSON.parse(init.body)]);
+    assert.equal(init.headers['Content-Type'], 'application/json');
+    return Response.json(portfolio);
+  });
+  const form = { name: portfolio.name, instructions: portfolio.instructions, modelAlias: portfolio.modelAlias };
+  const creation = { ...form, market: 'india', capital: 12000.25, strategy: 'index_derivatives_intraday' };
+  const settings = { ...form, revision: 3 };
+  const requestId = 'c0d59705-807e-4167-9960-b3fe73e84bd0';
+  const withdrawal = { amount: -17.125, requestId, note: 'Paper withdrawal' };
+  const initialEdit = { amount: 100, requestId, note: '', expectedRevision: 3, adjustInitial: true };
+  const path = `/api/portfolios/${portfolio.id}`;
+  assert.deepEqual(await api.createPortfolio(creation), portfolio);
+  await api.savePortfolioSettings(portfolio.id, settings);
+  await api.adjustPortfolioCapital(portfolio.id, initialEdit);
+  await api.adjustPortfolioCapital(portfolio.id, withdrawal);
+  await api.closePortfolioPosition(portfolio.id, 'position-open', requestId);
+  const paperClose = { requestId, price: 12.5, observedAt: at, source: 'simulated' };
+  await api.recordPortfolioClose(portfolio.id, 'contract/1', paperClose);
+  assert.deepEqual(calls, [
+    ['/api/portfolios', 'POST', creation],
+    [`${path}/settings`, 'PUT', settings],
+    [`${path}/capital`, 'POST', initialEdit],
+    [`${path}/capital`, 'POST', withdrawal],
+    [`${path}/positions/position-open/close`, 'POST', { requestId }],
+    [`${path}/positions/contract%2F1/close-simulated`, 'POST', paperClose],
+  ]);
+});
+
+test('manual watchlist publishes through the owner API without a schedule or a client prompt', async () => {
+  const outcome = { planId: 'published-plan', targetSession: '2026-11-30', count: 0, tickers: [], created: true, revision: 4 };
+  const api = loadApi(async (path, init) => {
+    assert.equal(path, `/api/portfolios/${portfolio.id}/watchlist/run`);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.body, undefined);
+    return Response.json(outcome);
+  });
+  assert.deepEqual(await api.runPortfolioWatchlist(portfolio.id), outcome);
+});
+
+test('remove, void, cancel and archive are distinct authenticated DELETEs accepting an empty 204', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push([path, init.method, init.body]);
+    return new Response(null, { status: 204 });
+  });
+  await api.removePortfolioWatchItem(portfolio.id, 'watch/1');
+  await api.voidPortfolioPosition(portfolio.id, 'position/2');
+  await api.cancelPortfolioCommand(portfolio.id, 'command/3');
+  await api.archivePortfolio(portfolio.id);
+  const path = `/api/portfolios/${portfolio.id}`;
+  assert.deepEqual(calls, [
+    [`${path}/watchlist/watch%2F1`, 'DELETE', undefined],
+    [`${path}/positions/position%2F2`, 'DELETE', undefined],
+    [`${path}/commands/command%2F3`, 'DELETE', undefined],
+    [path, 'DELETE', undefined],
+  ]);
+});
+
+test('preserves revision conflicts, validation details, and authorization failures', async () => {
+  for (const [response, expected] of [
+    [Response.json({ title: 'Portfolio changed. Refresh and retry.' }, { status: 409 }), 'Portfolio changed. Refresh and retry.'],
+    [Response.json({ errors: { Name: ['Enter a name.'] } }, { status: 400 }), 'Enter a name.'],
+    [new Response(null, { status: 403 }), 'You do not have permission for this portfolio request.'],
+  ]) {
+    const api = loadApi(async () => response);
+    await assert.rejects(api.fetchPortfolio(portfolio.id), error =>
+      error instanceof api.PortfolioApiError && error.status === response.status && error.message === expected);
+  }
+});
+
+const display = transpile('portfolioDisplay.ts', () => { throw new Error('Unexpected display dependency'); });
+
+test('watchlist notice distinguishes publication from an already accepted list, including no picks', () => {
+  const receipt = { targetSession: '2026-11-30', count: 0, created: false };
+  assert.equal(display.watchlistNotice(receipt), 'Watchlist already prepared for 2026-11-30. No setups qualified.');
+  assert.equal(display.watchlistNotice({ ...receipt, count: 2, created: true }), 'Watchlist published for 2026-11-30 with 2 setups.');
+});
+const { PortfolioHistory, PortfolioMetrics } = transpile('pages/PortfolioHistory.tsx', id => {
+  if (id === 'react/jsx-runtime') return jsxRuntime;
+  if (id === 'react') return { Fragment, useState };
+  if (id === 'lucide-react') return { ChevronDown: () => null };
+  assert.equal(id, '../portfolioDisplay');
+  return display;
+});
+const handlers = {
+  onRemoveWatchItem() {}, onClosePosition() {}, onVoidPosition() {}, onCancelCommand() {},
+};
+
+function renderHistory(view, data = detail, disabled = false) {
+  return renderToStaticMarkup(createElement(PortfolioHistory, { view, detail: data, disabled, ...handlers }));
+}
+
+test('history renders only the selected view and only offers valid actions', () => {
+  const html = renderHistory('positions');
+  assert.match(html, />Positions<\/h2>/);
+  assert.match(html, />Close requests<\/h2>/);
+  assert.doesNotMatch(html, />Watchlist<\/h2>|>Activity<\/h2>/);
+  assert.match(html, /aria-label="Request close for PAPER1" disabled=""/);
+  assert.match(html, /aria-label="Request close for PAPER2">/);
+  assert.match(html, /aria-label="Void PAPER1 position">/);
+  assert.doesNotMatch(html, /aria-label="(?:Request close for PAPER3|Void PAPER3 position)"/);
+  assert.match(html, /aria-label="Cancel close command command-pending">/);
+  assert.doesNotMatch(html, /aria-label="Cancel close command command-completed"/);
+  assert.match(html, /portfolio-pnl is-gain">\+₹/);
+  assert.match(html, /portfolio-pnl is-loss">-₹/);
+  const watch = renderHistory('watchlist');
+  assert.match(watch, />2026-11-30</);
+  assert.match(watch, /aria-label="Remove WATCH1 from watchlist">/);
+  assert.doesNotMatch(watch, /aria-label="Remove WATCH2 from watchlist"|>Positions<\/h2>/);
+  const activity = renderHistory('activity');
+  for (const section of ['Activity', 'Ledger']) assert.match(activity, new RegExp(`>${section}</h2>`));
+  assert.match(activity, /Opening balance/);
+});
+
+test('archived history keeps its records but has no write actions', () => {
+  const archived = { ...detail, portfolio: { ...portfolio, archived: true } };
+  const html = renderHistory('positions', archived) + renderHistory('watchlist', archived);
+  assert.match(html, /PAPER1/);
+  assert.match(html, /WATCH1/);
+  assert.doesNotMatch(html, /aria-label="(?:Request close|Void |Remove |Cancel close command)|>Actions</);
+  assert.match(html, /aria-label="Show PAPER1 details"/);
+});
+
+test('compact tables keep P&L in the summary row and guard actions in collapsed details', () => {
+  const html = renderHistory('positions');
+  assert.match(html, /aria-expanded="false" aria-controls="position-detail-position-open"/);
+  assert.match(html, /<tr id="position-detail-position-open" hidden=""[^>]*>[\s\S]*?Request close for PAPER2/);
+  assert.match(html, /portfolio-pnl is-gain[^<]*>[^<]*<\/span><small[^>]*>[^<]*<\/small><\/td><td><button/);
+  const watch = renderHistory('watchlist');
+  assert.match(watch, /aria-controls="watch-detail-watch-active"/);
+  assert.match(watch, /<tr id="watch-detail-watch-active" hidden=""[^>]*>[\s\S]*?Strong relative performance/);
+});
+
+test('position rows show return on entry value and current stop distance to the mark', () => {
+  const rows = renderHistory('positions').split('<tr>').map(chunk => chunk.split('</tr>')[0]);
+  const row = ticker => rows.find(chunk => chunk.includes(`scope="row">${ticker}<small>`));
+  assert.match(row('PAPER2'), /₹22\.00<small[^>]*>12\.87% below last/);
+  assert.match(row('PAPER2'), /Unrealized return on entry value, before fees">\+6\.88%/);
+  assert.match(row('PAPER3'), /Realized return on entry value">-4\.58%/);
+  assert.match(row('PAPER1'), /₹20\.00<small[^>]*>—/);
+  assert.match(row('PAPER1'), /Unrealized return on entry value, before fees">—/);
+  assert.doesNotMatch(row('PAPER3'), /portfolio-stop-distance/);
+  assert.equal(display.stopDistance(102, 100), '2.00% above last');
+  assert.equal(display.stopDistance(100, 100), 'At last price');
+  assert.equal(display.stopDistance(100, 0), '—');
+  assert.equal(display.positionReturn(0, 100, 2), '0.00%');
+  assert.equal(display.positionReturn(10, 0, 1), '—');
+});
+
+test('a refresh disables actions and unavailable equity is not displayed as zero', () => {
+  const html = renderHistory('positions', detail, true) + renderHistory('watchlist', detail, true);
+  assert.match(html, /aria-label="Request close for PAPER2" disabled=""/);
+  assert.match(html, /aria-label="Remove WATCH1 from watchlist" disabled=""/);
+  assert.match(html, /aria-label="Cancel close command command-pending" disabled=""/);
+  const metrics = renderToStaticMarkup(createElement(PortfolioMetrics, { portfolio }));
+  assert.match(metrics, /Portfolio equity<\/dt><dd>Unavailable<\/dd>/);
+  assert.match(metrics, /₹10,025\.375/);
+});
+
+test('agent derivatives show contracts and direction, use server P&L, and distinguish collateral from risk at a stop', () => {
+  const contract = { ...detail.positions[1], ticker: 'INDEX SEP 6000 CALL', origin: 'agent', direction: 'short',
+    instrumentType: 'option', quantity: 2, contractMultiplier: 50, entry: 20, lastPrice: 15,
+    entryCost: 2000, unrealizedPnl: 500, initialStop: 0, currentStop: 0 };
+  const html = renderHistory('positions', { ...detail, positions: [contract] });
+  assert.match(html, /short · 2 option contracts × 50/);
+  assert.match(html, /No Swing stop/);
+  assert.match(html, /Entry collateral ₹2,000\.00/);
+  assert.match(html, /aria-label="Record simulated close for INDEX SEP 6000 CALL"/);
+  assert.match(html, /portfolio-pnl is-gain">\+₹500\.00/);
+  assert.match(html, /Unrealized return on entry value, before fees">\+25\.00%/);
+  assert.doesNotMatch(html, /Initial stop<\/dt>|Open risk at stop<\/dt>/);
+  const metrics = renderToStaticMarkup(createElement(PortfolioMetrics,
+    { portfolio: { ...portfolio, agentReservedCapital: 2000, hasUnboundedOpenRisk: true } }));
+  assert.match(metrics, /Swing risk at stop/);
+  assert.match(metrics, /Agent collateral: ₹2,000\.00/);
+  assert.match(metrics, /Open short losses can exceed collateral\./);
+});
+
+test('risk uses server amounts, distinguishes original risk, and remains visible without marks', () => {
+  const html = renderHistory('positions');
+  assert.match(html, /Risk ₹0\.29025/);
+  assert.match(html, /Risk ₹3\.34125/);
+  assert.match(html, /Initial risk ₹3\.057/);
+  assert.match(html, /Initial trade risk<\/dt><dd>₹5\.33925/);
+  const totals = (totalOpenRiskAmount, equity) => renderToStaticMarkup(createElement(PortfolioMetrics,
+    { portfolio: { ...portfolio, totalOpenRiskAmount, equity } }));
+  assert.match(totals(45.25, 1000), /Total open risk<\/dt><dd>₹45\.25<\/dd>.*4\.53% of equity/);
+  assert.match(totals(45.25, null), /Total open risk<\/dt><dd>₹45\.25<\/dd>.*At current stops/);
+  assert.match(totals(0, 1000), /Total open risk<\/dt><dd>₹0\.00<\/dd>.*0\.00% of equity/);
+});
+
+test('capital popup preview separates initial edits from funding and rejects an overdraft', () => {
+  for (const [mode, input, delta, cashAfter] of [
+    ['initial', '12000.25', 0, 10025.375],
+    ['initial', '12000.250001', 0.000001, 10025.375001],
+    ['deposit', '20.5', 20.5, 10045.875],
+    ['withdrawal', '20.5', -20.5, 10004.875],
+  ]) {
+    const result = display.capitalEdit(input, portfolio.initialCapital, portfolio.cash, mode);
+    assert.equal(result.amount, delta);
+    assert.equal(result.cashAfter, cashAfter);
+  }
+  assert.match(display.capitalEdit('12000', portfolio.initialCapital, portfolio.cash, 'withdrawal').error, /Not enough/);
+  assert.equal(display.capitalEdit('25', 100, -100, 'deposit').cashAfter, -75);
+  assert.equal(display.capitalEdit('25', 100, -1e21, 'deposit').amount, 25);
+  assert.equal(display.capitalEdit('25', 100, 1e21, 'withdrawal').amount, -25);
+  assert.match(display.capitalEdit('25', 100, -100, 'withdrawal').error, /Not enough/);
+  assert.match(display.capitalEdit('1.0000001', portfolio.initialCapital, portfolio.cash, 'deposit').error, /six decimal/);
+});

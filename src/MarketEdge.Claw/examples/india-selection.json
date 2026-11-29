@@ -1,0 +1,8 @@
+{
+  "snapshotId": "synthetic-india-2026-11-26",
+  "portfolioId": "example-india",
+  "targetSession": "2026-11-27",
+  "watchlist": [
+    {"ticker":"EXAMPLE","confidence":70,"reason":"Synthetic breakout setup; incomplete chart history.","trigger":"100","maxEntry":"104","stopEvidenceId":"synthetic-low","maxQuantity":200}
+  ]
+}

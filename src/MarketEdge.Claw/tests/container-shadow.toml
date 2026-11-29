@@ -1,0 +1,32 @@
+schema_version = 4
+
+[providers.models.custom.fixture]
+uri = "http://127.0.0.1:18765/v1"
+api_key = "synthetic-fixture-only"
+model = "local-contract-fixture"
+wire_api = "chat_completions"
+native_tools = true
+timeout_secs = 10
+
+[agents.fixture]
+model_provider = "custom.fixture"
+risk_profile = "fixture"
+mcp_bundles = ["fixture"]
+
+[risk_profiles.fixture]
+level = "supervised"
+allowed_tools = ["shadow__swing_get_prompt"]
+auto_approve = ["shadow__swing_get_prompt"]
+excluded_tools = ["shadow__swing_validate_reply"]
+
+[[mcp.servers]]
+name = "shadow"
+transport = "stdio"
+command = "/usr/local/bin/marketedge-swing-shadow"
+args = ["mcp", "/fixtures/context.json"]
+
+[mcp_bundles.fixture]
+servers = ["shadow"]
+
+[scheduler]
+catch_up_on_startup = false

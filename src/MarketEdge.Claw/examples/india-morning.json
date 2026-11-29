@@ -1,0 +1,11 @@
+{
+  "slot": "morning",
+  "checkedAt": "2026-11-27T04:16:00Z",
+  "regime": "caution",
+  "regimeCurrentForSession": true,
+  "maxObservationAgeSeconds": {"synthetic": 300},
+  "observations": {
+    "HOLDING": {"source":"synthetic","observedAt":"2026-11-27T04:15:00Z","price":"110","executionQuality":true},
+    "EXAMPLE": {"source":"synthetic","observedAt":"2026-11-27T04:15:00Z","price":"102","executionQuality":true}
+  }
+}

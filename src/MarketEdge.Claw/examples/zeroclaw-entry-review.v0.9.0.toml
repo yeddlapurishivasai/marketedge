@@ -1,0 +1,23 @@
+# Merge into a separate ZeroClaw instance for one portfolio. Set its approved
+# model separately, and pass credentials to the bounded MCP child only.
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "marketedge_entries"
+transport = "stdio"
+command = 'C:\MarketEdge\marketedge-swing-shadow.exe'
+args = ["paper-entry-mcp"]
+tool_timeout_secs = 60
+
+[mcp_bundles.marketedge_entries]
+servers = ["marketedge_entries"]
+
+[agents.swing_entry_review]
+mcp_bundles = ["marketedge_entries"]
+risk_profile = "swing_entry_review"
+
+[risk_profiles.swing_entry_review]
+level = "supervised"
+allowed_tools = ["marketedge_entries__paper_check_entries"]
+auto_approve = ["marketedge_entries__paper_check_entries"]

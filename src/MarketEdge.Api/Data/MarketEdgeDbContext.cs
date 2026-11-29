@@ -80,6 +80,7 @@ public class MarketEdgeDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ConfigureOptions();
+        modelBuilder.ConfigurePortfolios();
         modelBuilder.Entity<IndianSector>()
             .HasMany(s => s.Stocks)
             .WithOne(st => st.Sector)

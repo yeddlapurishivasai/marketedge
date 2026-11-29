@@ -1,0 +1,16 @@
+[package]
+name = "marketedge-swing-shadow"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+chrono-tz = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
+rust_decimal = { version = "1", default-features = false, features = ["serde-arbitrary-precision", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["serde", "v5"] }
