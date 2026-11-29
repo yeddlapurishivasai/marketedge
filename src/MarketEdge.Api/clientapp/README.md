@@ -6,7 +6,7 @@ Choose **India** or **United States** on the home page, then open **Claw Portfol
 from that market's menu (`/india/portfolios` or `/us/portfolios`). Lists and new
 portfolios are scoped to the selected market. These simulations use
 INR for India and USD for the US. Claw controls when scheduled watchlists run.
-Use **Watchlist → Run watchlist** to publish one on demand. MarketEdge applies the market's Claw skill on the server; the UI neither supplies nor displays the planner prompt.
+For an on-demand run, ask the bound Claw agent to run its watchlist skill. The Watchlist tab shows the accepted plan and its publication time; opening or refreshing it does not start planning.
 A watchlist run does not open positions. A granted Long Swing executor can open simulated positions at a scheduled tick when the execution checks pass.
 
 The portfolio name in the header is the switcher; **New portfolio** stays beside it.
@@ -23,6 +23,7 @@ amounts across open Swing positions, including pending closes; it excludes
 closed/voided trades and unfilled watchlist setups. Gaps can cause a larger loss.
 Expand a row to compare original and current risk, inspect the mark source or
 setup notes, and access actions.
+Expand a Swing setup to see its entry thesis and why it outranks the alternative. A named replacement is conditional, not a pending sale. Expand a filled Swing position to read the thesis at its original entry; legacy fills without a recorded thesis remain visible.
 **Positions** includes close requests, **Watchlist** lists next-session
 setups, and **Activity** includes the capital ledger. **Request close** queues a
 simulated close; **Void** reverses an open entry and cancels any pending close.

@@ -6,6 +6,7 @@ use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
 mod candle;
+mod planning_run;
 
 const IMDS: &str = "http://169.254.169.254/metadata/identity/oauth2/token";
 const TOKEN_BYTES: usize = 32 * 1024;
@@ -326,6 +327,7 @@ impl ApiClient {
             .http
             .get(url)
             .timeout(self.api_timeout())
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
             .bearer_auth(&bearer)
             .send()
             .await
@@ -350,13 +352,27 @@ impl ApiClient {
         body: &impl serde::Serialize,
         session: Option<chrono::NaiveDate>,
     ) -> Result<Response, ApiError> {
+        self.post_optional_body(action, Some(body), session).await
+    }
+
+    async fn post_optional_body(
+        &self,
+        action: &'static str,
+        body: Option<&impl serde::Serialize>,
+        session: Option<chrono::NaiveDate>,
+    ) -> Result<Response, ApiError> {
         let bearer = self.bearer().await?;
-        let response = self
+        let request = self
             .http
             .post(self.scoped_url(action, session))
             .timeout(self.api_timeout())
-            .bearer_auth(&bearer)
-            .json(body)
+            .bearer_auth(&bearer);
+        let request = if let Some(b) = body {
+            request.json(b)
+        } else {
+            request
+        };
+        let response = request
             .send()
             .await
             .map_err(|_| ApiError::Transport(action))?;
@@ -371,32 +387,6 @@ impl ApiClient {
         if token.as_ref().is_some_and(|cached| cached.bearer == bearer) {
             *token = None;
         }
-    }
-
-    pub(crate) async fn context(
-        &self,
-        session: Option<chrono::NaiveDate>,
-    ) -> Result<crate::mcp::planning::PlanningContext, ApiError> {
-        if !matches!(self.access, Access::Plan) {
-            return Err(ApiError::Configuration("planning credential required"));
-        }
-        self.get_with_session("context", session).await
-    }
-
-    pub(crate) async fn plan(
-        &self,
-        selection: &marketedge_swing_shadow::Selection,
-        session: Option<chrono::NaiveDate>,
-    ) -> Result<crate::mcp::planning::PlanReceipt, ApiError> {
-        if !matches!(self.access, Access::Plan) {
-            return Err(ApiError::Configuration("planning credential required"));
-        }
-        json_body(
-            self.post_with_session("plan", selection, session).await?,
-            "plan",
-            RESPONSE_BYTES,
-        )
-        .await
     }
 
     pub(crate) async fn state<T: DeserializeOwned>(&self) -> Result<T, ApiError> {
@@ -626,7 +616,7 @@ pub(crate) mod mock {
             .await;
             let api = ApiClient::mock(mock.base.clone(), portfolio, Access::Execute);
             assert!(matches!(
-                api.context(None).await,
+                api.screen(None).await,
                 Err(ApiError::Configuration("planning credential required"))
             ));
 

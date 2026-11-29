@@ -1,15 +1,13 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
 using MarketEdge.Api.Services;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MarketEdge.Api.E2ETests;
 
-public sealed class SwingPortfolioPaperFlowSqlTests
+public sealed partial class SwingPortfolioPaperFlowSqlTests
 {
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
@@ -21,20 +19,6 @@ public sealed class SwingPortfolioPaperFlowSqlTests
             """{"name":"Swing","instructions":"Preferences","modelAlias":"fixture","revision":7,"enabled":false}""", WebJson);
         Assert.Equal(current, legacy);
         Assert.False(Json(current).TryGetProperty("enabled", out _));
-    }
-
-    [Theory]
-    [InlineData("india", "us")]
-    [InlineData("us", "india")]
-    public async Task WatchlistInstructionsUseOnlyTheBoundMarketSkillAndSharedSelectionRules(string market, string otherMarket)
-    {
-        var root = Path.Combine(AppContext.BaseDirectory, "Ai");
-        var skill = await File.ReadAllTextAsync(Path.Combine(root, $"{market}-swing-watchlist", "SKILL.md"));
-        var rules = await File.ReadAllTextAsync(Path.Combine(root, "long-swing-selection.md"));
-        var instructions = await PortfolioService.ReadWatchlistInstructionsAsync(market, default);
-        Assert.Equal($"{skill.TrimEnd()}\n\n{rules.TrimEnd()}", instructions);
-        Assert.Contains($"marketedge_{market}_paper__paper_get_context", instructions);
-        Assert.DoesNotContain($"marketedge_{otherMarket}_paper__", instructions);
     }
 
     [Fact]
@@ -129,6 +113,8 @@ public sealed class SwingPortfolioPaperFlowSqlTests
             Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() =>
                 service.SubmitPlanAsync(planner, portfolioId, early, evidence, default))).Status);
             Assert.True(context.GetProperty("prerequisitesReady").GetBoolean());
+            Assert.False(context.TryGetProperty("acceptedPlan", out _));
+            Assert.Contains("Fixture instructions.", context.GetProperty("skillPrompt").GetString());
             Assert.Equal(SwingPortfolioPaperFlowFixture.AsOf,
                 context.GetProperty("asOfSession").Deserialize<DateOnly>());
             Assert.Equal(SwingPortfolioPaperFlowFixture.Target,
@@ -142,7 +128,13 @@ public sealed class SwingPortfolioPaperFlowSqlTests
             Assert.False(string.IsNullOrEmpty(digest));
             var picks = candidates.Select(candidate =>
             {
-                Assert.Equal("2023-W52", candidate.GetProperty("technical").GetProperty("stage2").GetProperty("weekNumber").GetString());
+                var stage = candidate.GetProperty("technical").GetProperty("stage2");
+                Assert.Equal("2023-W52", stage.GetProperty("weekNumber").GetString());
+                var isContinuing = candidate.GetProperty("ticker").GetString() == "PAPERBUY";
+                Assert.Equal(isContinuing ? "continuing" : "reentry", stage.GetProperty("classification").GetString());
+                Assert.Equal(isContinuing ? "leading" : "improving", stage.GetProperty("quadrant").GetString());
+                Assert.Equal(isContinuing ? "accumulating" : null, stage.GetProperty("adClassification").GetString());
+                Assert.Equal(isContinuing ? 0.72m : (decimal?)null, stage.GetProperty("adRatio").Deserialize<decimal?>());
                 var candles = candidate.GetProperty("dailyCandles");
                 Assert.Equal(60, candles.GetArrayLength());
                 Assert.Equal(SwingPortfolioPaperFlowFixture.AsOf, candles[59][0].Deserialize<DateOnly>());
@@ -151,57 +143,47 @@ public sealed class SwingPortfolioPaperFlowSqlTests
                 var stop = Assert.Single(candidate.GetProperty("confirmedSwingLows").EnumerateObject());
                 Assert.Equal(95m, stop.Value.GetDecimal());
                 return new PortfolioPick(candidate.GetProperty("ticker").GetString(), 80m,
-                    "Synthetic fixture selection.", 100m, 102m, stop.Name, 100);
+                    "Synthetic fixture selection.", 100m, 102m, stop.Name, 100,
+                    new("Price is basing above the confirmed low.", "Enter on a break above 100, no higher than 102.",
+                        "A break of the 95 swing low invalidates the base.", "The nearby trigger limits initial risk."));
             }).ToArray();
 
+            await VerifyThesisPlanningAsync(fixture, picks);
+            await VerifyPendingLifecycleAsync(fixture, picks);
             var detail = Json(await service.DetailAsync(owner, portfolioId, default));
             Assert.False(detail.TryGetProperty("watchlistRunPrompt", out _));
             var selection = handoff is null
                 ? new PortfolioSelectionRequest(context.GetProperty("snapshotId").GetString(), portfolioId,
                     SwingPortfolioPaperFlowFixture.Target, picks)
                 : await RunZeroClawAsync(handoff, context);
-            var expectedInstructions = await PortfolioService.ReadWatchlistInstructionsAsync("india", default);
-            var foundry = new WatchlistModel((instructions, payload) =>
+            foreach (var ungranted in new[] { owner, executor })
             {
-                Assert.Equal(expectedInstructions, instructions);
-                using var requestContext = JsonDocument.Parse(payload);
-                var input = requestContext.RootElement;
-                Assert.Equal(context.GetProperty("skillPrompt").GetString(), input.GetProperty("skillPrompt").GetString());
-                Assert.Contains("Fixture instructions.", input.GetProperty("skillPrompt").GetString());
-                Assert.Equal(context.GetProperty("snapshotId").GetString(), input.GetProperty("snapshotId").GetString());
-                return JsonSerializer.Serialize(selection, WebJson);
-            });
-            var nonOwner = await Assert.ThrowsAsync<PortfolioError>(() =>
-                service.RunWatchlistAsync(planner, portfolioId, evidence, foundry, NullLogger<PortfolioService>.Instance, default));
-            Assert.Equal(404, nonOwner.Status);
-            Assert.Equal(0, foundry.Calls);
-            var failure = await Assert.ThrowsAsync<PortfolioError>(() => service.RunWatchlistAsync(owner, portfolioId, evidence,
-                new WatchlistModel((_, _) => """{"watchlist":[]}"""), NullLogger<PortfolioService>.Instance, default));
-            Assert.Equal(502, failure.Status);
+                Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(() =>
+                    service.PlanningContextAsync(ungranted, portfolioId, evidence, default))).Status);
+                Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(() =>
+                    service.SubmitPlanAsync(ungranted, portfolioId, selection, evidence, default))).Status);
+            }
             Assert.Equal(provisional.PlanId, (await db.Set<PortfolioPlan>().AsNoTracking()
                 .SingleAsync(row => row.PortfolioId == portfolioId && row.Active)).Id);
-            var manual = await service.RunWatchlistAsync(owner, portfolioId, evidence, foundry, NullLogger<PortfolioService>.Instance, default);
-            Assert.True(manual.Created);
-            Assert.NotEqual(provisional.PlanId, manual.PlanId);
-            Assert.Equal(2, manual.Count);
-            Assert.Equal(SwingPortfolioPaperFlowFixture.Target, manual.TargetSession);
-            Assert.Equal(1, foundry.Calls);
+            var final = await service.SubmitPlanAsync(planner, portfolioId, selection, evidence, default);
+            Assert.True(final.Created);
+            Assert.NotEqual(provisional.PlanId, final.PlanId);
+            Assert.Equal(2, final.Count);
+            Assert.Equal(SwingPortfolioPaperFlowFixture.Target, final.TargetSession);
             Assert.False(await db.Set<PortfolioPosition>().AnyAsync(row => row.PortfolioId == portfolioId));
-            var already = await service.RunWatchlistAsync(owner, portfolioId, evidence, foundry, NullLogger<PortfolioService>.Instance, default);
-            Assert.False(already.Created);
-            Assert.Equal(manual.PlanId, already.PlanId);
-            Assert.Equal(1, foundry.Calls);
             context = Json(await service.PlanningContextAsync(planner, portfolioId, evidence, default));
-            Assert.Equal(manual.PlanId, context.GetProperty("acceptedPlan").GetProperty("planId").GetGuid());
+            Assert.Equal(final.PlanId, context.GetProperty("acceptedPlan").GetProperty("planId").GetGuid());
             Assert.False(context.TryGetProperty("candidates", out _));
             var denied = await Assert.ThrowsAsync<PortfolioError>(() =>
                 service.SubmitPlanAsync(executor, portfolioId, selection, evidence, default));
             Assert.Equal(404, denied.Status);
             fixture.Clock.Now = afterHours.AddMinutes(1); // The clock moved; the underlying evidence did not.
-            var published = Json(await service.SubmitPlanAsync(planner, portfolioId, selection, evidence, default));
+            // Older callers need no thesis to replay a winning snapshot; replay never edits the stored selection.
+            var oldShape = selection with { Watchlist = picks.Select(p => p with { EntryThesis = null }).ToArray() };
+            var published = Json(await service.SubmitPlanAsync(planner, portfolioId, oldShape, evidence, default));
             Assert.Equal(2, published.GetProperty("count").GetInt32());
             Assert.False(published.GetProperty("created").GetBoolean());
-            Assert.Equal(manual.Revision, published.GetProperty("revision").GetInt32());
+            Assert.Equal(final.Revision, published.GetProperty("revision").GetInt32());
             Assert.Equal(2, await db.Set<PortfolioActivity>().CountAsync(a => a.PortfolioId == portfolioId && a.Kind == "plan_published"));
             planId = published.GetProperty("planId").GetGuid();
             revision = published.GetProperty("revision").GetInt32();
@@ -212,7 +194,7 @@ public sealed class SwingPortfolioPaperFlowSqlTests
             async Task<PortfolioSelectionRequest> ForOther()
             {
                 var fresh = Json(await service.PlanningContextAsync(planner, other.Id, evidence, default));
-                return new(fresh.GetProperty("snapshotId").GetString(), other.Id, manual.TargetSession, [picks[0]]);
+                return new(fresh.GetProperty("snapshotId").GetString(), other.Id, final.TargetSession, [picks[0]]);
             }
             var original = await ForOther();
             var receipt = await service.SubmitPlanAsync(planner, other.Id, original, evidence, default);
@@ -242,6 +224,8 @@ public sealed class SwingPortfolioPaperFlowSqlTests
             var plan = await db.Set<PortfolioPlan>().SingleAsync(row => row.PortfolioId == portfolioId && row.Active);
             Assert.Equal(planId, plan.Id);
             Assert.Equal(2, await db.Set<PortfolioWatchItem>().CountAsync(row => row.PlanId == planId && row.Status == "active"));
+            Assert.All(await db.Set<PortfolioWatchItem>().Where(row => row.PlanId == planId).ToArrayAsync(),
+                row => Assert.Equal((new DateOnly(2024, 1, 5), new DateOnly(2024, 1, 18)), (row.FirstSession, row.LastSession)));
 
             Assert.False(await db.Set<PortfolioFill>().AnyAsync(row => row.PortfolioId == portfolioId));
             var state = Json(await service.AgentStateAsync(executor, portfolioId, default));
@@ -273,6 +257,10 @@ public sealed class SwingPortfolioPaperFlowSqlTests
                 Assert.Equal(2, await selections.CountAsync(row => row.Reason == "Selected by the offline model fixture."));
             var position = await db.Set<PortfolioPosition>().SingleAsync(row => row.PortfolioId == portfolioId);
             Assert.Equal("PAPERBUY", position.Ticker);
+            var boundThesis = await db.Set<SwingEntryThesis>().AsNoTracking()
+                .SingleAsync(t => t.PortfolioId == portfolioId && t.FilledPositionId == position.Id);
+            Assert.Equal(planId, boundThesis.PlanId);
+            Assert.Equal(position.WatchItemId, boundThesis.WatchItemId);
             Assert.Equal(95m, position.InitialStop);
             Assert.Equal(95m, position.CurrentStop);
             Assert.Equal(3, position.Quantity);
@@ -365,16 +353,4 @@ public sealed class SwingPortfolioPaperFlowSqlTests
 
     private static JsonElement Json(object value) => JsonSerializer.SerializeToElement(value, WebJson);
 
-    private sealed class WatchlistModel(Func<string, string, string> reply) : IAzureAiFoundryClient
-    {
-        public int Calls { get; private set; }
-
-        public Task<FoundryResponse> CreateResponseAsync(string instructions, string input, bool enableWebSearch,
-            int maxOutputTokens, CancellationToken cancellationToken = default)
-        {
-            Assert.False(enableWebSearch);
-            Calls++;
-            return Task.FromResult(new FoundryResponse(reply(instructions, input), new AiInferenceUsage(0, 0, 0)));
-        }
-    }
 }

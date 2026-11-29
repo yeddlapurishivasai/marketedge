@@ -16,7 +16,7 @@ public sealed record SwingPortfolioContextResult(
     public IReadOnlyList<string> CandleColumns { get; } = ["date", "open", "high", "low", "close", "volume"];
     public string PriceBasis => "stored_ohlcv_unadjusted_for_dividends_no_adjclose";
     public string ExchangeTimeZone => Market == "india" ? "Asia/Kolkata" : "America/New_York";
-    public string IndicatorMethod => "SMA: close arithmetic mean; EMA20: SMA20 seed, 2/21 smoothing, latest up to 200 bars; no gaps across invalid rows";
+    public string IndicatorMethod => "SMA: close arithmetic mean; EMA10/20: same-period SMA seed, 2/(period+1) smoothing, latest up to 200 completed daily bars; no gaps across invalid rows";
     public string SwingLowMethod => "swing-low/v1: strict two-bar pivot on both sides, confirmed on second following completed bar, pivot within latest 60 bars";
     public bool IsIntraday { get; init; }
     public DateTime? CutoffUtc { get; init; }
@@ -48,10 +48,18 @@ public sealed record SwingPortfolioCandidate(
     public bool FundamentalQualified => Fundamental?.Side == "long";
     public decimal? OpenGapPct { get; init; }
     public decimal? VolumeRatio20 { get; init; }
+    public decimal? Ema10 { get; init; }
+    public DateOnly? Ema10AsOf { get; init; }
+    public decimal? Ema10ReferenceClose { get; init; }
+    public decimal? CloseVsEma10Pct { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public DateOnly? CompletedBarSession { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public decimal? CompletedClose { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public decimal? RangeContraction { get; init; }
 }
 
 public sealed record SwingPortfolioStage2(int RunId, string WeekNumber, string? Classification,
-    int? WeeksInStage2, decimal? RsScore, int? RsRank, decimal? MomentumScore);
+    int? WeeksInStage2, decimal? RsScore, int? RsRank, decimal? MomentumScore,
+    string? Quadrant = null, string? AdClassification = null, decimal? AdRatio = null);
 public sealed record SwingPortfolioSwingLow(string Id, DateOnly PivotSession, DateOnly ConfirmedSession, decimal Price);
 public sealed record SwingPortfolioScannerMatch(int Id, int RunId, DateOnly ScanDate, string ScannerName,
     decimal? ClosePrice, decimal? DayChangePct, long? Volume, decimal? RelVolume, int? RsRating,
@@ -164,13 +172,15 @@ public sealed class SwingPortfolioContextService(MarketEdgeDbContext db)
         var sma20 = Sma(20);
         var sma50 = Sma(50);
         var sma200 = Sma(200);
-        decimal? ema20 = null;
-        if (usable.Length >= 20)
+        decimal? Ema(int period)
         {
-            var ema = usable.Take(20).Average(row => row.Close!.Value);
-            foreach (var row in usable.Skip(20)) ema += (row.Close!.Value - ema) * 2m / 21m;
-            ema20 = Round(ema);
+            if (usable.Length < period) return null;
+            var ema = usable.Take(period).Average(row => row.Close!.Value);
+            foreach (var row in usable.Skip(period)) ema += (row.Close!.Value - ema) * 2m / (period + 1);
+            return ema;
         }
+        var ema10 = Ema(10);
+        var ema20 = Ema(20);
 
         var lows = new List<SwingPortfolioSwingLow>();
         for (var i = Math.Max(2, bars.Length - 60); i + 2 < bars.Length; i++)
@@ -199,6 +209,7 @@ public sealed class SwingPortfolioContextService(MarketEdgeDbContext db)
         if (sma20 is null) missing.Add("insufficient_sma20_history");
         if (sma50 is null) missing.Add("insufficient_sma50_history");
         if (sma200 is null) missing.Add("insufficient_sma200_history");
+        if (ema10 is null) missing.Add("insufficient_ema10_history");
         if (ema20 is null) missing.Add("insufficient_ema20_history");
         if (candidate.Fundamental is null) missing.Add("no_dated_fundamental_idea");
         if (matches.Any(row => row.SampleCount is null)) missing.Add("scanner_performance_no_closed_samples");
@@ -209,13 +220,23 @@ public sealed class SwingPortfolioContextService(MarketEdgeDbContext db)
 
         var historicalVolume = usable.Length >= 21 ? usable.Skip(usable.Length - 21).Take(20)
             .Average(row => (decimal)row.Volume!.Value) : 0m;
+        // Compare mean normalized daily ranges over disjoint windows; do not bridge an invalid bar.
+        static decimal Range(RawBar bar) => (bar.High!.Value - bar.Low!.Value) / bar.Close!.Value;
+        var priorRange = usable.Length >= 15 ? usable[^15..^5].Average(Range) : 0m;
         return new(candidate.Ticker, candidate.CompanyName, candidate.SectorName, candidate.Stage2,
-            sma10, sma20, sma50, sma200, ema20,
+            sma10, sma20, sma50, sma200, ema20 is { } slow ? Round(slow) : null,
             chart.Select(bar => new object?[] { bar.BarDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 bar.Open, bar.High, bar.Low, bar.Close, bar.Volume }).ToArray(),
             lows.ToDictionary(low => low.Id, low => low.Price, StringComparer.Ordinal),
             lows, matches, candidate.Fundamental, breakout, near, candidate.StockAi, missing)
         {
+            CompletedBarSession = usable.LastOrDefault()?.BarDate,
+            CompletedClose = usable.LastOrDefault()?.Close,
+            RangeContraction = priorRange > 0m ? Round(usable[^5..].Average(Range) / priorRange) : null,
+            Ema10 = ema10 is { } fast ? Round(fast) : null,
+            Ema10AsOf = ema10.HasValue ? usable[^1].BarDate : null,
+            Ema10ReferenceClose = ema10.HasValue ? usable[^1].Close : null,
+            CloseVsEma10Pct = ema10 is > 0m ? Round(100m * (usable[^1].Close!.Value / ema10.Value - 1m)) : null,
             OpenGapPct = usable.Length >= 2 ? Round(100m * (usable[^1].Open!.Value / usable[^2].Close!.Value - 1m)) : null,
             VolumeRatio20 = historicalVolume > 0 ? Round(usable[^1].Volume!.Value / historicalVolume) : null
         };

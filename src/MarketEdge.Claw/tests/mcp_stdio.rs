@@ -135,6 +135,10 @@ fn positions_command(mode: &str) -> Command {
         .env("MARKETEDGE_PAPER_MARKET", "india")
         .env("MARKETEDGE_PAPER_PLAN_AUTH", "managed-identity")
         .env_remove("MARKETEDGE_PAPER_PLAN_CLIENT_ID")
+        .env_remove("MARKETEDGE_PAPER_CHAT_PREVIEW")
+        .env_remove("MARKETEDGE_FOUNDRY_MODEL")
+        .env_remove("MARKETEDGE_FOUNDRY_ENDPOINT")
+        .env_remove("MARKETEDGE_FOUNDRY_API_KEY")
         .env_remove("MARKETEDGE_PAPER_POSITION_ACTIONS");
     command
 }
@@ -286,13 +290,23 @@ fn paper_planner_exposes_positions_only_on_explicit_per_portfolio_opt_in() {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
+        assert_eq!(
+            listed["result"]["tools"][0]["annotations"]["readOnlyHint"],
+            true
+        );
+        for unavailable in [
+            "paper_submit_plan",
+            "paper_run_watchlist",
+            "swing_get_prompt",
+            "paper_force_watchlist_preview",
+        ] {
+            let denied = mcp.call(3, unavailable, json!({"reply":"{}"}));
+            assert_eq!(denied["error"]["message"], "unknown tool");
+        }
         if opted_in {
+            assert_eq!(names, ["paper_get_context", "paper_position"]);
             assert_eq!(
-                names,
-                ["paper_get_context", "paper_submit_plan", "paper_position"]
-            );
-            assert_eq!(
-                listed["result"]["tools"][2]["inputSchema"]["properties"]["action"]["enum"],
+                listed["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"],
                 json!(["list", "update"])
             );
             let denied = mcp.call(3, "paper_position", json!({"action":"entry"}));
@@ -303,13 +317,150 @@ fn paper_planner_exposes_positions_only_on_explicit_per_portfolio_opt_in() {
                     .contains("disabled")
             );
         } else {
-            assert_eq!(names, ["paper_get_context", "paper_submit_plan"]);
+            assert_eq!(names, ["paper_get_context"]);
             assert_eq!(
                 mcp.call(3, "paper_position", json!({"action":"list"}))["error"]["message"],
                 "unknown tool"
             );
         }
         mcp.close();
+    }
+}
+
+fn preview_command() -> Command {
+    let mut cmd = positions_command("paper-mcp");
+    cmd.env("MARKETEDGE_PAPER_CHAT_PREVIEW", "1")
+        .env("MARKETEDGE_FOUNDRY_MODEL", "gpt-6-sol")
+        .env(
+            "MARKETEDGE_FOUNDRY_ENDPOINT",
+            "https://fixture.openai.azure.com/openai/v1/responses",
+        )
+        .env("MARKETEDGE_FOUNDRY_API_KEY", "not-a-live-key");
+    cmd
+}
+
+#[test]
+fn chat_preview_stdio_requires_opt_in_and_explicit_force_argument() {
+    const TOOL: &str = "paper_force_watchlist_preview";
+    for (enabled, positions) in [(false, false), (true, false), (true, true)] {
+        let mut cmd = preview_command();
+        if !enabled {
+            cmd.env("MARKETEDGE_PAPER_CHAT_PREVIEW", "0");
+        }
+        if positions {
+            cmd.env("MARKETEDGE_PAPER_POSITION_ACTIONS", "list");
+        }
+        let mut mcp = Client::spawn(&mut cmd);
+        mcp.request(
+            1,
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"preview-stdio-test","version":"1"}}),
+        );
+        mcp.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        let listed = mcp.request(2, "tools/list", json!({}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names = tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"paper_get_context"));
+        assert_eq!(names.contains(&"paper_position"), positions);
+        assert_eq!(names.contains(&TOOL), enabled);
+        if !enabled {
+            assert_eq!(
+                mcp.call(3, TOOL, json!({"mode":"force"}))["error"]["message"],
+                "unknown tool"
+            );
+        } else {
+            let tool = tools.iter().find(|t| t["name"] == TOOL).unwrap();
+            assert_eq!(tool["annotations"]["readOnlyHint"], false);
+            assert_eq!(tool["annotations"]["idempotentHint"], false);
+            assert_eq!(
+                tool["inputSchema"],
+                json!({"type":"object","properties":{"mode":{"type":"string","const":"force"}},
+                "required":["mode"],"additionalProperties":false})
+            );
+            assert!(
+                tool["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("explicit current request")
+            );
+            for args in [
+                json!({}),
+                json!({"mode":"manual"}),
+                json!({"mode":"scheduled"}),
+                json!({"mode":null}),
+                json!({"mode":"force","expectedSession":"2032-01-30"}),
+                json!({"mode":"force","confirm":true}),
+                json!({"mode":"force","portfolioId":"different"}),
+                json!({"mode":"force","url":"other"}),
+                json!({"mode":"force","apiKey":"private-input"}),
+                json!({"mode":"force","submit":true}),
+                json!({"mode":"force","testMaxMicroUsd":200000}),
+            ] {
+                let r = mcp.call(3, TOOL, args);
+                assert_eq!(r["error"]["code"], -32602);
+                assert!(!r.to_string().contains("private-input"));
+            }
+        }
+        mcp.close();
+    }
+}
+
+#[test]
+fn misconfigured_chat_preview_fails_at_startup_without_exposing_credentials() {
+    for (name, value, reason) in [
+        ("MARKETEDGE_PAPER_MARKET", None, "MARKETEDGE_PAPER_MARKET"),
+        (
+            "MARKETEDGE_PAPER_MARKET",
+            Some("global"),
+            "MARKETEDGE_PAPER_MARKET",
+        ),
+        (
+            "MARKETEDGE_PAPER_CHAT_PREVIEW",
+            Some("on"),
+            "MARKETEDGE_PAPER_CHAT_PREVIEW",
+        ),
+        (
+            "MARKETEDGE_FOUNDRY_MODEL",
+            Some("unsupported"),
+            "unsupported Foundry billing profile",
+        ),
+        (
+            "MARKETEDGE_FOUNDRY_ENDPOINT",
+            None,
+            "MARKETEDGE_FOUNDRY_ENDPOINT",
+        ),
+        (
+            "MARKETEDGE_FOUNDRY_ENDPOINT",
+            Some("http://127.0.0.1:1"),
+            "HTTPS",
+        ),
+        (
+            "MARKETEDGE_FOUNDRY_API_KEY",
+            None,
+            "MARKETEDGE_FOUNDRY_API_KEY",
+        ),
+        (
+            "MARKETEDGE_FOUNDRY_API_KEY",
+            Some("invalid secret with whitespace"),
+            "MARKETEDGE_FOUNDRY_API_KEY",
+        ),
+    ] {
+        let mut cmd = preview_command();
+        if let Some(v) = value {
+            cmd.env(name, v);
+        } else {
+            cmd.env_remove(name);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(reason), "{name}: {err}");
+        assert!(!err.contains("not-a-live-key") && !err.contains("invalid secret"));
     }
 }
 

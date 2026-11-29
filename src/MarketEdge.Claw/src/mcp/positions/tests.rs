@@ -240,7 +240,7 @@ fn planning_monitor_and_position_credentials_are_not_interchangeable() {
             );
         }
         let bound = ApiClient::mock(http.base.clone(), PORTFOLIO, Access::Positions);
-        assert!(bound.context(None).await.is_err());
+        assert!(bound.screen(None).await.is_err());
         assert!(bound.tick(&json!({})).await.is_err());
         assert!(bound.state::<Value>().await.is_err());
         assert!(http.received.lock().unwrap().is_empty());

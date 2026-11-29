@@ -12,8 +12,9 @@
   "prerequisitesReady": true,
   "skillPrompt": "Prefer consolidation near a confirmed breakout level. Synthetic data only.",
   "maxSelected": 3,
+  "maxOpenSwingPositions": 3,
   "maxPromptBytes": 20000,
-  "positions": [{"ticker":"HOLDING","quantity":100,"entry":"100","initialStop":"90","currentStop":"90","completedSma10":null}],
+  "positions": [{"id":"00000000-0000-4000-8000-000000000001","ticker":"HOLDING","quantity":100,"entry":"100","initialStop":"90","currentStop":"90","completedSma10":null,"openedAt":"2026-11-24T05:30:00Z","completedSessions":3,"lastPrice":"102","markAt":"2026-11-26T09:30:00Z","entryThesis":null,"rotationReviewEligible":false}],
   "currentWatchlist": {},
   "closedPositionContext": {"closed": 2, "wins": 1, "source": "synthetic"},
   "candidates": [{

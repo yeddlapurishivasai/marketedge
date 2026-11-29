@@ -1,6 +1,7 @@
 #requires -Version 7.4
 [CmdletBinding(DefaultParameterSetName='Inspect')]
 param(
+    [Parameter(ParameterSetName='Inspect')][switch]$PassThru,
     [Parameter(Mandatory, ParameterSetName='Bind')][string]$CredentialPath,
     [Parameter(Mandatory, ParameterSetName='Bind')][guid]$ExecutorClientId,
     [Parameter(Mandatory, ParameterSetName='Bind')][ValidateSet('india','us')][string[]]$OwnerAuthorizedMarkets
@@ -33,6 +34,7 @@ $pilot = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'local-claw-swin
 $state = $pilot | docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges `
     --user 65534:65534 --mount "type=volume,source=$volume,target=/zeroclaw-data,readonly" $pythonImage python -IB - | ConvertFrom-Json -AsHashtable
 if ($PSCmdlet.ParameterSetName -ceq 'Inspect') {
+    if ($PassThru) { return $state }
     foreach ($m in 'india','us') { Write-Host "${m}: planner is bound; Swing bound: $($state[$m].bound)" }
     return
 }

@@ -13,7 +13,7 @@ public sealed class PortfolioError(int status, string message) : Exception(messa
 
 public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId);
 
-public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvider clock)
+public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvider clock, IConfiguration? config = null)
 {
     private IQueryable<PaperPortfolio> Owned(PortfolioActor owner) => db.Set<PaperPortfolio>()
         .Where(x => x.TenantId == owner.TenantId && x.OwnerId == owner.PrincipalId);
@@ -53,14 +53,16 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
     public async Task<object> DetailAsync(PortfolioActor owner, Guid id, CancellationToken ct)
     {
         var row = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
+        var positions = await Positions(row).AsNoTracking().OrderBy(x => x.Status == "open" ? 0 : 1)
+            .ThenByDescending(x => x.OpenedAt).Take(500).ToListAsync(ct);
         return new
         {
             Portfolio = await SummaryAsync(row, ct),
             WatchlistPlan = await db.Set<PortfolioPlan>().AsNoTracking()
                 .Where(plan => plan.PortfolioId == id && plan.Active)
                 .Select(plan => new { plan.TargetSession, PublishedAt = plan.At }).SingleOrDefaultAsync(ct),
-            Positions = await Positions(row).AsNoTracking().OrderBy(x => x.Status == "open" ? 0 : 1)
-                .ThenByDescending(x => x.OpenedAt).Take(500).ToListAsync(ct),
+            Positions = positions,
+            PositionTheses = await PositionThesesAsync(row, positions, ct),
             Watchlist = await WatchlistAsync(row, ct),
             Activity = await db.Set<PortfolioActivity>().AsNoTracking().Where(x => x.PortfolioId == id)
                 .OrderByDescending(x => x.At).Take(100).ToListAsync(ct),
@@ -299,16 +301,40 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             open.Any(x => x.Origin == "agent" && x.Direction == "short"));
     }
 
+    private sealed record SelectionThesis(PortfolioEntryThesis EntryThesis, PortfolioReplacement? Replacement);
+
+    private static SelectionThesis SelectionDetails(SwingEntryThesis thesis) =>
+        new(new(thesis.Setup, thesis.Confirmation, thesis.Invalidation, thesis.PriorityRationale),
+            thesis.ReplacementPositionId is { } id ? new(id, thesis.ReplacementReason!) : null);
+
+    private async Task<Dictionary<Guid, SelectionThesis>> PositionThesesAsync(PaperPortfolio row,
+        IEnumerable<PortfolioPosition> positions, CancellationToken ct)
+    {
+        var ids = positions.Where(p => p.Origin == "swing").Select(p => p.Id).ToArray();
+        if (ids.Length == 0) return [];
+        // The binding is written with the original fill, not inferred from a watchlist revision or timestamps.
+        return await db.Set<SwingEntryThesis>().AsNoTracking()
+            .Where(t => t.PortfolioId == row.Id && t.FilledPositionId != null && ids.Contains(t.FilledPositionId.Value))
+            .ToDictionaryAsync(t => t.FilledPositionId!.Value, SelectionDetails, ct);
+    }
+
     private async Task<object> WatchlistAsync(PaperPortfolio row, CancellationToken ct) =>
         await (from item in db.Set<PortfolioWatchItem>().AsNoTracking()
-               join plan in db.Set<PortfolioPlan>().AsNoTracking() on item.PlanId equals plan.Id
-               where item.PortfolioId == row.Id && plan.Active
-               orderby item.Rank
+               join plan in db.Set<PortfolioPlan>().AsNoTracking().Where(p => p.Active) on item.PortfolioId equals plan.PortfolioId
+               join t in db.Set<SwingEntryThesis>() on new { item.PortfolioId, item.PlanId, item.Ticker, WatchItemId = item.Id }
+                   equals new { t.PortfolioId, t.PlanId, t.Ticker, t.WatchItemId } into theses
+               from thesis in theses.DefaultIfEmpty()
+               where item.PortfolioId == row.Id && (item.PlanId == plan.Id || item.Status == "active")
+               orderby item.Status == "active" descending, item.Rank, item.PlanId == plan.Id descending, item.FirstSession, item.Ticker
                select new
                {
                    item.Id, item.Ticker, item.Rank, item.Confidence, item.Reason, plan.TargetSession,
-                   item.FirstSession, item.LastSession, item.Status, item.Trigger, item.MaxEntry, item.Stop, item.MaxQuantity
-               }).Take(100).ToListAsync(ct);
+                   item.FirstSession, item.LastSession, item.Status, item.Trigger, item.MaxEntry, item.Stop, item.MaxQuantity,
+                   EntryThesis = thesis == null ? null : new PortfolioEntryThesis(thesis.Setup, thesis.Confirmation,
+                       thesis.Invalidation, thesis.PriorityRationale),
+                   Replacement = item.PlanId != plan.Id || thesis == null || thesis.ReplacementPositionId == null ? null :
+                       new PortfolioReplacement(thesis.ReplacementPositionId.Value, thesis.ReplacementReason!)
+               }).ToListAsync(ct);
 
     private async Task ResolveCommandsAsync(PaperPortfolio row, Guid positionId, string status, CancellationToken ct)
     {

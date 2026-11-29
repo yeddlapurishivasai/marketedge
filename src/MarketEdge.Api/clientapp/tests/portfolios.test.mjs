@@ -105,17 +105,6 @@ test('writes send the exact JSON contract with unchanged revisions, request IDs,
   ]);
 });
 
-test('manual watchlist publishes through the owner API without a schedule or a client prompt', async () => {
-  const outcome = { planId: 'published-plan', targetSession: '2026-11-30', count: 0, tickers: [], created: true, revision: 4 };
-  const api = loadApi(async (path, init) => {
-    assert.equal(path, `/api/portfolios/${portfolio.id}/watchlist/run`);
-    assert.equal(init.method, 'POST');
-    assert.equal(init.body, undefined);
-    return Response.json(outcome);
-  });
-  assert.deepEqual(await api.runPortfolioWatchlist(portfolio.id), outcome);
-});
-
 test('remove, void, cancel and archive are distinct authenticated DELETEs accepting an empty 204', async () => {
   const calls = [];
   const api = loadApi(async (path, init) => {
@@ -149,11 +138,6 @@ test('preserves revision conflicts, validation details, and authorization failur
 
 const display = transpile('portfolioDisplay.ts', () => { throw new Error('Unexpected display dependency'); });
 
-test('watchlist notice distinguishes publication from an already accepted list, including no picks', () => {
-  const receipt = { targetSession: '2026-11-30', count: 0, created: false };
-  assert.equal(display.watchlistNotice(receipt), 'Watchlist already prepared for 2026-11-30. No setups qualified.');
-  assert.equal(display.watchlistNotice({ ...receipt, count: 2, created: true }), 'Watchlist published for 2026-11-30 with 2 setups.');
-});
 const { PortfolioHistory, PortfolioMetrics } = transpile('pages/PortfolioHistory.tsx', id => {
   if (id === 'react/jsx-runtime') return jsxRuntime;
   if (id === 'react') return { Fragment, useState };
@@ -198,6 +182,25 @@ test('archived history keeps its records but has no write actions', () => {
   assert.match(html, /WATCH1/);
   assert.doesNotMatch(html, /aria-label="(?:Request close|Void |Remove |Cancel close command)|>Actions</);
   assert.match(html, /aria-label="Show PAPER1 details"/);
+});
+
+test('expanded details distinguish an immutable entry thesis from a conditional challenger', () => {
+  const held = { setup: 'Original base', confirmation: 'Close above 20', invalidation: 'Loss of 19',
+    priorityRationale: 'The original choice at entry' };
+  const challenger = { ...held, setup: 'Higher-low reclaim', priorityRationale: 'Tighter invalidation than the alternative' };
+  const data = { ...detail, positionTheses: { 'position-open': { entryThesis: held, replacement: null } },
+    watchlist: [{ ...detail.watchlist[0], entryThesis: challenger,
+      replacement: { positionId: 'position-open', reason: 'Improving demand vs a stalled holding' } }] };
+  const watch = renderHistory('watchlist', data);
+  assert.match(watch, /Higher-low reclaim/);
+  assert.match(watch, /Tighter invalidation than the alternative/);
+  assert.match(watch, /Conditional replacement for PAPER2/);
+  assert.match(watch, /Improving demand vs a stalled holding/);
+  assert.match(watch, /not a close order/);
+  const positions = renderHistory('positions', data);
+  assert.match(positions, /The original choice at entry/);
+  assert.doesNotMatch(positions, /Higher-low reclaim/);
+  assert.match(renderHistory('watchlist'), /No structured entry thesis was recorded/);
 });
 
 test('compact tables keep P&L in the summary row and guard actions in collapsed details', () => {

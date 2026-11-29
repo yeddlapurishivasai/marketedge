@@ -27,14 +27,40 @@ public sealed record PortfolioExchangeSession(string Market, DateOnly Date, Date
 public sealed record PortfolioCashEntry(Guid Id, Guid PortfolioId, Guid RequestId, string Kind, decimal Amount,
     DateTimeOffset At, string? Note);
 public sealed record PortfolioActivity(Guid Id, Guid PortfolioId, Guid ActorId, string Kind, string Detail, DateTimeOffset At);
+public sealed record WatchlistBudgetReservation(Guid PortfolioId, DateOnly TargetSession, string SnapshotId,
+    Guid ActorId, DateTimeOffset ReservedAt, int MaxMicroUsd);
+internal sealed record WatchlistPreviewTestTicket(Guid Id, Guid PortfolioId, DateOnly TargetSession,
+    Guid AcceptedPlanId, int Slot, DateTimeOffset IssuedAt, Guid IssuedBy)
+{
+    public DateTimeOffset? ConsumedAt { get; private set; }
+    public Guid? ConsumedBy { get; private set; }
+    public string? SnapshotId { get; private set; }
+}
+public sealed record WatchlistBudgetRequest(string SnapshotId, DateOnly TargetSession);
+public sealed record WatchlistBudgetPermit(Guid PortfolioId, string SnapshotId, DateOnly TargetSession, bool Reserved, int MaxMicroUsd);
 public sealed record PortfolioTick(Guid PortfolioId, Guid RequestId, DateOnly Session, string Slot, DateTimeOffset At,
     DateTimeOffset? WindowStart, string? ResultJson);
 public sealed record SwingRunAction(string Kind, string Reason, string? Ticker = null, Guid? PositionId = null,
-    int? Quantity = null, decimal? Price = null, decimal? PreviousStop = null, decimal? Stop = null);
+    int? Quantity = null, decimal? Price = null, decimal? PreviousStop = null, decimal? Stop = null,
+    Guid? RelatedPositionId = null, decimal? RealizedPnl = null, string? ReplacementReason = null);
 public sealed record SwingRunResult(string Status, Guid RunId, DateOnly Session, DateTimeOffset? WindowStart,
     string Slot, int Revision, IReadOnlyList<SwingRunAction> Actions);
 public sealed record PortfolioPlanSelection(Guid PortfolioId, Guid PlanId, string Ticker, int Rank, decimal Confidence,
     string Reason, string StopEvidenceId, decimal Stop, decimal Trigger, decimal MaxEntry, int MaxQuantity);
+public sealed record SwingEntryThesis(Guid PortfolioId, Guid PlanId, string Ticker, Guid WatchItemId, string Setup,
+    string Confirmation, string Invalidation, string PriorityRationale, Guid? ReplacementPositionId, string? ReplacementReason)
+{
+    public Guid? FilledPositionId { get; private set; }
+
+    internal void BindFill(PortfolioPosition position, PortfolioWatchItem item)
+    {
+        if (FilledPositionId != null || position.Origin != "swing" || position.Id == Guid.Empty
+            || position.PortfolioId != PortfolioId || position.Ticker != Ticker || position.WatchItemId != WatchItemId
+            || item.Id != WatchItemId || item.PlanId != PlanId || item.PortfolioId != PortfolioId || item.Ticker != Ticker)
+            throw new InvalidOperationException("The entry fill does not belong to this unfilled selection.");
+        FilledPositionId = position.Id;
+    }
+}
 public sealed record PortfolioFill(Guid Id, Guid PortfolioId, Guid PositionId, Guid RequestId, string Side,
     int Quantity, decimal Price, decimal Fee, string Source, DateTimeOffset ObservedAt, DateTimeOffset At,
     string? RequestHash = null);
@@ -156,4 +182,13 @@ public sealed record PortfolioPlanResult(Guid PlanId, DateOnly TargetSession, IR
     public int Count => Tickers.Count;
 }
 public sealed record PortfolioPick(string? Ticker, decimal Confidence, string? Reason, decimal Trigger,
-    decimal MaxEntry, string? StopEvidenceId, int MaxQuantity);
+    decimal MaxEntry, string? StopEvidenceId, int MaxQuantity, PortfolioEntryThesis? EntryThesis = null,
+    PortfolioReplacement? Replacement = null);
+public sealed record PortfolioEntryThesis(string Setup, string Confirmation, string Invalidation, string PriorityRationale)
+{
+    public const int FieldLimit = 400;
+}
+public sealed record PortfolioReplacement(Guid PositionId, string Reason)
+{
+    public const int ReasonLimit = 600;
+}

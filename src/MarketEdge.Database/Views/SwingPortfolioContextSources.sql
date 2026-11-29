@@ -1,12 +1,3 @@
-CREATE VIEW [dbo].[SwingPortfolioContextStage2]
-AS
-    SELECT 'india' AS Market, RunId, WeekNumber, Symbol, CompanyName, SectorName, Classification,
-        IsStage2, WeeksInStage2, RSScore, RSRank, MomentumScore FROM dbo.IndianStageAnalysisResults
-    UNION ALL
-    SELECT 'us', RunId, WeekNumber, Symbol, CompanyName, SectorName, Classification,
-        IsStage2, WeeksInStage2, RSScore, RSRank, MomentumScore FROM dbo.USStageAnalysisResults;
-GO
-
 CREATE VIEW [dbo].[SwingPortfolioContextBars]
 AS
     SELECT 'india' AS Market, Ticker, BarDate, [Open], High, Low, [Close], Volume FROM dbo.IndianBars1D

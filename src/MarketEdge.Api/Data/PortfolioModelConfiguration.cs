@@ -1,5 +1,6 @@
 using MarketEdge.Api.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace MarketEdge.Api.Data;
 
@@ -18,10 +19,41 @@ public static class PortfolioModelConfiguration
         builder.Entity<PortfolioPlan>().ToTable("Plans", "portfolio");
         builder.Entity<PortfolioPlanSelection>().ToTable("PlanSelections", "portfolio")
             .HasKey(x => new { x.PortfolioId, x.PlanId, x.Ticker });
+        var theses = builder.Entity<SwingEntryThesis>();
+        theses.ToTable("SwingEntryTheses", "portfolio").HasKey(x => new { x.PortfolioId, x.PlanId, x.Ticker });
+        theses.Property(x => x.Ticker).HasMaxLength(30);
+        theses.Property(x => x.Setup).HasMaxLength(PortfolioEntryThesis.FieldLimit);
+        theses.Property(x => x.Confirmation).HasMaxLength(PortfolioEntryThesis.FieldLimit);
+        theses.Property(x => x.Invalidation).HasMaxLength(PortfolioEntryThesis.FieldLimit);
+        theses.Property(x => x.PriorityRationale).HasMaxLength(PortfolioEntryThesis.FieldLimit);
+        theses.Property(x => x.ReplacementReason).HasMaxLength(PortfolioReplacement.ReasonLimit);
+        theses.HasOne<PortfolioPlanSelection>().WithOne().HasForeignKey<SwingEntryThesis>(x => new { x.PortfolioId, x.PlanId, x.Ticker })
+            .OnDelete(DeleteBehavior.NoAction);
+        theses.HasOne<PortfolioWatchItem>().WithMany().HasForeignKey(x => x.WatchItemId).OnDelete(DeleteBehavior.NoAction);
+        theses.Property(x => x.ReplacementPositionId).HasColumnName("ReplacePositionId");
+        theses.HasOne<PortfolioPosition>().WithMany().HasForeignKey(x => new { x.PortfolioId, x.ReplacementPositionId })
+            .HasPrincipalKey(x => new { x.PortfolioId, x.Id }).OnDelete(DeleteBehavior.NoAction);
+        theses.HasOne<PortfolioPosition>().WithMany().HasForeignKey(x => new { x.PortfolioId, x.FilledPositionId })
+            .HasPrincipalKey(x => new { x.PortfolioId, x.Id }).OnDelete(DeleteBehavior.NoAction);
+        theses.HasIndex(x => new { x.PortfolioId, x.FilledPositionId }).IsUnique().HasFilter("[FilledPositionId] IS NOT NULL");
+        theses.Property(x => x.FilledPositionId).IsConcurrencyToken();
+        foreach (var column in theses.Metadata.GetProperties().Where(p => p.Name != nameof(SwingEntryThesis.FilledPositionId)))
+            column.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
         builder.Entity<PortfolioWatchItem>().ToTable("WatchlistItems", "portfolio");
         builder.Entity<PortfolioPosition>().ToTable("Positions", "portfolio");
         builder.Entity<PortfolioCashEntry>().ToTable("CashLedger", "portfolio");
         builder.Entity<PortfolioActivity>().ToTable("Activity", "portfolio");
+        var budgets = builder.Entity<WatchlistBudgetReservation>();
+        budgets.ToTable("WatchlistBudgetReservations", "portfolio").HasKey(x => new { x.PortfolioId, x.TargetSession });
+        budgets.Property(x => x.SnapshotId).HasColumnType("varchar(128)");
+        budgets.HasOne<PaperPortfolio>().WithMany().HasForeignKey(x => x.PortfolioId).OnDelete(DeleteBehavior.NoAction);
+        var tickets = builder.Entity<WatchlistPreviewTestTicket>();
+        tickets.ToTable("WatchlistPreviewTestTickets", "portfolio").HasKey(x => x.Id);
+        tickets.Property(x => x.Id).ValueGeneratedNever();
+        tickets.Property(x => x.SnapshotId).HasColumnType("varchar(64)");
+        tickets.HasIndex(x => new { x.PortfolioId, x.TargetSession, x.Slot }).IsUnique();
+        tickets.HasOne<PortfolioPlan>().WithMany().HasForeignKey(x => new { x.PortfolioId, x.AcceptedPlanId })
+            .HasPrincipalKey(x => new { x.PortfolioId, x.Id }).OnDelete(DeleteBehavior.NoAction);
         builder.Entity<PortfolioCommand>().ToTable("Commands", "portfolio");
         builder.Entity<PortfolioTick>().ToTable("Ticks", "portfolio").HasKey(x => new { x.PortfolioId, x.RequestId });
         builder.Entity<PortfolioFill>().ToTable("Fills", "portfolio");

@@ -13,4 +13,5 @@ rust_decimal = { version = "1", default-features = false, features = ["serde-arb
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tiktoken-rs = "=0.9.1"
 uuid = { version = "1", features = ["serde", "v5"] }

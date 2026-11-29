@@ -1,17 +1,10 @@
-import type { PortfolioId, PortfolioPlanResult } from './portfoliosApi';
+import type { PortfolioId } from './portfoliosApi';
 import type { Market } from './api';
 
 const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
 const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const percentFormat = new Intl.NumberFormat(undefined, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const signedPercentFormat = new Intl.NumberFormat(undefined, { style: 'percent', signDisplay: 'exceptZero', minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-export function watchlistNotice({ created, targetSession, count }: PortfolioPlanResult) {
-  const status = created ? 'Watchlist published' : 'Watchlist already prepared';
-  return count === 0
-    ? `${status} for ${targetSession}. No setups qualified.`
-    : `${status} for ${targetSession} with ${count} ${count === 1 ? 'setup' : 'setups'}.`;
-}
 
 export function displayTime(value: string | null | undefined) {
   if (!value) return '—';

@@ -2,6 +2,7 @@
 # Replace the path with an absolute host path; use a native executable of that host.
 # Inherit planning-only settings from the launcher or set MCP env via ZeroClaw's
 # secret editor. Do not write real credentials here.
+# Status only by default. Use paper-plan-budgeted directly to publish.
 [mcp]
 enabled = true
 
@@ -12,6 +13,11 @@ command = 'C:\MarketEdge\marketedge-swing-shadow.exe'
 args = ["paper-mcp"]
 tool_timeout_secs = 30
 
+# Optional manual chat preview: allow time for both model passes (e.g. 480s).
+# In the planning child's protected environment, set MARKETEDGE_PAPER_CHAT_PREVIEW=1,
+# MARKETEDGE_PAPER_MARKET, MARKETEDGE_FOUNDRY_MODEL, MARKETEDGE_FOUNDRY_ENDPOINT,
+# and MARKETEDGE_FOUNDRY_API_KEY. Never put a real key in this template.
+
 [mcp_bundles.marketedge_paper]
 servers = ["marketedge_paper"]
 
@@ -21,5 +27,7 @@ risk_profile = "paper_swing"
 
 [risk_profiles.paper_swing]
 level = "supervised"
-allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan"]
-auto_approve = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan"]
+allowed_tools = ["marketedge_paper__paper_get_context"]
+auto_approve = ["marketedge_paper__paper_get_context"]
+# With chat preview enabled, append "marketedge_paper__paper_force_watchlist_preview"
+# to allowed_tools and always_ask, never to auto_approve or any scheduled job.

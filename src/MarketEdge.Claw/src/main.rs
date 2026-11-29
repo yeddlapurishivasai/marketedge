@@ -6,6 +6,7 @@ use marketedge_swing_shadow::{Context, Selection, SlotInput, evaluate, prompt};
 
 mod auth;
 mod mcp;
+mod planner;
 mod runner;
 mod swing_mcp;
 
@@ -18,6 +19,7 @@ const USAGE: &str = "Usage: marketedge-swing-shadow prompt <context.json>\n\
                     Or:    marketedge-swing-shadow paper-positions-mcp\n\
                     Or:    marketedge-swing-shadow paper-swing-mcp\n\
                     Or:    marketedge-swing-shadow paper-monitor\n\
+                    Or:    marketedge-swing-shadow paper-plan-budgeted [YYYY-MM-DD | --force]\n\
                     Or:    marketedge-swing-shadow paper-shadow-monitor";
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -43,6 +45,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         [command, context] if command == "prompt" => print!("{}", prompt(&read(context)?)?),
         [command, context] if command == "mcp" => mcp::serve(read(context)?)?,
         [command] if command == "paper-mcp" => mcp::serve_paper()?,
+        [command, rest @ ..] if command == "paper-plan-budgeted" => {
+            planner::run(rest)?;
+        }
         [command] if command == "paper-entry-mcp" => mcp::serve_paper_entries()?,
         [command] if command == "paper-positions-mcp" => mcp::positions::serve()?,
         [command] if command == "paper-swing-mcp" => swing_mcp::serve()?,

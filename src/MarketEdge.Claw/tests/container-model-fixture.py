@@ -44,6 +44,12 @@ def selection_from_prompt(prompt):
         "2024-01-04", "2024-01-05", "india"
     ) or [row["ticker"] for row in candidates] != ["PAPERBUY", "PAPERSKIP"]:
         raise ValueError("Expected the certified synthetic SQL fixture in the MCP prompt")
+    weekly = [row["technical"]["stage2"] for row in candidates]
+    if [(s["weekNumber"], s["quadrant"], s["adClassification"], s["adRatio"], s["classification"]) for s in weekly] != [
+        ("2023-W52", "leading", "accumulating", 0.72, "continuing"),
+        ("2023-W52", "improving", None, None, "reentry"),
+    ]:
+        raise ValueError("Weekly Stage 2 fields did not reach the model intact")
     selection = {name: envelope[name] for name in ("snapshotId", "portfolioId", "targetSession")}
     selection["watchlist"] = []
     for candidate in candidates:
@@ -51,9 +57,20 @@ def selection_from_prompt(prompt):
         stop, = candidate["confirmedSwingLows"]
         if candidate["completedDailyBarCount"] != 60:
             raise ValueError("Missing complete SQL candle evidence in prompt")
+        ma = candidate["movingAverages"]
+        if (float(ma["ema10"]), float(ma["ema10ReferenceClose"]), float(ma["closeVsEma10Pct"]), ma["ema10AsOf"]) != (
+            100, 100, 0, envelope["asOfSession"]
+        ):
+            raise ValueError("Completed EMA10 extension evidence did not reach the model")
         selection["watchlist"].append({
             "ticker": candidate["ticker"], "confidence": 81,
             "reason": "Selected by the offline model fixture.",
+            "entryThesis": {
+                "setup": "Synthetic base at 100.",
+                "confirmation": "A completed close from 100 to 102.",
+                "invalidation": "Break of the supplied confirmed low.",
+                "priorityRationale": "Prefer the clearer technical pivot before the fundamental-only candidate.",
+            },
             "trigger": 100, "maxEntry": 102, "stopEvidenceId": stop, "maxQuantity": 100,
         })
     return json.dumps(selection, separators=(",", ":"))

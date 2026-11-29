@@ -51,6 +51,13 @@ class SwingPortfolioContextSqlTests(unittest.TestCase):
                     candidates = json.loads(context.Payload)["candidates"]
                     self.assertEqual(["BOTH", "STALE", "TECH"], [item["Ticker"] for item in candidates])
                     self.assertEqual("2024-W26", candidates[0]["Stage2"]["WeekNumber"])
+                    stage = candidates[0]["Stage2"]
+                    self.assertEqual((stage["Quadrant"], stage["ADClassification"], stage["ADRatio"], stage["Classification"]),
+                                     ("leading", "neutral", 0.52, "reentry"))
+                    self.assertNotIn("ADClassification", candidates[2]["Stage2"])  # SQL omits NULLs.
+                    cursor.execute("UPDATE dbo.USStageAnalysisResults SET ADClassification='accumulating', ADRatio=0.73 WHERE Symbol='BOTH'")
+                    changed = cursor.execute(call, _SESSION, "2024-07-02T19:51:00").fetchone()
+                    self.assertNotEqual(context.SourceDigest, changed.SourceDigest)
                     self.assertEqual(_SESSION.isoformat(), candidates[0]["Bars"][-1]["BarDate"])
                     self.assertEqual("long", candidates[1]["Fundamental"]["Side"],
                                      "An active idea need not be refreshed today")
@@ -188,6 +195,8 @@ class SwingPortfolioContextSqlTests(unittest.TestCase):
                 INSERT dbo.USBars1D (Ticker, BarDate, [Open], [High], [Low], [Close], Volume)
                 VALUES (?, ?, 10, 11, 9, 10, 1000)
             """, [(ticker, _SESSION - timedelta(days=i)) for i in range(-1, n)])
+        cursor.execute("""UPDATE dbo.USStageAnalysisResults SET Quadrant='leading', ADClassification='neutral',
+                       ADRatio=0.52, Classification='reentry' WHERE Symbol='BOTH' AND RunId=?""", runs[0])
         for ticker in ("BOTH", "TECH", "NOTSTAGE"):
             cursor.execute("""
                 INSERT dbo.USTechnicalScannerResults (RunId, ScannerName, ScanDate, Symbol, CreatedAt)

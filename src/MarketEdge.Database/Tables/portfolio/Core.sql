@@ -59,35 +59,6 @@ CREATE TABLE [portfolio].[Plans] (
 GO
 CREATE UNIQUE INDEX [UX_PortfolioPlans_Active] ON [portfolio].[Plans] ([PortfolioId]) WHERE [Active] = 1;
 GO
-CREATE TABLE [portfolio].[WatchlistItems] (
-    [Id] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
-    [PortfolioId] UNIQUEIDENTIFIER NOT NULL REFERENCES [portfolio].[Portfolios]([Id]),
-    [PlanId] UNIQUEIDENTIFIER NOT NULL,
-    [Ticker] NVARCHAR(30) NOT NULL,
-    [Rank] INT NOT NULL,
-    [Confidence] DECIMAL(19,6) NOT NULL,
-    [Reason] NVARCHAR(2000) NOT NULL,
-    [FirstSession] DATE NOT NULL,
-    [LastSession] DATE NOT NULL,
-    [Status] NVARCHAR(16) NOT NULL,
-    [Trigger] DECIMAL(19,6) NOT NULL,
-    [MaxEntry] DECIMAL(19,6) NOT NULL,
-    [Stop] DECIMAL(19,6) NOT NULL,
-    [MaxQuantity] INT NOT NULL,
-    [SetupKey] NVARCHAR(128) NOT NULL,
-    CONSTRAINT [FK_WatchlistItems_Plan] FOREIGN KEY ([PortfolioId], [PlanId])
-        REFERENCES [portfolio].[Plans]([PortfolioId], [Id]),
-    CONSTRAINT [CK_WatchlistItems_Values] CHECK ([Rank] > 0 AND [Confidence] BETWEEN 0 AND 100
-        AND [Stop] > 0 AND [Trigger] > [Stop] AND [MaxEntry] >= [Trigger]
-        AND [MaxQuantity] > 0 AND [LastSession] >= [FirstSession]),
-    CONSTRAINT [CK_WatchlistItems_Status] CHECK ([Status] IN
-        (N'active', N'omitted', N'removed', N'expired', N'converted')),
-    INDEX [IX_WatchlistItems_Portfolio] ([PortfolioId], [Ticker], [FirstSession])
-);
-GO
-CREATE UNIQUE INDEX [UX_PortfolioWatchlist_Active] ON [portfolio].[WatchlistItems] ([PortfolioId], [Ticker])
-    WHERE [Status] = N'active';
-GO
 CREATE TABLE [portfolio].[PlanSelections] (
     [PortfolioId] UNIQUEIDENTIFIER NOT NULL,
     [PlanId] UNIQUEIDENTIFIER NOT NULL,

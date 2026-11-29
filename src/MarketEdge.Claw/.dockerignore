@@ -5,6 +5,7 @@
 !src/**
 !prompts
 !prompts/long-swing-selection.md
+!prompts/long-swing-screen.md
 !python
 !python/yahoo_candles.py
 !python/requirements.txt

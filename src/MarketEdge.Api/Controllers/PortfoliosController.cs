@@ -30,11 +30,6 @@ public sealed class PortfoliosController(PortfolioService service, IConfiguratio
     public Task<PortfolioSummary> Settings(Guid id, PortfolioSettingsRequest request, CancellationToken ct) =>
         service.SettingsAsync(Owner(), id, request, ct);
 
-    [HttpPost("{id:guid}/watchlist/run")]
-    public Task<PortfolioPlanResult> RunWatchlist(Guid id, [FromServices] SwingPortfolioContextService context,
-        [FromServices] IAzureAiFoundryClient foundry, [FromServices] ILogger<PortfolioService> logger, CancellationToken ct) =>
-        service.RunWatchlistAsync(Owner(), id, context, foundry, logger, ct);
-
     [HttpPost("{id:guid}/capital")]
     public Task<PortfolioSummary> Capital(Guid id, PortfolioCapitalRequest request, CancellationToken ct) =>
         service.AdjustAsync(Owner(), id, request, ct);

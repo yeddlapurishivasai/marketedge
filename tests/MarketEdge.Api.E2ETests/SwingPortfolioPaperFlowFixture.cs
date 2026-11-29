@@ -51,8 +51,11 @@ internal sealed class SwingPortfolioPaperFlowFixture
             SET @Fundamental = SCOPE_IDENTITY();
             INSERT dbo.IndianTickers (Ticker, Exchange)
             VALUES ('PAPERBUY', 'NSE'), ('PAPERSKIP', 'NSE'), ('PAPERNO', 'NSE');
-            INSERT dbo.IndianStageAnalysisResults (RunId, WeekNumber, Symbol, CompanyName, SectorId, SectorName, IsStage2)
-            SELECT @Stage, '2023-W52', Ticker, Ticker, 1, 'Synthetic sector', IIF(Ticker = 'PAPERNO', 0, 1)
+            INSERT dbo.IndianStageAnalysisResults (RunId, WeekNumber, Symbol, CompanyName, SectorId, SectorName, IsStage2,
+                Classification, Quadrant, ADClassification, ADRatio)
+            SELECT @Stage, '2023-W52', Ticker, Ticker, 1, 'Synthetic sector', IIF(Ticker = 'PAPERNO', 0, 1),
+                IIF(Ticker = 'PAPERBUY', 'continuing', 'reentry'), IIF(Ticker = 'PAPERBUY', 'leading', 'improving'),
+                IIF(Ticker = 'PAPERBUY', 'accumulating', NULL), IIF(Ticker = 'PAPERBUY', 0.72, NULL)
             FROM dbo.IndianTickers WHERE Ticker IN ('PAPERBUY', 'PAPERSKIP', 'PAPERNO');
             ;WITH dates AS (
                 SELECT TOP (205) CONVERT(DATE, DATEADD(day, -value, '2024-01-04')) AS d

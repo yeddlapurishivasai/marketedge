@@ -1,7 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type {
-  PortfolioCommand, PortfolioDetail, PortfolioPosition, PortfolioSummary, PortfolioWatchItem,
+  PortfolioCommand, PortfolioDetail, PortfolioPosition, PortfolioSummary, PortfolioWatchItem, SwingEntryThesis,
 } from '../portfoliosApi';
 import { displayNumber, displayTime, isActiveWatchItem, isOpenPosition, isPendingCommand, moneyFormatter, pnlTone, positionReturn, riskShareOfEquity, stopDistance } from '../portfolioDisplay';
 
@@ -12,6 +12,16 @@ function ProfitValue({ value, currency }: { value: number | null; currency: stri
   return <span className={`portfolio-pnl is-${tone}`}>
     {tone === 'gain' && '+'}{value == null ? '—' : moneyFormatter(currency)(value)}
   </span>;
+}
+
+function EntryThesis({ thesis }: { thesis?: SwingEntryThesis | null }) {
+  if (!thesis) return <p className="portfolio-muted">No structured entry thesis was recorded for this setup.</p>;
+  return <dl className="portfolio-row-facts">
+    <div><dt>Entry thesis</dt><dd>{thesis.setup}</dd></div>
+    <div><dt>Confirmation</dt><dd>{thesis.confirmation}</dd></div>
+    <div><dt>Invalidation</dt><dd>{thesis.invalidation}</dd></div>
+    <div><dt>Why this gets capital</dt><dd>{thesis.priorityRationale}</dd></div>
+  </dl>;
 }
 
 export function PortfolioMetrics({ portfolio, capital }: { portfolio: PortfolioSummary; capital?: ReactNode }) {
@@ -126,6 +136,7 @@ export function PortfolioHistory({
             <div><dt>{open ? 'Unrealized P&L · before fees' : 'Realized P&L'}</dt><dd><ProfitValue value={pnl} currency={detail.portfolio.currency} /></dd></div>
             <div><dt>Return on entry value</dt><dd>{returnText}</dd></div>
           </dl>
+          {!agent && <EntryThesis thesis={detail.positionTheses?.[String(position.id)]?.entryThesis} />}
           {editable && open && <div className="portfolio-row-actions">
               <button type="button" className="btn btn-outline btn-sm" aria-label={`${agent ? 'Record simulated close' : 'Request close'} for ${position.ticker}`}
                 disabled={disabled || pending} onClick={() => onClosePosition(position)}>{agent ? 'Record simulated close' : 'Request close'}</button>
@@ -163,6 +174,9 @@ export function PortfolioHistory({
             <div><dt>Expires</dt><dd>{item.lastSession || '—'}</dd></div>
           </dl>
           <p className="portfolio-setup-notes">{item.reason}</p>
+          <EntryThesis thesis={item.entryThesis} />
+          {item.replacement && <p className="portfolio-setup-notes"><strong>Conditional replacement for {tickers.get(item.replacement.positionId) ?? item.replacement.positionId}:</strong>{' '}
+            {item.replacement.reason} This is not a close order.</p>}
           {editable && isActiveWatchItem(item.status) && <button type="button" className="btn btn-outline btn-sm" aria-label={`Remove ${item.ticker} from watchlist`}
             disabled={disabled} onClick={() => onRemoveWatchItem(item)}>Remove</button>}
         </td></tr></Fragment>;

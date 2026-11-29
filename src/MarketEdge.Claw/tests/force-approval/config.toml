@@ -1,0 +1,41 @@
+schema_version = 4
+
+[gateway]
+host = "127.0.0.1"
+port = 42617
+require_pairing = true
+
+[providers.models.custom.fixture]
+uri = "http://127.0.0.1:18765/v1"
+api_key = "synthetic-fixture-only"
+model = "local-contract-fixture"
+wire_api = "chat_completions"
+native_tools = true
+timeout_secs = 8
+
+[agents.india_swing]
+model_provider = "custom.fixture"
+risk_profile = "marketedge_india_paper"
+skill_bundles = ["marketedge_india"]
+mcp_bundles = ["marketedge_india_paper"]
+
+[risk_profiles.marketedge_india_paper]
+level = "supervised"
+allowed_tools = ["marketedge_india_paper__paper_get_context", "marketedge_india_paper__paper_force_watchlist_preview"]
+auto_approve = ["marketedge_india_paper__paper_get_context"]
+always_ask = ["marketedge_india_paper__paper_force_watchlist_preview"]
+
+[skill_bundles.marketedge_india]
+directory = "/fixtures/skills"
+
+[[mcp.servers]]
+name = "marketedge_india_paper"
+transport = "stdio"
+command = "/opt/marketedge/python/bin/python"
+args = ["-IB", "/fixtures/approval/fixture.py", "mcp"]
+
+[mcp_bundles.marketedge_india_paper]
+servers = ["marketedge_india_paper"]
+
+[scheduler]
+enabled = false

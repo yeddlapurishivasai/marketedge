@@ -68,7 +68,7 @@ BEGIN
     END;
 
     SELECT Symbol AS Ticker, CompanyName, SectorName, Classification, IsStage2,
-        WeeksInStage2, RSScore, RSRank, MomentumScore, WeekNumber
+        WeeksInStage2, RSScore, RSRank, MomentumScore, WeekNumber, Quadrant, ADClassification, ADRatio
     INTO #Stage FROM dbo.SwingPortfolioContextStage2 WHERE Market = @Market AND RunId = @Stage2RunId;
     IF NOT EXISTS (SELECT 1 FROM #Stage) OR EXISTS (
         SELECT 1 FROM #Stage WHERE WeekNumber <> @Week OR LEN(Ticker) = 0 OR LEN(Ticker) > 30)
@@ -161,8 +161,11 @@ BEGIN
     DECLARE @BarUniverseDigest VARCHAR(64) = CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', COALESCE(@BarUniverse, N'[]')), 2);
     DECLARE @BarDigest VARCHAR(64) = CONVERT(VARCHAR(64), HASHBYTES('SHA2_256',
         (SELECT * FROM #Bars ORDER BY Ticker, BarDate FOR JSON PATH, INCLUDE_NULL_VALUES)), 2);
+    -- The certified v1 contract binds only its original projection. New weekly labels are planner evidence.
     DECLARE @StageDigest VARCHAR(64) = CONVERT(VARCHAR(64), HASHBYTES('SHA2_256',
-        (SELECT * FROM #Stage ORDER BY Ticker FOR JSON PATH, INCLUDE_NULL_VALUES)), 2);
+        CASE WHEN @UseAvailableData = 1 THEN (SELECT * FROM #Stage ORDER BY Ticker FOR JSON PATH, INCLUDE_NULL_VALUES)
+        ELSE (SELECT Ticker, CompanyName, SectorName, Classification, IsStage2, WeeksInStage2, RSScore, RSRank,
+            MomentumScore, WeekNumber FROM #Stage ORDER BY Ticker FOR JSON PATH, INCLUDE_NULL_VALUES) END), 2);
     DECLARE @ScanDigest VARCHAR(64) = CASE WHEN @UseAvailableData = 1
         THEN CONVERT(VARCHAR(64), HASHBYTES('SHA2_256',
             (SELECT * FROM #Hits ORDER BY Ticker, ScannerName, Id FOR JSON PATH, INCLUDE_NULL_VALUES)), 2)
@@ -223,7 +226,11 @@ BEGIN
             ORDER BY s.Ticker, r.BarDate FOR JSON PATH)) AS additionalCloses,
         JSON_QUERY((SELECT e.Ticker, s.CompanyName, s.SectorName,
             JSON_QUERY((SELECT @Stage2RunId AS RunId, s.WeekNumber, s.Classification,
-                s.WeeksInStage2, s.RSScore, s.RSRank, s.MomentumScore FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)) AS Stage2,
+                s.WeeksInStage2, s.RSScore, s.RSRank, s.MomentumScore,
+                CASE WHEN @UseAvailableData = 1 THEN s.Quadrant END AS Quadrant,
+                CASE WHEN @UseAvailableData = 1 THEN s.ADClassification END AS ADClassification,
+                CASE WHEN @UseAvailableData = 1 THEN s.ADRatio END AS ADRatio
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)) AS Stage2,
             JSON_QUERY((SELECT b.BarDate, b.[Open], b.High, b.Low, b.[Close], b.Volume FROM #Bars b
                 WHERE b.Ticker = e.Ticker ORDER BY b.BarDate FOR JSON PATH)) AS Bars,
             JSON_QUERY((SELECT h.Id, h.RunId, h.ScanDate, h.ScannerName, h.ClosePrice,

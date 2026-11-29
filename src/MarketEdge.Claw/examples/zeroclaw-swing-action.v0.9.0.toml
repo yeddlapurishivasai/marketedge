@@ -14,5 +14,5 @@ servers = ["marketedge_paper", "marketedge_swing"]
 
 [risk_profiles.paper_swing]
 level = "supervised"
-allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan", "marketedge_swing__paper_run_swing"]
-auto_approve = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan"]
+allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_swing__paper_run_swing"]
+auto_approve = ["marketedge_paper__paper_get_context"]

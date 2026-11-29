@@ -32,7 +32,7 @@ impl Regime {
     fn capacity(self) -> usize {
         match self {
             Self::RiskOn | Self::SelectiveRiskOn => 3,
-            Self::Caution => 1,
+            Self::Caution | Self::Mixed => 1,
             _ => 0,
         }
     }
@@ -54,6 +54,7 @@ pub struct Context {
     pub prerequisites_ready: bool,
     pub skill_prompt: String,
     pub max_selected: usize,
+    pub max_open_swing_positions: usize,
     pub max_prompt_bytes: usize,
     pub positions: Vec<Position>,
     pub current_watchlist: BTreeMap<String, WatchItem>,
@@ -79,6 +80,13 @@ pub struct WatchItem {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Position {
+    pub id: uuid::Uuid,
+    pub opened_at: DateTime<Utc>,
+    pub completed_sessions: u32,
+    pub last_price: Option<Decimal>,
+    pub mark_at: Option<DateTime<Utc>>,
+    pub entry_thesis: Option<EntryThesis>,
+    pub rotation_review_eligible: bool,
     pub ticker: String,
     pub quantity: u32,
     pub entry: Decimal,
@@ -113,6 +121,10 @@ pub struct MovingAverages {
     pub sma50: Option<Decimal>,
     pub sma200: Option<Decimal>,
     pub ema20: Option<Decimal>,
+    pub ema10: Option<Decimal>,
+    pub ema10_as_of: Option<NaiveDate>,
+    pub ema10_reference_close: Option<Decimal>,
+    pub close_vs_ema10_pct: Option<Decimal>,
 }
 
 pub type Candle = (NaiveDate, Decimal, Decimal, Decimal, Decimal, u64);
@@ -133,12 +145,35 @@ pub struct Pick {
     #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision::serialize")]
     pub confidence: Decimal,
     pub reason: String,
+    pub entry_thesis: EntryThesis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<Replacement>,
     #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision::serialize")]
     pub trigger: Decimal,
     #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision::serialize")]
     pub max_entry: Decimal,
     pub stop_evidence_id: String,
     pub max_quantity: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryThesis {
+    pub setup: String,
+    pub confirmation: String,
+    pub invalidation: String,
+    pub priority_rationale: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Replacement {
+    pub position_id: uuid::Uuid,
+    pub reason: String,
+}
+
+fn bounded_text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.encode_utf16().count() <= max
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +216,7 @@ pub enum Decision {
     WouldExit {
         quantity: u32,
         price: Decimal,
+        reason: &'static str,
     },
     WouldEnter {
         quantity: u32,
@@ -233,6 +269,7 @@ impl Context {
             || self.session.open >= self.session.close
             || self.session.open.with_timezone(&tz).date_naive() != self.session.date
             || self.session.close.with_timezone(&tz).date_naive() != self.session.date
+            || self.max_open_swing_positions == 0
             || self.cash < Decimal::ZERO
             || self.cash > Decimal::from(1_000_000_000_000u64)
             || self.cost_per_share_per_side < Decimal::ZERO
@@ -243,8 +280,11 @@ impl Context {
             );
         }
         let mut tickers = BTreeSet::new();
+        let mut ids = BTreeSet::new();
         for position in &self.positions {
             if !valid_ticker(&position.ticker)
+                || position.id.is_nil()
+                || !ids.insert(position.id)
                 || !tickers.insert(&position.ticker)
                 || position.quantity == 0
                 || !positive(position.entry)
@@ -354,7 +394,8 @@ pub fn prompt(context: &Context) -> Result<String, String> {
         "snapshotId": context.snapshot_id, "portfolioId": context.portfolio_id,
         "market": context.market, "asOfSession": context.as_of_session,
         "targetSession": context.session.date, "maxSelected": context.max_selected,
-        "cash": context.cash, "costPerSharePerSide": context.cost_per_share_per_side,
+        "cash": context.cash, "maxOpenSwingPositions": context.max_open_swing_positions,
+        "costPerSharePerSide": context.cost_per_share_per_side,
         "planningEquity": context.planning_equity, "planningRegime": context.planning_regime,
         "currentWatchlist": context.current_watchlist, "positions": context.positions,
         "closedPositionContext": context.closed_position_context, "skillPrompt": context.skill_prompt,
@@ -418,7 +459,8 @@ fn validate_selection<'a>(
     selected
         .watchlist
         .iter()
-        .map(|pick| {
+        .enumerate()
+        .map(|(index, pick)| {
             let stop = context
                 .candidates
                 .iter()
@@ -443,6 +485,45 @@ fn validate_selection<'a>(
             {
                 return Err(format!(
                     "invalid or duplicate watchlist pick: {}",
+                    pick.ticker
+                ));
+            }
+            let thesis = &pick.entry_thesis;
+            let mut statements = BTreeMap::from([(pick.reason.trim().to_uppercase(), "reason")]);
+            for (name, value) in [
+                ("entryThesis.setup", &thesis.setup),
+                ("entryThesis.confirmation", &thesis.confirmation),
+                ("entryThesis.invalidation", &thesis.invalidation),
+                ("entryThesis.priorityRationale", &thesis.priority_rationale),
+            ] {
+                let length = value.encode_utf16().count();
+                let error = if value.trim().is_empty() {
+                    Some("must not be blank".to_owned())
+                } else if length > 400 {
+                    Some(format!("is {length} UTF-16 units; maximum 400"))
+                } else {
+                    statements
+                        .insert(value.trim().to_uppercase(), name)
+                        .map(|prior| format!("duplicates {prior}; use distinct evidence"))
+                };
+                if let Some(error) = error {
+                    return Err(format!(
+                        "Thesis not submitted: {} {name} {error}",
+                        pick.ticker
+                    ));
+                }
+            }
+            if let Some(replacement) = &pick.replacement
+                && (index != 0
+                    || !bounded_text(&replacement.reason, 600)
+                    || statements.contains_key(&replacement.reason.trim().to_uppercase())
+                    || !context
+                        .positions
+                        .iter()
+                        .any(|p| p.id == replacement.position_id && p.rotation_review_eligible))
+            {
+                return Err(format!(
+                    "invalid replacement nomination for {}",
                     pick.ticker
                 ));
             }
@@ -492,7 +573,9 @@ pub fn evaluate(
     let mut holdings = Decimal::ZERO;
     let mut all_marks_fresh = true;
     let mut at_risk = 0;
+    let mut open_count = context.positions.len();
     let fee = context.cost_per_share_per_side;
+    let risk_off = input.regime_current_for_session && matches!(input.regime, Regime::RiskOff);
     for position in &context.positions {
         let mut stop = position.current_stop;
         let outcome = match observed(context, input, &position.ticker) {
@@ -503,7 +586,8 @@ pub fn evaluate(
             }
             Ok(price) => {
                 let previous_stop = stop;
-                if price > stop
+                if !risk_off
+                    && price > stop
                     && (stop >= position.entry
                         || price >= position.entry + (position.entry - position.initial_stop))
                 {
@@ -512,11 +596,17 @@ pub fn evaluate(
                         .max(position.completed_sma10.unwrap_or(stop));
                 }
                 let quantity = Decimal::from(position.quantity);
-                if price <= stop {
+                if risk_off || price <= stop {
+                    open_count -= 1;
                     cash += quantity * (price - fee);
                     Decision::WouldExit {
                         quantity: position.quantity,
                         price,
+                        reason: if risk_off {
+                            "risk_off_exit"
+                        } else {
+                            "stop_exit"
+                        },
                     }
                 } else {
                     holdings += quantity * price;
@@ -551,9 +641,6 @@ pub fn evaluate(
             if capacity == 0 {
                 return Err("regime_blocks_entry");
             }
-            if at_risk >= capacity {
-                return Err("no_at_risk_slot");
-            }
             if !all_marks_fresh {
                 return Err("equity_marks_incomplete");
             }
@@ -563,6 +650,16 @@ pub fn evaluate(
             }
             if price > pick.max_entry {
                 return Err("above_max_entry");
+            }
+            if at_risk >= capacity || open_count >= context.max_open_swing_positions {
+                if pick.replacement.is_some() {
+                    return Err("requires_server_rotation_check");
+                }
+                return Err(if at_risk >= capacity {
+                    "no_at_risk_slot"
+                } else {
+                    "position_capacity"
+                });
             }
             let loss_per_share = price - stop + fee * Decimal::TWO;
             let risk_budget = (cash + holdings) * Decimal::new(2, 2);
@@ -577,12 +674,16 @@ pub fn evaluate(
                 quantity -= 1;
             }
             if quantity == 0 {
+                if cash < price + fee && pick.replacement.is_some() {
+                    return Err("requires_server_rotation_check");
+                }
                 return Err("unaffordable_or_risk_too_high");
             }
             let units = Decimal::from(quantity);
             cash -= units * (price + fee);
             holdings += units * price;
             at_risk += 1;
+            open_count += 1;
             Ok(Decision::WouldEnter {
                 quantity,
                 price,

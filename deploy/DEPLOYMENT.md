@@ -100,6 +100,50 @@ prompts for confirmation (type the database name); pass `-Force` to skip the pro
 
 ### 2. Publish the dacpac — `deploy-database.ps1`
 
+**Manual India force-preview tickets (2026-11-29, 16:02:51 UTC).** Use
+`-UseEntra -PreviewTicketsOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
+read-only comparison. Production created only `portfolio.WatchlistPreviewTestTickets`,
+with its PK, unique `(PortfolioId, TargetSession, Slot)` key, trusted composite plan FK,
+and three trusted checks. The production second preview returned zero operations/alerts.
+The reviewed SQL SHA-256 was `6530B95AC52B188EE3236EE68047ACA9DD9E55EEBB59AE3F9DBE8394CE424A36`.
+
+The one-off `Issue-IndiaPreviewTickets-20261130.sql` operator action is **not** a seed or
+general budget override. It requires a caller-owned serializable transaction and the
+verified owner, original reservation, exact active India plan and target session. It
+issued slots 1 and 2, records issuer/time on each receipt, rejects a partial issuance,
+and never resets consumed slots. Local rollback, repeat-issue and spent-slot tests passed.
+All 16 original portfolio table digests matched at cutover. No US tickets, new grants,
+changes to holdings or original budget rows, model calls, or API deployment.
+
+The subsequent owner authorization is **USD 0.20 per extra ticket (200,000 microUSD),
+USD 0.40 incremental total**, only for the two original India receipts and accepted plan.
+The original reservation remains **150,000 microUSD**; it is not reset or included in
+that incremental amount. The ticket table stores identity/consumption, not price.
+The sealed operator check verifies the exact issued IDs and reports authorization, not
+spend. Increasing the cap does not issue tickets or authorize scheduled or US previews.
+
+**Watchlist lifecycle release (2026-11-29): verified in production at 14:26 UTC.**
+Use `-UseEntra -WatchlistLifecycleOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
+preview. Its primary package contains only `WatchlistItems` and `WatchlistBudgetReservations`.
+The first seven-operation plan was rejected. Expressing the confidence bounds and allowed
+statuses the way SQL Server stores them produced a clean five-operation plan and a zero
+second diff without modifying the trusted values check or active unique index. No SQL was
+hand-pruned. `Test-WatchlistLifecyclePlan.ps1` checks both the exact report and complete SQL.
+
+After rehearsing rollback and commit on populated synthetic watchlists, the separate
+identity-checked, lock-held production transaction (SQL SHA-256
+`BF6860713EE49E96C72A663586873F7817A9922ECD51816642DF73565C87D9CF`) dropped the old
+status check, created the empty reservations table with its composite PK, added its portfolio
+FK, recreated the status check to allow `invalidated`, and added the `MaxMicroUsd = 150000`
+check. All three added constraints were validated and trusted before commit. All 15 original
+table digests, both active plans and all three item IDs matched. A fresh live scoped report
+and complete script were exact no-ops. No API, permission, seed or business-row changes.
+
+The independent read-only full-model report was **not** a release plan: it reported 47
+unrelated check replacements and one missing named `DF_Portfolios_Enabled` default.
+At least some drift is syntactic (`IN` vs. the stored equivalent `OR` predicates on
+`CK_PortfolioExchangeSessions_Market`); do not infer that every difference is harmless.
+
 Builds the SQL project (auto-selects the Azure SQL provider) and publishes the schema via
 `sqlpackage`. Add `-SeedData` to also run `Scripts/SeedData.sql`. Prompts for the SQL password.
 
@@ -130,7 +174,7 @@ when storing check constraint definitions, so a later report can propose droppin
 equivalent checks. Verify those constraints are present, enabled, and trusted in
 `sys.check_constraints`; do not bypass the create-only guard or republish just to reconcile text.
 
-For an update to the Swing context procedures only:
+For an update to the Swing context data projection only:
 
 ```powershell
 $report = Join-Path $env:TEMP 'marketedge-swing-context-report.xml'
@@ -138,12 +182,29 @@ $report = Join-Path $env:TEMP 'marketedge-swing-context-report.xml'
 .\deploy\deploy-database.ps1 -UseEntra -SwingContextOnly -ReportPath $report
 ```
 
-This mode permits only an `Alter` of `dbo.SwingPortfolioContextCapture` and a `Create` or `Alter`
-of `dbo.SwingPortfolioContextAvailable`. It does not run seed scripts, change other database
-objects, or deploy the API. For the available-data workflow, publish these procedures before
+This mode permits only an `Alter` of the `dbo.SwingPortfolioContextStage2` source view, an `Alter`
+of `dbo.SwingPortfolioContextCapture`, and a `Create` or `Alter` of `dbo.SwingPortfolioContextAvailable`.
+It does not run seed scripts, change other database objects, or deploy the API. Publish the data projection before
 deploying the API that calls them.
 
 #### Existing Swing portfolios → generic paper positions and Swing replay receipts
+
+For the **subsequent entry-thesis and weekly evidence upgrade** on an existing portfolio
+deployment, use its separate preview-only scope:
+
+```powershell
+$report = Join-Path (New-Item -ItemType Directory -Force .\artifacts\positions-previews).FullName ("theses-" + [guid]::NewGuid() + ".xml")
+.\deploy\deploy-database.ps1 -UseEntra -SwingThesesOnly -ReportOnly -ReportPath $report
+```
+
+`Test-SwingThesesPlan.ps1` verifies both the exact report items and the complete generated
+SQL (including constraint validation and both module bodies). It accepts the entire ten-item
+legacy upgrade or the exact no-op. On November 29, 2026 at 08:46:22 UTC, production created the
+empty `portfolio.SwingEntryTheses` table (PK, filtered unique fill index, four FKs and two
+checks) and altered only `dbo.SwingPortfolioContextStage2` and `dbo.SwingPortfolioContextCapture`.
+`Quadrant`, `ADClassification` and `ADRatio` are available in weekly planning evidence; the
+certified v1 digest keeps its original projection. All 14 post-retirement portfolio table
+digests matched and the next live report had zero operations and alerts.
 
 Use **`-PaperPositionsOnly`**, not a full publish or the create-only `-PortfolioOnly`.
 This mode **only previews**. From the repository root with an already authorized Azure login

@@ -28,5 +28,5 @@ risk_profile = "paper_swing"
 
 [risk_profiles.paper_swing]
 level = "supervised"
-allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan", "marketedge_paper__paper_position"]
-auto_approve = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_submit_plan"]
+allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_position"]
+auto_approve = ["marketedge_paper__paper_get_context"]

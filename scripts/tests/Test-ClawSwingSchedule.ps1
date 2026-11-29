@@ -22,9 +22,18 @@ try {
     Assert (($jobs.AtUtc -join ',') -ceq ($expectedUtc -join ',')) 'US DST or half-day schedule is incorrect.'
     Assert ($jobs[7].LocalTime -ceq '2026-11-27 12:30 -05:00') 'Expected 12:30 ET before the US early close.'
     Assert ($jobs[7].AllowedTools.Count -eq 1 -and $jobs[7].AllowedTools[0] -ceq 'marketedge_us_swing__paper_run_swing') 'Unexpected Swing action tools.'
-    Assert ($jobs[8].AllowedTools.Count -eq 2 -and $jobs[8].AllowedTools -ccontains 'marketedge_us_paper__paper_submit_plan') 'Unexpected watchlist tools.'
+    Assert ($jobs[8].AllowedTools.Count -eq 0 -and $null -eq $jobs[8].ZeroClawArgs) 'A paid chat wrapper would bypass the budget.'
     Assert ($jobs[7].ZeroClawArgs[-1].Contains('{"mode":"scheduled","expectedSession":"2026-11-27","expectedSlot":"afternoon"}')) 'Swing job lacks stale-session/slot guards.'
-    Assert ($jobs[8].ZeroClawArgs[-1].Contains('{"mode":"scheduled","expectedSession":"2026-11-27"}')) 'Watchlist job lacks the completed-session guard.'
+    Assert (($jobs[8].WatchlistLauncherArgs -join ' ') -ceq '-Market us -Prepare -ScheduledSession 2026-11-27') 'Watchlist job lacks the completed-session guard.'
+    $launcher = Get-Command (Join-Path $PSScriptRoot '..\Invoke-ClawWatchlist.ps1')
+    $forceSet = @($launcher.ParameterSets | Where-Object { $_.Parameters.Name -contains 'Force' })
+    Assert ($forceSet.Count -eq 1 -and $forceSet[0].Parameters.Name -notcontains 'ScheduledSession') 'Force must be a manual preview only.'
+    try {
+        & $launcher -Market us -Force -ScheduledSession '2026-11-27'
+        throw 'Forced scheduled run was accepted.'
+    } catch [System.Management.Automation.ParameterBindingException] {
+        Assert ($_.FullyQualifiedErrorId -like 'AmbiguousParameterSet,*') 'Expected incompatible launcher parameter sets.'
+    }
     Assert (!(Compare-Object ($jobs | ConvertTo-Json -Depth 5) ((& $preview @argsForPreview) | ConvertTo-Json -Depth 5))) 'Repeating preview changed the schedule.'
     $argsForPreview.AsOf = [DateTimeOffset]'2026-11-27T17:30:00Z'
     Assert (@(& $preview @argsForPreview).Count -eq 1) 'Missed slots must not be replayed as scheduled jobs.'

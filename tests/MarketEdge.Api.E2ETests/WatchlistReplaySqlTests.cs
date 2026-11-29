@@ -2,14 +2,13 @@ using System.Text.Json;
 using MarketEdge.Api.Models;
 using MarketEdge.Api.Services;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MarketEdge.Api.E2ETests;
 
 public sealed class WatchlistReplaySqlTests
 {
     [PortfolioSqlFact]
-    public async Task UsOwnerAndPlannerShareOneEmptyPublicationPerLogicalRun()
+    public async Task ConcurrentUsPlannerSubmissionsShareOneEmptyPublicationPerLogicalRun()
     {
         var fixture = new SwingPortfolioPaperFlowFixture(sharedMemoryOnly: true);
         fixture.Clock.Now = DateTimeOffset.Parse("2024-01-04T20:00:00Z");
@@ -40,50 +39,44 @@ public sealed class WatchlistReplaySqlTests
             return await new PortfolioService(scoped, fixture.Clock).SubmitPlanAsync(planner, id, selection,
                 new SwingPortfolioContextService(scoped), default, intended);
         }
-        async Task<PortfolioPlanResult> OwnerRun(IAzureAiFoundryClient model)
+        async Task<JsonElement> Context(DateOnly? intended = null) =>
+            JsonSerializer.SerializeToElement(await service.PlanningContextAsync(planner, id, evidence, default, intended), Web);
+        async Task<PortfolioPlanResult> Accepted()
         {
-            await using var scoped = fixture.Open();
-            return await new PortfolioService(scoped, fixture.Clock).RunWatchlistAsync(owner, id,
-                new SwingPortfolioContextService(scoped), model, NullLogger<PortfolioService>.Instance, default);
+            var context = await Context();
+            Assert.False(context.TryGetProperty("candidates", out _));
+            var receipt = context.GetProperty("acceptedPlan").Deserialize<PortfolioPlanResult>(Web)!;
+            Assert.False(receipt.Created);
+            return receipt;
         }
         async Task<PortfolioSelectionRequest> Selection(DateOnly? intended = null)
         {
-            var context = JsonSerializer.SerializeToElement(await service.PlanningContextAsync(planner, id, evidence, default, intended), Web);
+            var context = await Context(intended);
             return new(context.GetProperty("snapshotId").GetString(), id, target, []);
         }
 
         var initial = await Selection();
         var session = target.AddDays(-1);
         Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Selection(session))).Status);
-        // Force two owner selections to overlap. Race both with authenticated submissions
-        // on separate connections; only the winner may bump the revision or emit completion.
+        // All four independent grant-authorized submissions race the same fresh snapshot.
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var selecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int calls = 0;
-        var model = new Model(async (_, ct) =>
+        var submissions = Enumerable.Range(0, 4).Select(async _ =>
         {
-            if (Interlocked.Increment(ref calls) == 2) selecting.SetResult();
-            await gate.Task.WaitAsync(ct);
-            return initial;
-        });
-        var a = OwnerRun(model);
-        var b = OwnerRun(model);
-        await selecting.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        var c = Submit(initial);
-        var d = Submit(initial);
+            await gate.Task;
+            return await Submit(initial);
+        }).ToArray();
         gate.SetResult();
-        var receipts = await Task.WhenAll(a, b, c, d);
+        var receipts = await Task.WhenAll(submissions);
         Assert.Single(receipts, r => r.Created);
         var planId = Assert.Single(receipts.Select(r => r.PlanId).Distinct());
         var revision = Assert.Single(receipts.Select(r => r.Revision).Distinct());
         Assert.All(receipts, r => { Assert.Empty(r.Tickers); Assert.Equal(0, r.Count); Assert.Equal(target, r.TargetSession); });
-        var never = new Model((_, _) => throw new InvalidOperationException("Should not reselect."));
-        Assert.Equal(planId, (await OwnerRun(never)).PlanId);
+        Assert.Equal(planId, (await Accepted()).PlanId);
         Assert.Equal(1, await db.Set<PortfolioPlan>().CountAsync(x => x.PortfolioId == id));
         Assert.Equal(1, await db.Set<PortfolioActivity>().CountAsync(x => x.PortfolioId == id && x.Kind == "plan_published"));
 
         fixture.Clock.Now = open.AddHours(7);
-        Assert.False((await OwnerRun(never)).Created); // unchanged post-close evidence
+        Assert.Equal(planId, (await Accepted()).PlanId); // unchanged post-close evidence
         await db.Database.ExecuteSqlRawAsync("UPDATE dbo.USStageAnalysisResults SET RSScore=42 WHERE Symbol='WATCHTEST'");
         Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Submit(initial))).Status);
         var scheduled = await Selection(session);
@@ -98,7 +91,7 @@ public sealed class WatchlistReplaySqlTests
         Assert.Equal(revision + 1, final.Revision);
         Assert.False((await Submit(scheduled, session)).Created);
         await db.Database.ExecuteSqlRawAsync("UPDATE dbo.USStageAnalysisResults SET RSScore=43 WHERE Symbol='WATCHTEST'");
-        Assert.Equal(final.PlanId, (await OwnerRun(never)).PlanId); // later final drift cannot republish
+        Assert.Equal(final.PlanId, (await Accepted()).PlanId); // later final drift cannot republish
 
         db.ChangeTracker.Clear();
         var old = await Selection();
@@ -107,11 +100,11 @@ public sealed class WatchlistReplaySqlTests
         var changed = await Submit(await Selection());
         Assert.True(changed.Created);
         Assert.NotEqual(final.PlanId, changed.PlanId);
-        Assert.False((await OwnerRun(never)).Created);
+        Assert.Equal(changed.PlanId, (await Accepted()).PlanId);
 
         // Never answer a replay from a cached result when current evidence is blocked.
         await db.Database.ExecuteSqlRawAsync("UPDATE dbo.USStageAnalysisResults SET WeekNumber='2023-W51' WHERE Symbol='WATCHTEST'");
-        Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => OwnerRun(never))).Status);
+        Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Context())).Status);
         await db.Database.ExecuteSqlRawAsync("UPDATE dbo.USStageAnalysisResults SET WeekNumber='2023-W52' WHERE Symbol='WATCHTEST'");
         var fresh = await Selection();
         fixture.Clock.Now = open.AddDays(1).AddMinutes(1);
@@ -119,15 +112,10 @@ public sealed class WatchlistReplaySqlTests
         fixture.Clock.Now = open.AddHours(7);
         db.ChangeTracker.Clear();
         await service.SetGrantAsync(owner, id, planner.PrincipalId, new(false, false), default);
+        Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(() => Context())).Status);
         Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(() => Submit(fresh))).Status);
         Assert.Equal(3, await db.Set<PortfolioPlan>().CountAsync(x => x.PortfolioId == id));
     }
 
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
-    private sealed class Model(Func<string, CancellationToken, Task<PortfolioSelectionRequest>> reply) : IAzureAiFoundryClient
-    {
-        public async Task<FoundryResponse> CreateResponseAsync(string instructions, string input, bool enableWebSearch,
-            int maxOutputTokens, CancellationToken cancellationToken = default) =>
-            new(JsonSerializer.Serialize(await reply(input, cancellationToken), Web), new AiInferenceUsage(0, 0, 0));
-    }
 }

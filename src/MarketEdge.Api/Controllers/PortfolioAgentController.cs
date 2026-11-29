@@ -10,7 +10,7 @@ namespace MarketEdge.Api.Controllers;
 [Route("api/portfolios/{id:guid}/agent")]
 [ServiceFilter(typeof(PortfolioExceptionFilter))]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class PortfolioAgentController(PortfolioService service, SwingPortfolioContextService context,
+public sealed partial class PortfolioAgentController(PortfolioService service, SwingPortfolioContextService context,
     IConfiguration config, AuthOptions auth) : ControllerBase
 {
     [Authorize(Policy = PortfolioIdentity.Planning)]
@@ -19,15 +19,30 @@ public sealed class PortfolioAgentController(PortfolioService service, SwingPort
         CancellationToken ct) => service.ReadPlanningCalendarAsync(Actor(), id, from, through, ct);
 
     [Authorize(Policy = PortfolioIdentity.Planning)]
+    [HttpPost("screen/reserve")]
+    [RequestSizeLimit(1024)]
+    public Task<WatchlistBudgetPermit> ReserveScreenBudget(Guid id, WatchlistBudgetRequest request,
+        CancellationToken ct, [FromQuery] DateOnly? scheduledSession = null) =>
+        service.ReserveWatchlistBudgetAsync(Actor(), id, request, context, ct, scheduledSession);
+
+    [Authorize(Policy = PortfolioIdentity.Planning)]
     [HttpGet("context")]
-    public Task<object> Context(Guid id, CancellationToken ct, [FromQuery] DateOnly? scheduledSession = null) =>
-        service.PlanningContextAsync(Actor(), id, context, ct, scheduledSession);
+    public IActionResult Context() => RetiredPlanningRoute();
+
+    [Authorize(Policy = PortfolioIdentity.Planning)]
+    [HttpPost("watchlist/reconcile")]
+    public Task<WatchlistReconciliation> Reconcile(Guid id, CancellationToken ct, [FromQuery] DateOnly? scheduledSession = null) =>
+        service.ReconcilePlanningWatchlistAsync(Actor(), id, ct, scheduledSession);
 
     [Authorize(Policy = PortfolioIdentity.Planning)]
     [HttpPost("plan")]
-    public Task<PortfolioPlanResult> Plan(Guid id, PortfolioSelectionRequest request, CancellationToken ct,
-        [FromQuery] DateOnly? scheduledSession = null) =>
-        service.SubmitPlanAsync(Actor(), id, request, context, ct, scheduledSession);
+    public IActionResult Plan() => RetiredPlanningRoute();
+
+    private IActionResult RetiredPlanningRoute()
+    {
+        _ = Actor();
+        return StatusCode(StatusCodes.Status410Gone, new { error = "Use the paired screen and finalists planning routes." });
+    }
 
     [Authorize(Policy = PortfolioIdentity.Execution)]
     [HttpGet("state")]

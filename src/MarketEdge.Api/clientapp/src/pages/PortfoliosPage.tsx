@@ -5,12 +5,12 @@ import { Activity, ArrowLeftRight, Briefcase, ChevronDown, ChevronLeft, ListChec
 import type { Market } from '../api';
 import {
   adjustPortfolioCapital, archivePortfolio, cancelPortfolioCommand, closePortfolioPosition, createPortfolio,
-  fetchPortfolio, fetchPortfolios, PortfolioApiError, recordPortfolioClose, removePortfolioWatchItem, runPortfolioWatchlist, savePortfolioSettings,
+  fetchPortfolio, fetchPortfolios, PortfolioApiError, recordPortfolioClose, removePortfolioWatchItem, savePortfolioSettings,
   voidPortfolioPosition,
 } from '../portfoliosApi';
 import type { PaperCloseObservation, PortfolioId, PortfolioPosition, PortfolioSettingsRequest, PortfolioSummary } from '../portfoliosApi';
 import { capitalEdit, displayMarket, displayTime, isActiveWatchItem, isOpenPosition, isPortfolioMarket,
-  isPortfolioStrategy, portfolioStrategies, portfolioLink, portfolioMoneyLimit, moneyFormatter, watchlistNotice } from '../portfolioDisplay';
+  isPortfolioStrategy, portfolioStrategies, portfolioLink, portfolioMoneyLimit, moneyFormatter } from '../portfolioDisplay';
 import { PortfolioHistory, PortfolioMetrics } from './PortfolioHistory';
 import './PortfoliosPage.css';
 
@@ -444,7 +444,6 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const mounted = useMounted();
   const [pending, setPending] = useState(false);
-  const [planning, setPlanning] = useState(false);
   const working = useRef(false);
   const closeRequests = useRef(new Map<PortfolioId, string>());
   const [settingsConflict, setSettingsConflict] = useState(false);
@@ -452,18 +451,17 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
   const [notice, setNotice] = useState<string>(() => location.state?.notice ?? '');
 
   async function mutate(
-    write: () => Promise<void | string>, success: string, options?: { settings?: boolean; planning?: boolean },
+    write: () => Promise<void>, success: string, options?: { settings?: boolean },
   ): Promise<boolean> {
     if (working.current || query.loading || query.error || query.data?.portfolio.archived) return false;
     working.current = true;
     setPending(true);
-    setPlanning(!!options?.planning);
     setError('');
     setNotice('');
     try {
-      const result = await write();
+      await write();
       if (mounted.current) {
-        setNotice(result ?? success);
+        setNotice(success);
         query.refresh();
         if (options?.settings) list.refresh();
       }
@@ -476,7 +474,6 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
     } finally {
       working.current = false;
       setPending(false);
-      setPlanning(false);
     }
   }
 
@@ -513,7 +510,7 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
     </div>}
     {error && !editingCapital && !closingPaper && !confirmation && <div className="error-box" role="alert">{error}</div>}
     {notice && <p className="portfolio-notice" role="status">{notice}</p>}
-    {pending && <p className="portfolio-muted" role="status">{planning ? 'Preparing the next-session watchlist…' : 'Saving portfolio change…'}</p>}
+    {pending && <p className="portfolio-muted" role="status">Saving portfolio change…</p>}
     {!detail && query.loading && <p className="loading" role="status">Loading portfolio…</p>}
     {detail && portfolio && <>
       <PortfolioTabs active={tab} counts={{ positions: openCount, watchlist: detail.watchlist.filter(item => isActiveWatchItem(item.status)).length }}
@@ -522,20 +519,9 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
           if (selected === 'positions') next.delete('tab'); else next.set('tab', selected);
           return next;
         }, { replace: true, preventScrollReset: true })}>
-      {tab === 'watchlist' && <section className="card portfolio-panel" aria-label="Watchlist planning">
-        {detail.watchlistPlan && <p className="portfolio-muted">
-          Watchlist published for {detail.watchlistPlan.targetSession} · {displayTime(detail.watchlistPlan.publishedAt)}
-        </p>}
-        {!portfolio.archived && portfolio.strategy === 'long_swing' && <>
-          <button type="button" className="btn btn-primary" disabled={disabled}
-            onClick={() => { void mutate(async () => {
-              return watchlistNotice(await runPortfolioWatchlist(id));
-            }, '', { planning: true }); }}>
-            {planning ? 'Running watchlist…' : 'Run watchlist'}
-          </button>
-          <p className="portfolio-muted">Prepares the next session’s watchlist or returns the accepted plan. No positions are opened.</p>
-        </>}
-      </section>}
+      {tab === 'watchlist' && detail.watchlistPlan && <p className="portfolio-muted">
+        Watchlist published for {detail.watchlistPlan.targetSession} · {displayTime(detail.watchlistPlan.publishedAt)}
+      </p>}
       {tab !== 'settings' && <PortfolioHistory view={tab}
         detail={detail}
         disabled={disabled}

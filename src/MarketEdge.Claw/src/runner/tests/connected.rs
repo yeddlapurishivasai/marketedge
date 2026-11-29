@@ -3,6 +3,94 @@ use marketedge_swing_shadow::providers::{FeedError, FeedFailure};
 
 const END: &str = "2026-11-27T04:15:00Z";
 
+#[tokio::test]
+async fn after_hours_ready_watchlist_and_pending_close_make_no_trading_writes() {
+    let id = Uuid::from_u128(123);
+    // Sunday with a ready Monday watchlist, an open holding, a queued close, and Risk Off.
+    let mut payload = state(id, false);
+    payload["watchlist"][0]["targetSession"] = json!("2026-11-30");
+    payload["watchlist"][0]["firstSession"] = json!("2026-11-30");
+    payload["regime"] = json!("risk_off");
+    let mock = mock::server(move |req| {
+        assert_eq!(
+            req.line,
+            format!("GET /api/portfolios/{id}/agent/state HTTP/1.1")
+        );
+        (200, String::new(), payload.to_string())
+    })
+    .await;
+    let api = ApiClient::mock(mock.base.clone(), id, Access::Execute);
+    let feed = FixtureFeed::new(Err(FeedFailure::Unavailable));
+    for mode in [
+        Invocation::Manual {},
+        Invocation::Scheduled {
+            expected_session: "2026-11-27".parse().unwrap(),
+            expected_slot: Slot::Afternoon,
+        },
+    ] {
+        let result = run_once(&api, &feed, mode, || time("2026-11-29T14:07:19Z"))
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "market_closed");
+        assert_eq!(
+            result["message"],
+            "Outside market hours. I cannot update this paper portfolio. No trades were opened or closed."
+        );
+        assert_eq!(result["tradingWrites"], 0);
+        assert_eq!(result["actions"], json!([]));
+        assert!(result.get("runId").is_none());
+    }
+    assert_eq!(feed.calls.get(), 0);
+    assert_eq!(mock.received.lock().unwrap().len(), 3); // one auth request and two state reads
+}
+
+#[tokio::test]
+async fn after_hours_unverified_state_is_not_a_market_closed_result() {
+    let id = Uuid::from_u128(123);
+    for case in [
+        "forbidden",
+        "missing_session",
+        "invalid_bounds",
+        "wrong_portfolio",
+        "archived",
+    ] {
+        let mut payload = state(id, true);
+        match case {
+            "missing_session" => {
+                payload.as_object_mut().unwrap().remove("session");
+            }
+            "invalid_bounds" => payload["session"]["close"] = payload["session"]["open"].clone(),
+            "wrong_portfolio" => payload["portfolio"]["id"] = json!(Uuid::from_u128(456)),
+            "archived" => payload["portfolio"]["archived"] = json!(true),
+            _ => {}
+        }
+        let mock = mock::server(move |req| {
+            assert_eq!(
+                req.line,
+                format!("GET /api/portfolios/{id}/agent/state HTTP/1.1")
+            );
+            (
+                if case == "forbidden" { 403 } else { 200 },
+                String::new(),
+                payload.to_string(),
+            )
+        })
+        .await;
+        let api = ApiClient::mock(mock.base.clone(), id, Access::Execute);
+        let feed = FixtureFeed::new(Err(FeedFailure::Unavailable));
+        assert!(
+            run_once(&api, &feed, Invocation::Manual {}, || time(
+                "2026-11-29T14:07:19Z"
+            ))
+            .await
+            .is_err(),
+            "{case}"
+        );
+        assert_eq!(feed.calls.get(), 0);
+        assert_eq!(mock.received.lock().unwrap().len(), 2);
+    }
+}
+
 fn clock() -> DateTime<Utc> {
     time("2026-11-27T04:16:00Z")
 }

@@ -24,7 +24,35 @@ To refresh skills on the **already configured, paired local pilot** (not a fresh
 
 The installer checks the existing skill and MCP bindings and refreshes the four market-specific skills. For an agent with the corresponding bound tools it also installs `paper-position-fills` and/or `paper-swing-actions` on that **same agent**. It audits the Markdown and copies only changed files into `marketedge_india` and `marketedge_us`. It restarts the same gateway only if a file changed. It does not create agents, change grants or pairings, enable the scheduler, or start a run.
 
-On the configured production pilot gateway, open [India Swing](http://127.0.0.1:42617/agent/india_swing) or [US Swing](http://127.0.0.1:42617/agent/us_swing). Each has separate market skills and a portfolio-bound planner MCP server. Ask the agent to run its watchlist skill to start planning on demand. For a read-only preflight, ask the agent to invoke its `paper_get_context` tool only. An HTTP 409 is a block, not an empty watchlist; check the returned error before trying to publish. The planner credentials cannot execute entries, and the market-specific entry skills do not grant an executor or enable the scheduler.
+The [India Swing](http://127.0.0.1:42617/agent/india_swing) and [US Swing](http://127.0.0.1:42617/agent/us_swing) chats can show live watchlist status and, when explicitly enabled, generate an **unpublished force preview**. Use the direct runner for normal publication. A 409 is a block, not an empty watchlist. Planner credentials cannot execute entries.
+
+Opening a conversation displays saved replies; it does not refresh the watchlist. A status question calls `paper_get_context` in that turn; an explicit manual force request calls `paper_force_watchlist_preview` instead. Neither an earlier plan ID nor a previous request to force is authorization for a new preview.
+
+**Coordinated upgrade required:** preview and deploy the reviewed DACPAC (including `portfolio.WatchlistBudgetReservations` and the watchlist state constraint), then the API, native runner, gateway MCP and skills. Disable old watchlist jobs before cutover. The old `/agent/context` and `/agent/plan` paths are retired; a mixed-version pilot must fail closed. No code change automatically enables scheduling or grants identities.
+
+On the paired Windows pilot, build the local release executable with `cargo build --locked --release --manifest-path .\src\MarketEdge.Claw\Cargo.toml`. Use the pilot's current-user DPAPI planner credential in `%LOCALAPPDATA%\MarketEdge\Claw\production-planner.credential.xml`. For paid preparation, provision `MARKETEDGE_FOUNDRY_ENDPOINT` (the approved Azure `/openai/v1/responses` URL) and `MARKETEDGE_FOUNDRY_API_KEY` from the operator's secret store, not from chat. Verify the deployment named `gpt-6-sol` is GPT-6 Sol **Global Standard**, billed at no more than $2/M input and $10/M output in the short-context tier. Do not bind a pricier deployment or silently fall back to another one.
+
+```powershell
+.\scripts\Invoke-ClawWatchlist.ps1 -Market india           # status only; no model, submission or trade
+.\scripts\Invoke-ClawWatchlist.ps1 -Market india -Prepare  # prepare only if no accepted plan exists
+.\scripts\Invoke-ClawWatchlist.ps1 -Market india -Force    # manual test: generate alternatives, never publish
+```
+
+Status only reads `GET /agent/screen`. `-Prepare` first reconciles waiting items, then reads the same screen. An accepted plan (including zero picks) replays without a model call. Otherwise Claw screens **every fresh eligible summary**, ranks up to ten unique finalists, and requests full detail only for the finalists that fit the budget. It validates the final selection against the snapshot and reports the API receipt, not model prose.
+
+**Testing an already accepted plan.** In a new India Swing chat, send: **“Run the India watchlist skill in force mode now. Show me the new proposed watchlist, the ranked finalists, and which of them received full review. Do not publish or trade.”** Approve the portfolio's `marketedge_india_paper__paper_force_watchlist_preview` call with `{"mode":"force"}` when prompted. Use the corresponding US chat for US Swing. “Show my watchlist” reads status only; mentioning or asking about force mode without requesting a run does not authorize spending. Do not add the preview tool to scheduled jobs or auto-approval.
+
+The tool invokes the same native **unpublished preview** as manual `-Force` (`-Prepare -Force` also works). It does not reconcile, delete or replace the accepted plan, create watchlist entries, or trade. A waiting ticker such as CUPID stays excluded. Read `proposedWatchlist` for the final picks; `rankedTickers` and `reviewedTickers` are not buy lists. The result returns `status: "preview"`, `published: false` and the existing `acceptedPlanId`; it is not a new plan receipt. An empty preview is valid. If there is no accepted plan yet, use normal `-Prepare`.
+
+By default, force uses the **same** per-portfolio, per-target spending reservation as normal planning. A failed or uncertain call does not restore that allowance. For this **India Swing retest only**, an operator may issue up to **two additional one-use preview tickets** bound to the India portfolio, target session and accepted plan. Each allows at most **$0.20** of planner inference. The runner rejects a funded-ticket marker on a US binding before reservation or inference; ordinary US previews still use their original allowance. The user must request and approve each chat preview separately. There is no automatic paid retry, no refund/reset of a used ticket, and no additional allowance for publication, schedules or other portfolios. With no remaining ticket, a further paid preview is refused. No eligible new names means no model call.
+
+**Budget:** The normal reservation has a $0.13 target and a $0.15 hard ceiling, including both passes, prompts and capped output/reasoning. Two test tickets at $0.20 each authorize at most **$0.40 extra**. Merely saying “increase the budget” in a model prompt cannot change either bound; the runner verifies the authorization from MarketEdge. The preview does not feed chat history to either pass. **ZeroClaw's own chat turns for tool choice and displaying results are separately billed**; use the direct runner to avoid them. A durable reservation covers one attempt before the first paid planner call. A reservation is an authorization limit, not a bill. Never substitute an empty list for a denied, failed or incomplete screen.
+
+Claw keeps all ranked finalists (up to ten) when their complete charts fit the hard ceiling. It logs `target_exceeded=true` when the bound uses the $0.13–$0.15 headroom. It drops only the lowest ranks when necessary to fit the hard ceiling or context limit; it never cuts the initial universe or truncates a chart.
+
+Each pass allows up to 2,048 output tokens normally, or 4,096 on a separately funded test ticket, including reasoning. Reaching that limit can end a response before the ranked JSON is complete even if the input fit the context window. If Foundry returns an incomplete response, Claw reports which pass stopped, discards partial output and does not retry. The reservation or ticket remains used; its full face value is **not** the invoice. The runner's `watchlist_inference metered` log records the input/output usage for that pass, excluding the surrounding chat.
+
+**Waiting setups:** new nightly picks are additions, not replacements for every prior watchlist row. Pending and held names are not screened again. Each waiting idea keeps its original entry terms and last allowed verified session (ten sessions inclusive). Reconciliation retires an expired setup or one whose completed close invalidates its stop; missing data or a temporary gap above the entry ceiling is not proof of failure. Neither reconciliation nor expiration closes a holding. Use Activity to distinguish a removed setup from an actual exit.
 
 ### Bind the optional manual Swing action on this paired pilot
 
@@ -62,9 +90,10 @@ The installer refuses unexpected/shared bindings, verifies `tools/list` **before
    ```
 
    If the existing container is stopped, `docker start marketedge-zeroclaw-gateway` starts it without replacing the volume or rotating the pairing. In the chat, select **Conversation** to inspect or switch its history. Change the URL suffix to `us_swing` for the US portfolio.
-2. Send **“Run the watchlist skill once in manual mode for this portfolio. Return the target session, tickers and plan ID.”** Compare the response to the production portfolio's **Watchlist** tab. Once the replay-aware API and adapter are both deployed, an existing accepted plan (`created: false`) is a successful replay; it should not be published again. An older deployment can replace the existing list. To inspect without changing it, ask the agent to call only `paper_get_context` and not submit a plan. On a weekend planning targets the next verified session.
+2. Use `Invoke-ClawWatchlist.ps1 -Market india` for status, and add `-Prepare` only when you intend to run. Compare the receipt to the **Watchlist** and **Activity** tabs. `created: false` is a replay, not a new selection. The watchlist can also contain unexpired items carried from earlier plans. On a weekend, planning targets the next verified session.
 3. Before testing the action skill, confirm the market chat has its own `paper_run_swing` tool **and** the execution principal has an owner-authorized `canExecute` grant on this portfolio. Installing a skill is not a grant. Do not use the planner credential for this. For India, **Connect Zerodha / Re-login** in the production India Options page if the owner's saved session is not current. A fresh Yahoo observation is not permission for a Yahoo fill: that is controlled independently by the API.
-4. During a verified open session, after at least the first five-minute bar has closed, send **“Run the Swing action skill once now, in manual mode. Return the committed run ID and the entries, exits, stop changes or skips. Do not schedule another run.”** This is an action, not an entry preview; it may change the paper portfolio. Check **Positions** and **Activity** afterward. Repeating in the same window should return the original receipt. On a closed exchange a configured action tool reports `no verified open exchange session`; if the tool or grant is missing, resolve that separately. Never switch to the generic position tool to force a fill.
+4. For a test that cannot trade even during an open session, run `cargo test --locked --manifest-path .\src\MarketEdge.Claw\Cargo.toml after_hours_` from the repo. It uses a simulated closed session with a ready watchlist, a holding and a pending close. After binding the updated tool, an actual manual action **outside verified exchange hours** returns `status: "market_closed"` and **“Outside market hours. I cannot update this paper portfolio. No trades were opened or closed.”** There is no committed run ID. If the tool or grant is missing, expect an unavailable/authorization message instead, not a claim about market hours.
+5. During a verified open session, after at least the first five-minute bar has closed, send **“Run the Swing action skill once now, in manual mode. Return the committed run ID and the entries, exits, stop changes or skips. Do not schedule another run.”** This is an action, not an entry preview; it may change the paper portfolio. Check **Positions** and **Activity** afterward. Repeating in the same window should return the original receipt. Never switch to the generic position tool to force a fill.
 
 For generic paper positions, configure the [position action contract](../src/MarketEdge.Api/SimulatedPositions.md) on the portfolio’s MCP binding. There is one tool, `paper_position`, for **list**, **entry**, **update** (mark to an observed price), and **close**, regardless of instrument type or trading strategy. Publishing a watchlist does not call it. The API checks the requested action’s grant; no per-trade UI enable switch or separate agent per action is needed.
 
@@ -112,9 +141,23 @@ There is no per-portfolio entry switch. Before upgrading the API, review existin
 
 The [local Rust runner](../src/MarketEdge.Claw/README.md) contains the planning and deterministic monitoring commands. Do not mount the executor credential, feed token, or any broker settings into the planning instance.
 
-Claw owns the schedule. MarketEdge has no nightly time setting. The owner can also click **Watchlist → Run watchlist** to run planning with the configured Foundry model. Manual runs use the same [India skill](../src/MarketEdge.Claw/skills/india-swing-watchlist/SKILL.md) or [US skill](../src/MarketEdge.Claw/skills/us-swing-watchlist/SKILL.md) that Claw loads, plus the same [selection rules and JSON contract](../src/MarketEdge.Claw/prompts/long-swing-selection.md) that its MCP tool sends. The API packages those files outside the public web root. The Watchlist tab shows the result, not the prompt. Updating a skill requires refreshing the API and the local Claw copy; a selection-rule change also requires rebuilding the planner binary.
+Claw is the only supported trigger for watchlist preparation, on demand or on its schedule. The [India](../src/MarketEdge.Claw/skills/india-swing-watchlist/SKILL.md) and [US](../src/MarketEdge.Claw/skills/us-swing-watchlist/SKILL.md) skills describe status and operation; the direct runner sends the [screen rubric](../src/MarketEdge.Claw/prompts/long-swing-screen.md) and [detailed selection contract](../src/MarketEdge.Claw/prompts/long-swing-selection.md) in separate, bounded model calls. MarketEdge validates submissions only for an application with `Portfolio.Plan` and an explicit planning grant. Opening the Watchlist tab or refreshing it cannot start a run. Refresh installed skills after edits and rebuild the runner when either embedded prompt changes.
 
-Both paths validate and publish through MarketEdge without opening positions. Published plans, including those with zero qualified setups, appear in the Watchlist and Activity tabs.
+Manual and scheduled Claw runs publish through the same MarketEdge agent endpoint without opening positions. Published plans, including those with zero qualified setups, appear in the Watchlist and Activity tabs.
+
+An accepted plan receipt lists that publication's new selections, not the current waiting queue. Pending setups retain their original entry band, stop, size, rank, thesis and ten verified-session lifetime (both endpoints inclusive). They stay on the Watchlist even if a later plan has no new picks. An earlier plan’s replacement nomination does not authorize a later swap.
+
+`POST /api/portfolios/{id}/agent/watchlist/reconcile` requires the planner application role and the portfolio planning grant. Send no body; scheduled runs pass the same `?scheduledSession=YYYY-MM-DD` as planning. Call it before screening or deep review; reading context or refreshing the UI never writes. Reconciliation expires past-due rows and invalidates setups already held or with an observed completed close at/below the planned stop. The trade tick repeats this check before buys and also uses its permitted, current-window completed candle. Missing prices, absence from a later scan, a wick below the stop, and gaps above the entry ceiling do not retire a setup. Each transition is audited; a no-change replay doesn't advance the revision.
+
+Treat the skill Markdown as strategy source, not just tool documentation. Its field guide and select/pass examples must match both transports: the planner's `CONTEXT` + one candidate per line and the API's `session.date` + `candidates[]`. For example, a confirmed daily low ID can anchor a plan; a five-minute `in_band` observation cannot prove breakout volume or an actual fill. Change and test the evidence contract before adding a rule that requires a signal not currently supplied.
+
+**Finite-capital Long Swing policy (paper).** Every new plan selection records its setup, observable confirmation, invalidation and relative priority. Watchlist rank is the order in which the engine considers *executable* picks; confidence is not a calibrated probability. Old accepted plans replay unchanged. A hard cap of three open Swing holdings (including protected ones) applies in addition to the regime's at-risk slots, available cash and the 2% planned-loss cap.
+
+Five verified session **closes** after entry, including the entry session once it closes, make an unprotected holding eligible for review if its mark is below `entry + 0.5 * (entry - initialStop)`. A profitable but slow holding can qualify; a stop already at entry or above does not. This is a paper-policy default, not a proven performance threshold. The top-ranked selection can optionally nominate one specific holding and explain why it deserves the capital more. The nomination is not an exit signal by itself: protective and user exits run first; normal buying uses available slots/cash first. Otherwise, sell and buy together only if both marks, the original stop evidence, post-exit sizing, cash and regime allow the switch. No executable replacement means keep the holding. This rule does not age or liquidate generic agent-managed lots.
+
+Release the new thesis table via a separately reviewed DACPAC plan before upgrading the API and Claw adapter together. Previously accepted plans have no backfilled thesis or replacement authorization. The standalone Rust shadow fixture can identify a candidate that needs a server rotation check; only MarketEdge has the calendar, durable fills and transaction needed to book both legs.
+
+**Regime override:** use the acting portfolio's verified exchange regime, never the label saved with yesterday's plan. Mixed and Caution allow up to one concurrent at-risk Swing position; Risk On and Selective Risk On allow up to three. On verified Risk Off, the next authorized Swing evaluation exits all open Swing holdings with a permitted current-window price (regardless of P&L or age) and does not enter or rotate. An unpriced holding stays open and is reported in the receipt. No new entries are allowed on stale or unavailable data; normal stop and owner-close handling continues, without blanket liquidation. The read-only entry check and nightly planning never liquidate holdings.
 
 The planner allows up to 25 seconds for each planning API request. Keep the planner MCP tool timeout at 30 seconds or more. The execution, observation, and token-request deadlines are unchanged.
 
@@ -140,7 +183,7 @@ For the US portfolio use its own UUID, calendar and `us_swing` agent. If the bou
 | Swing, afternoon | 30 minutes before actual close | 15:00 | 15:30 |
 | Watchlist for the next session | After actual close (default delay 60 minutes; configurable) | 16:30 | 17:00 |
 
-On a US 13:00 early close the afternoon Swing job is at 12:30 ET and the default watchlist at 14:00 ET. The preview emits UTC one-shots (`ZeroClawArgs` for `zeroclaw cron add-at`), accounting for DST. Past slots are omitted. Treat `JobKey` (portfolio/session/slot) as the registration key: compare jobs before installing, replace pending jobs if the calendar changes, and **do not append the same preview twice**. The preview is repeatable; the CLI's `cron add-at` itself is not a deduplicating installer. Leave startup catch-up off: a missed morning job should never be converted into a later manual run.
+On a US 13:00 early close the afternoon Swing job is at 12:30 ET and the default watchlist at 14:00 ET. The preview emits UTC one-shots, accounting for DST. For Swing use `ZeroClawArgs` with `zeroclaw cron add-at`. For watchlists the preview deliberately emits `WatchlistLauncherArgs` instead: invoke `Invoke-ClawWatchlist.ps1` directly under the paired operator at `AtUtc`, with that argument array, rather than paying a chat model to dispatch the job. Past slots are omitted. Use `JobKey` to deduplicate install operations; never convert a stale scheduled run to manual.
 
 Planning and execution remain different. A watchlist is for the **next** session. Swing uses a plan accepted for the **active** session for entries; an absent plan does not authorize entries or disable protection for existing Swing holdings. A read-only entry review is not an action run. Configure the execution-side MCP child, its portfolio grant and permitted fresh quote source before enabling the Swing jobs. Give each job only the tools for its own skill, not generic position-writing tools.
 
@@ -151,3 +194,38 @@ For the connected staging dry run, start the executor image with the **`paper-sh
 A scheduler, dashboard, or future chat command should invoke the **same portfolio-bound skill**. A future Telegram command must map a verified sender/chat to an allowed portfolio and skill server-side; never accept an arbitrary portfolio ID, tool name, price, or service credential from a message. Interactive Swing calls use manual mode; a message cannot force the market open or bypass the execution rules.
 
 Use the **committed tool receipt**, not the model's narrative, as notification input. For watchlists report the target session, selection count and symbols (including a successful empty list). For Swing report fills, exits, stop changes and skipped/no-action outcomes from that run, not everything in portfolio history. Deduplicate future delivery by `(portfolioId, skill, committed run ID, destination)`. An explicit repeat can reply with the prior result without a second broadcast. A failed delivery may retry the **message**, never rerun the model or trade. Reliable background delivery will need its own persisted delivery state; no Telegram channel, bot token, inbound command listener, or sender is configured by this feature.
+### Opt in to manual watchlist previews in the paired gateway
+
+`scripts/Set-LocalClawChatPreview.ps1` is a local, release-pinned opt-in for
+`india_swing` and `us_swing`, not an Azure deployment or an executor binding.
+Run `-Mode Preflight -ManifestSha256 <reviewed chat-preview manifest SHA>` first.
+Only after explicit approval and with both chats idle, use `-Mode Release
+-ParentVerifiedGo` with the same digest. `-Mode Rollback -ParentVerifiedGo`
+restores the prior planner, skills, and exact protected configuration. The
+Windows direct runner is not changed by this chat-only switch.
+
+The two market planners reuse only the existing `custom.marketedge_foundry`
+`gpt-6-sol` Responses profile on the allowlisted resource. The provisioner
+copies its native encrypted envelope **inside the same volume**. Only ZeroClaw
+unwraps it for the child; there is no key lookup in Azure or export to the
+host. The rollback config stays on that volume, owned by the gateway user and
+mode 0600. Re-stage rather than bypass a profile mismatch, key rotation, or
+config drift. Do not copy the volume's native key or inspect child environments.
+
+Only the matching supervised agent may request `paper_force_watchlist_preview`
+with `{"mode":"force"}`. Its full market-prefixed name is in `always_ask`, never
+`auto_approve`; existing always-ask rules and stricter status approvals are
+preserved. A denial, timeout, or channel without an operator approval prompt
+means **stop without calling the tool**. Do not retry through a different
+channel, agent, or direct runner. A configured approval route that would fall
+back to the originator is rejected rather than silently weakened. The 420-second MCP
+timeout accommodates two 120-second inference calls and API work. Scheduling
+remains disabled. Approval can result in a real budget reservation and paid
+model calls; **never invoke the preview to verify installation**.
+
+To recheck approval without spending, run `scripts\tests\Test-NativeChatPreview.ps1`
+with `-CandidateBinary` pointing to the release Linux ELF. The fixture starts a
+paired ZeroClaw gateway on isolated loopback. The real planner provides tool
+discovery; a test double intercepts dispatch. For both aliases, deny → approve
+once → deny must produce exactly one inert marker and a fresh approval prompt
+on every request. No preview reaches the Rust tool or a live provider.

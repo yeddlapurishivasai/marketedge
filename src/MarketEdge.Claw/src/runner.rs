@@ -36,6 +36,7 @@ struct State {
     portfolio: Portfolio,
     positions: Vec<Position>,
     watchlist: Vec<WatchItem>,
+    #[serde(deserialize_with = "Option::deserialize")]
     session: Option<StateSession>,
     current_run: Option<Receipt>,
     regime: String,
@@ -58,6 +59,15 @@ struct StateSession {
     date: NaiveDate,
     open: DateTime<Utc>,
     close: DateTime<Utc>,
+}
+
+impl StateSession {
+    fn valid_for(&self, market: Market) -> bool {
+        let zone = exchange_time(market);
+        self.open < self.close
+            && self.open.with_timezone(&zone).date_naive() == self.date
+            && self.close.with_timezone(&zone).date_naive() == self.date
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -150,12 +160,10 @@ impl State {
 
     fn active_session(&self, now: DateTime<Utc>) -> Option<Session> {
         let session = self.session.as_ref()?;
-        let zone = exchange_time(self.portfolio.market);
         if self.portfolio.archived
             || now < session.open
             || now >= session.close
-            || session.open.with_timezone(&zone).date_naive() != session.date
-            || session.close.with_timezone(&zone).date_naive() != session.date
+            || !session.valid_for(self.portfolio.market)
         {
             return None;
         }
@@ -170,7 +178,7 @@ impl State {
         self.regime_current_for_session
             && matches!(
                 self.regime.as_str(),
-                "risk_on" | "selective_risk_on" | "caution"
+                "risk_on" | "selective_risk_on" | "caution" | "mixed"
             )
     }
 
@@ -416,10 +424,24 @@ pub(super) async fn run_once(
     if !state.matches_portfolio(api.portfolio()) {
         return Err("agent state does not match the bound Long Swing PAPER portfolio".into());
     }
+    if state.portfolio.archived {
+        return Err("Swing portfolio is archived".into());
+    }
+    if state
+        .session
+        .as_ref()
+        .is_some_and(|s| !s.valid_for(state.portfolio.market))
+    {
+        return Err("invalid exchange session in Swing state".into());
+    }
     let now = clock();
-    let session = state
-        .active_session(now)
-        .ok_or("no verified open exchange session")?;
+    let Some(session) = state.active_session(now) else {
+        return Ok(serde_json::json!({
+            "status":"market_closed", "portfolioId":api.portfolio(), "market":state.portfolio.market,
+            "message":"Outside market hours. I cannot update this paper portfolio. No trades were opened or closed.",
+            "tradingWrites":0, "actions":[]
+        }));
+    };
     let window = evaluation_window(&session, now).ok_or("no completed session candle")?;
     let slot = match invocation {
         Invocation::Manual {} => RunSlot::Intraday,
@@ -637,6 +659,13 @@ mod tests {
         payload["portfolio"]["enabled"] = json!(false); // Pre-upgrade API.
         let mut state: State = serde_json::from_value(payload).unwrap();
         let date = state.session.as_ref().unwrap().date;
+        assert_eq!(
+            state.scheduled_tickers(date, Mode::Execute),
+            ["HOLDING", "WATCH"]
+        );
+        state.regime = "risk_off".into();
+        assert_eq!(state.scheduled_tickers(date, Mode::Execute), ["HOLDING"]);
+        state.regime = "mixed".into();
         assert_eq!(
             state.scheduled_tickers(date, Mode::Execute),
             ["HOLDING", "WATCH"]
@@ -1010,9 +1039,12 @@ mod tests {
             assert!(run_once(&api, &feed, scheduled("2026-11-27",Slot::Morning), afternoon).await.is_err());
             assert_eq!(run_once(&api, &feed, scheduled("2026-11-27",Slot::Afternoon), afternoon)
                 .await.unwrap()["slot"], "afternoon");
-            for timestamp in ["2026-11-27T03:44:59Z","2026-11-27T03:49:59Z","2026-11-27T10:00:00Z"] {
-                assert!(                run_once(&api, &feed, Invocation::Manual {}, || time(timestamp)).await.is_err());
+            for timestamp in ["2026-11-27T03:44:59Z","2026-11-27T10:00:00Z"] {
+                let result = run_once(&api, &feed, Invocation::Manual {}, || time(timestamp)).await.unwrap();
+                assert_eq!(result["status"], "market_closed");
             }
+            assert_eq!(run_once(&api, &feed, Invocation::Manual {}, || time("2026-11-27T03:49:59Z"))
+                .await.unwrap_err(), "no completed session candle");
             assert_eq!(&*feed.requested.borrow(), &["HOLDING","HOLDING","HOLDING"]);
         });
     }

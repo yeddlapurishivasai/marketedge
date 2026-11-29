@@ -3,6 +3,6 @@
   "portfolioId": "example-india",
   "targetSession": "2026-11-27",
   "watchlist": [
-    {"ticker":"EXAMPLE","confidence":70,"reason":"Synthetic breakout setup; incomplete chart history.","trigger":"100","maxEntry":"104","stopEvidenceId":"synthetic-low","maxQuantity":200}
+    {"ticker":"EXAMPLE","confidence":70,"reason":"Synthetic breakout setup; incomplete chart history.","entryThesis":{"setup":"Testing resistance at 100 after two higher closes.","confirmation":"A completed close between 100 and 104.","invalidation":"A break of the confirmed low at 90.","priorityRationale":"Only eligible non-held name; no sale is justified."},"trigger":"100","maxEntry":"104","stopEvidenceId":"synthetic-low","maxQuantity":200}
   ]
 }

@@ -53,9 +53,7 @@ $jobs = foreach ($session in $calendar.sessions) {
                 throw "Watchlist delay would run after midnight for $market $date; choose a shorter post-close delay."
             }
             $skill = 'watchlist'
-            $tools = @("${PlannerServer}__paper_get_context", "${PlannerServer}__paper_submit_plan")
-            $guard = [ordered]@{mode='scheduled'; expectedSession=$session.date}
-            $prompt = "Run the $market watchlist skill. Call $($tools[0]) with $($guard | ConvertTo-Json -Compress). Return an accepted plan immediately if present; otherwise submit only the validated selection. Stop if the session guard fails; never retry as manual."
+            $tools = @()
         } else {
             $skill = 'swing'
             $tools = @("${SwingServer}__paper_run_swing")
@@ -70,7 +68,9 @@ $jobs = foreach ($session in $calendar.sessions) {
             Session = $session.date; Skill = $skill; Slot = $slot
             LocalTime = [TimeZoneInfo]::ConvertTime($at, $tz).ToString('yyyy-MM-dd HH:mm zzz')
             AtUtc = $utc; Agent = $Agent; AllowedTools = $tools
-            ZeroClawArgs = $arguments + @($utc, $prompt)
+            ZeroClawArgs = if ($skill -eq 'swing') { $arguments + @($utc, $prompt) }
+            # Null ZeroClawArgs is intentional: a generative wrapper is outside the budget.
+            WatchlistLauncherArgs = if ($skill -eq 'watchlist') { @('-Market', $market, '-Prepare', '-ScheduledSession', $session.date) }
         }
     }
 }

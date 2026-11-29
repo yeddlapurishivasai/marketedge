@@ -30,7 +30,7 @@ public sealed partial class PortfolioService
         var held = await SwingPositions(portfolio).AsNoTracking()
             .AnyAsync(p => p.Status == "open" && p.Ticker == ticker, ct);
         if (!held && !await (from item in db.Set<PortfolioWatchItem>()
-                             join plan in db.Set<PortfolioPlan>() on item.PlanId equals plan.Id
+                             join plan in db.Set<PortfolioPlan>() on item.PortfolioId equals plan.PortfolioId
                              where item.PortfolioId == id && plan.PortfolioId == id && plan.Active
                                  && plan.TargetSession == session.Date && plan.ProfileVersion == portfolio.ProfileVersion
                                  && item.FirstSession <= session.Date

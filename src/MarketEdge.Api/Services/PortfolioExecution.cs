@@ -138,14 +138,21 @@ public sealed partial class PortfolioService
                 if (!observations.TryGetValue(position.Ticker, out var quote))
                     throw Conflict("A fresh observation is required; close remains pending.");
                 await ClosePositionAsync(row, actor, position, request.RequestId, quote, "user_close", now, ct);
-                actions.Add(new("exit", "user_close", position.Ticker, position.Id, position.Quantity, quote.Price));
+                actions.Add(new("exit", "user_close", position.Ticker, position.Id, position.Quantity, quote.Price,
+                    RealizedPnl: position.RealizedPnl));
             }
             else
             {
+                var cleanup = await ReconcileWatchlistAsync(row, actor, session.Date, now, observations, actions, ct);
+                // Subsequent eligibility queries in this same transaction must not see the old active status.
+                if (cleanup != (0, 0)) await db.SaveChangesAsync(ct);
+                var (label, current) = await ResolveRegimeAsync(row, session, now, ct);
+                var riskOff = current && label == "risk_off";
                 var cash = await CashAsync(row, ct);
                 var queued = (await db.Set<PortfolioCommand>().Where(x => x.PortfolioId == id && x.Status == "pending")
                     .Select(x => x.PositionId).ToListAsync(ct)).ToHashSet();
-                var prior = await Calendar(row).Where(x => x.Date < session.Date && x.VerifiedAt <= now)
+                // Liquidation needs a verified regime and current holding marks, not a plan, scanner data, or SMA.
+                var prior = riskOff ? null : await Calendar(row).Where(x => x.Date < session.Date && x.VerifiedAt <= now)
                     .OrderByDescending(x => x.Date).Select(x => (DateOnly?)x.Date).FirstOrDefaultAsync(ct);
                 var evidence = prior is { } day ? await source.BuildAsync(row.Market, day, session.Open, ct,
                     additionalTickers: positions.Select(x => x.Ticker).Distinct(StringComparer.Ordinal).Take(250).ToArray()) : null;
@@ -153,14 +160,17 @@ public sealed partial class PortfolioService
                 {
                     if (!observations.TryGetValue(position.Ticker, out var quote))
                     {
-                        Event(row, actor, "protection_skipped", $"{position.Ticker}: no permitted fresh observation.", now);
-                        actions.Add(new("skip", "no_fresh_holding_mark", position.Ticker, position.Id));
+                        Event(row, actor, riskOff ? "risk_off_exit_skipped" : "protection_skipped",
+                            $"{position.Ticker}: no permitted fresh observation.", now);
+                        actions.Add(new("skip", riskOff ? "risk_off_no_fresh_mark" : "no_fresh_holding_mark", position.Ticker, position.Id));
                         continue;
                     }
-                    if (queued.Contains(position.Id))
+                    if (riskOff || queued.Contains(position.Id))
                     {
-                        cash += await ClosePositionAsync(row, actor, position, request.RequestId, quote, "user_close", now, ct);
-                        actions.Add(new("exit", "user_close", position.Ticker, position.Id, position.Quantity, quote.Price));
+                        var reason = riskOff ? "risk_off_exit" : "user_close";
+                        cash += await ClosePositionAsync(row, actor, position, request.RequestId, quote, reason, now, ct);
+                        actions.Add(new("exit", reason, position.Ticker, position.Id, position.Quantity, quote.Price,
+                            RealizedPnl: position.RealizedPnl));
                         continue;
                     }
                     Mark(position, quote);
@@ -180,16 +190,25 @@ public sealed partial class PortfolioService
                     if (quote.Price <= position.CurrentStop)
                     {
                         cash += await ClosePositionAsync(row, actor, position, request.RequestId, quote, "stop_exit", now, ct);
-                        actions.Add(new("exit", "stop_exit", position.Ticker, position.Id, position.Quantity, quote.Price));
+                        actions.Add(new("exit", "stop_exit", position.Ticker, position.Id, position.Quantity, quote.Price,
+                            RealizedPnl: position.RealizedPnl));
                     }
                     else if (!actions.Any(a => a.PositionId == position.Id))
                         actions.Add(new("skip", "hold", position.Ticker, position.Id));
                 }
 
-                var (label, current) = await ResolveRegimeAsync(row, session, now, ct);
-                var limit = current ? label switch { "risk_on" or "selective_risk_on" => 3, "caution" => 1, _ => 0 } : 0;
-                await EnterPositionsAsync(row, actor, session, request.RequestId, positions, observations, cash,
-                    limit, label, evidence, now, actions, ct);
+                if (riskOff)
+                {
+                    actions.Add(new("skip", "risk_off"));
+                    Event(row, actor, "entries_blocked", "Verified Risk Off: no new Swing entries or replacements.", now);
+                }
+                else
+                {
+                    var limit = current ? label switch { "risk_on" or "selective_risk_on" => SwingRotationPolicy.MaxOpenPositions,
+                        "caution" or "mixed" => 1, _ => 0 } : 0;
+                    await EnterPositionsAsync(row, actor, session, request.RequestId, positions, observations, cash,
+                        limit, current ? label : "unverified", evidence, now, actions, ct);
+                }
             }
 
             // Evidence reads may span a candle boundary. Roll back instead of committing stale marks.
@@ -226,9 +245,10 @@ public sealed partial class PortfolioService
             && x.Active && x.TargetSession == session.Date && x.ProfileVersion == row.ProfileVersion && x.At < session.Open, ct);
         if (plan is null || capacity == 0 || evidence is not { Ready: true })
         {
-            actions.Add(new("skip", plan is null ? "no_current_plan" : capacity == 0 ? "regime_blocks_entries" : "evidence_unavailable"));
+            actions.Add(new("skip", plan is null ? "no_current_plan" : capacity == 0
+                ? "regime_blocks_entries" : "evidence_unavailable"));
             Event(row, actor, "entries_blocked", plan is null ? "No current next-session plan."
-                : capacity == 0 ? "Current verified regime does not permit entries." : "Session evidence unavailable.", now);
+                : capacity == 0 ? $"Regime {regime} is unverified or does not permit entries." : "Session evidence unavailable.", now);
             return;
         }
         if (plan.AsOfSession != evidence.AsOfSession)
@@ -245,69 +265,165 @@ public sealed partial class PortfolioService
             Event(row, actor, "entries_blocked", "Fresh marks are missing for one or more open holdings.", now);
             return;
         }
+        var openCount = open.Length;
         var atRisk = open.Count(x => x.CurrentStop < x.Entry);
         var equity = cash + open.Sum(x => x.Quantity * observations[x.Ticker].Price);
-        var items = await db.Set<PortfolioWatchItem>().Where(x => x.PortfolioId == row.Id && x.PlanId == plan.Id
+        var items = await db.Set<PortfolioWatchItem>().Where(x => x.PortfolioId == row.Id
             && x.Status == "active" && x.FirstSession <= session.Date && x.LastSession >= session.Date)
-            .OrderBy(x => x.Rank).ThenBy(x => x.Ticker).Take(100).ToListAsync(ct);
+            .OrderBy(x => x.Rank).ThenByDescending(x => x.PlanId == plan.Id).ThenBy(x => x.FirstSession)
+            .ThenBy(x => x.Ticker).ToListAsync(ct);
+        var origins = items.Select(i => i.PlanId).Append(plan.Id).Distinct().ToArray();
+        var selections = (await db.Set<PortfolioPlanSelection>().AsNoTracking()
+            .Where(x => x.PortfolioId == row.Id && origins.Contains(x.PlanId)).ToListAsync(ct)).ToDictionary(x => (x.PlanId, x.Ticker));
+        var planTheses = (await db.Set<SwingEntryThesis>()
+            .Where(x => x.PortfolioId == row.Id && origins.Contains(x.PlanId)).ToListAsync(ct)).ToDictionary(x => (x.PlanId, x.Ticker));
+        // A prior plan's replacement comparison is historical, not current authority to sell a holding.
+        var nominations = planTheses.Values.Where(x => x.PlanId == plan.Id && x.ReplacementPositionId != null).Take(2).ToArray();
+        var nomination = nominations.Length == 1 ? nominations[0] : null;
+        void Skip(string reason, string ticker, decimal? price = null)
+        {
+            actions.Add(new("skip", reason, ticker, Price: price));
+            var detail = reason switch
+            {
+                "outside_entry_band" => "outside planned entry band",
+                "below_entry_band" => "below planned entry band",
+                "no_fresh_entry_mark" => "no permitted fresh observation",
+                "eligibility_changed" => "eligibility or stop evidence changed",
+                _ => reason.Replace('_', ' ')
+            };
+            Event(row, actor, "entry_skipped", $"{ticker}: {detail}.", now);
+        }
+        if (nomination is not null && !items.Any(x => x.Ticker == nomination.Ticker))
+        {
+            var status = await db.Set<PortfolioWatchItem>().AsNoTracking()
+                .Where(x => x.Id == nomination.WatchItemId && x.PortfolioId == row.Id && x.PlanId == plan.Id)
+                .Select(x => x.Status).SingleOrDefaultAsync(ct);
+            if (status != "converted") Skip(status == "removed" ? "nomination_removed" : "nomination_not_active", nomination.Ticker);
+        }
         if (items.Count == 0) actions.Add(new("skip", "empty_watchlist"));
+        // A separate user-close request can precede this scheduled tick on the same candle.
+        var window = CurrentWindow(session, now);
+        var unavailable = (await SwingPositions(row).AsNoTracking().Where(x => x.ClosedAt >= window)
+            .Select(x => x.Ticker).ToListAsync(ct)).Concat(positions.Select(x => x.Ticker)).ToHashSet(StringComparer.Ordinal);
         foreach (var item in items)
         {
-            if (atRisk >= capacity)
+            if (unavailable.Contains(item.Ticker))
             {
-                actions.Add(new("skip", "risk_capacity", item.Ticker));
+                Skip("held_or_closed_this_run", item.Ticker);
                 continue;
             }
-            if (positions.Any(x => x.Ticker == item.Ticker))
+            selections.TryGetValue((item.PlanId, item.Ticker), out var selection);
+            var nominated = item.PlanId == plan.Id && nomination?.Ticker == item.Ticker;
+            if (nominated && (nomination!.WatchItemId != item.Id || item.Rank != 1 || selection?.Rank != 1)
+                || selection is not null && (selection.Rank != item.Rank || selection.Stop != item.Stop
+                    || selection.Trigger != item.Trigger || selection.MaxEntry != item.MaxEntry || selection.MaxQuantity != item.MaxQuantity))
             {
-                actions.Add(new("skip", "held_or_closed_this_run", item.Ticker));
+                Skip(nominated ? "nomination_changed" : "selection_changed", item.Ticker);
                 continue;
             }
-            if (!candidates.TryGetValue(item.Ticker, out var candidate)
-                || !candidate.ConfirmedSwingLows.Values.Contains(item.Stop))
+            // Same-session selections retain their current evidence checks. A carried selection's
+            // confirmed stop belongs to its original plan; it need not appear in a later scanner.
+            if ((item.PlanId == plan.Id || selection is null) && (!candidates.TryGetValue(item.Ticker, out var candidate)
+                || !(selection is null ? candidate.ConfirmedSwingLows.Values.Contains(item.Stop)
+                    : candidate.ConfirmedSwingLows.TryGetValue(selection.StopEvidenceId, out var stop) && stop == item.Stop)))
             {
-                actions.Add(new("skip", "eligibility_changed", item.Ticker));
-                Event(row, actor, "entry_skipped", $"{item.Ticker}: eligibility or stop evidence changed.", now);
+                Skip("eligibility_changed", item.Ticker);
                 continue;
             }
             if (!observations.TryGetValue(item.Ticker, out var quote))
             {
-                actions.Add(new("skip", "no_fresh_entry_mark", item.Ticker));
-                Event(row, actor, "entry_skipped", $"{item.Ticker}: no permitted fresh observation.", now);
+                Skip("no_fresh_entry_mark", item.Ticker);
                 continue;
             }
             if (quote.Price < item.Trigger || quote.Price > item.MaxEntry)
             {
-                actions.Add(new("skip", "outside_entry_band", item.Ticker, Price: quote.Price));
-                Event(row, actor, "entry_skipped", $"{item.Ticker}: outside planned entry band.", now);
+                Skip(quote.Price < item.Trigger ? "below_entry_band" : "outside_entry_band", item.Ticker, quote.Price);
                 continue;
             }
             var quantity = EntryQuantity(cash, equity, quote.Price, item.Stop, item.MaxQuantity);
-            if (quantity == 0)
+            var block = openCount >= SwingRotationPolicy.MaxOpenPositions ? "total_capacity"
+                : atRisk >= capacity ? "risk_capacity" : quantity == 0 ? "risk_or_cash_limit" : null;
+            var newId = Guid.NewGuid();
+            PortfolioPosition? replaced = null;
+            if (block is not null)
             {
-                actions.Add(new("skip", "risk_or_cash_limit", item.Ticker));
-                continue;
+                if (!nominated)
+                {
+                    Skip(block, item.Ticker);
+                    continue;
+                }
+                var nominee = positions.SingleOrDefault(x => x.Id == nomination!.ReplacementPositionId);
+                var rejection = await RotationBlockAsync(row, nominee, observations, quote, openCount, atRisk, capacity, now, ct);
+                if (rejection is not null)
+                {
+                    Skip(rejection, item.Ticker);
+                    continue;
+                }
+                var exitQuote = observations[nominee!.Ticker];
+                var exitFee = PortfolioStopRisk.FeePerShare(exitQuote.Price) * nominee.Quantity;
+                var proceeds = exitQuote.Price * nominee.Quantity - exitFee;
+                quantity = EntryQuantity(cash + proceeds, equity - exitFee, quote.Price, item.Stop, item.MaxQuantity);
+                if (quantity == 0)
+                {
+                    Skip("replacement_risk_or_cash_limit", item.Ticker);
+                    continue;
+                }
+                // Both fills are now executable. All mutations and the receipt share the portfolio lock/transaction.
+                replaced = nominee;
+                cash += await ClosePositionAsync(row, actor, nominee, request, exitQuote, "rotation_exit", now, ct,
+                    replacementTicker: item.Ticker);
+                equity -= exitFee;
+                --openCount;
+                --atRisk;
+                actions.RemoveAll(a => a.PositionId == nominee.Id && a.Reason == "hold");
+                actions.Add(new("exit", "rotation_exit", nominee.Ticker, nominee.Id, nominee.Quantity, exitQuote.Price,
+                    RelatedPositionId: newId, RealizedPnl: nominee.RealizedPnl, ReplacementReason: nomination!.ReplacementReason));
             }
             var fee = PortfolioStopRisk.FeePerShare(quote.Price) * quantity;
             var cost = quote.Price * quantity + fee;
             var position = new PortfolioPosition
             {
-                Id = Guid.NewGuid(), PortfolioId = row.Id, WatchItemId = item.Id, Ticker = item.Ticker,
+                Id = newId, PortfolioId = row.Id, WatchItemId = item.Id, Ticker = item.Ticker,
                 Quantity = quantity, Entry = quote.Price, InitialStop = item.Stop, CurrentStop = item.Stop,
                 OpenedAt = now, EntryCost = cost
             };
             Mark(position, quote);
-            actions.Add(new("entry", "within_entry_band", position.Ticker, position.Id, quantity, quote.Price, Stop: item.Stop));
+            var entryReason = replaced is not null ? "rotation_entry" : nominated ? "rotation_not_needed" : "within_entry_band";
+            actions.Add(new("entry", entryReason, position.Ticker, position.Id, quantity, quote.Price,
+                Stop: item.Stop, RelatedPositionId: replaced?.Id, ReplacementReason: replaced is not null ? nomination!.ReplacementReason : null));
             db.Add(position);
+            if (planTheses.TryGetValue((item.PlanId, item.Ticker), out var thesis)) thesis.BindFill(position, item);
             db.Add(new PortfolioFill(Guid.NewGuid(), row.Id, position.Id, request, "buy", quantity, quote.Price,
                 fee, quote.Source, quote.ObservedAt, now));
             Ledger(row, Guid.NewGuid(), "entry", -cost, position.Ticker, now);
-            Event(row, actor, "paper_entry", $"{position.Ticker} × {quantity}, regime {regime}.", now);
+            if (replaced is null)
+                Event(row, actor, "paper_entry", $"{position.Ticker} × {quantity}, regime {regime}.", now);
+            else
+            {
+                var detail = $"{position.Ticker} × {quantity} replaced {replaced.Ticker} in {request}. {nomination!.ReplacementReason}";
+                Event(row, actor, "rotation_entry", detail[..Math.Min(detail.Length, 500)], now);
+            }
             item.Status = "converted";
             cash -= cost;
             equity -= fee;
             atRisk++;
+            openCount++;
+            unavailable.Add(item.Ticker);
         }
+    }
+
+    private async Task<string?> RotationBlockAsync(PaperPortfolio row, PortfolioPosition? holding,
+        Dictionary<string, PortfolioObservedPrice> marks, PortfolioObservedPrice entryQuote,
+        int openCount, int atRisk, int capacity, DateTimeOffset now, CancellationToken ct)
+    {
+        if (holding is not { Status: "open" }) return "nominee_no_longer_open";
+        if (!marks.TryGetValue(holding.Ticker, out var mark) || mark.ObservedAt != entryQuote.ObservedAt)
+            return "no_fresh_nominee_mark";
+        if (holding.CurrentStop >= holding.Entry) return "nominee_protected";
+        if (openCount > SwingRotationPolicy.MaxOpenPositions || atRisk > capacity) return "replacement_above_capacity";
+        var completed = await CompletedSwingSessionsAsync(row, holding.OpenedAt, now, ct);
+        if (completed < SwingRotationPolicy.ReviewSessions) return "nominee_too_young";
+        return SwingRotationPolicy.IsReviewEligible(holding, completed, mark.Price) ? null : "nominee_not_stalled";
     }
 
     internal static int EntryQuantity(decimal cash, decimal equity, decimal price, decimal stop, int ceiling)
@@ -323,7 +439,7 @@ public sealed partial class PortfolioService
     }
 
     private async Task<decimal> ClosePositionAsync(PaperPortfolio row, PortfolioActor actor, PortfolioPosition position,
-        Guid request, PortfolioObservedPrice quote, string reason, DateTimeOffset now, CancellationToken ct)
+        Guid request, PortfolioObservedPrice quote, string reason, DateTimeOffset now, CancellationToken ct, string? replacementTicker = null)
     {
         var fee = PortfolioStopRisk.FeePerShare(quote.Price) * position.Quantity;
         var proceeds = quote.Price * position.Quantity - fee;
@@ -335,7 +451,12 @@ public sealed partial class PortfolioService
             quote.Source, quote.ObservedAt, now));
         if (proceeds != 0m) Ledger(row, Guid.NewGuid(), "exit", proceeds, position.Ticker, now);
         await ResolveCommandsAsync(row, position.Id, "completed", ct);
-        Event(row, actor, reason, position.Ticker, now);
+        var detail = replacementTicker is not null ? FormattableString.Invariant(
+            $"{position.Ticker} × {position.Quantity} sold for {replacementTicker} in {request}; realized net P&L {position.RealizedPnl} {row.Currency}.")
+            : reason == "risk_off_exit" ? FormattableString.Invariant(
+                $"{position.Ticker} × {position.Quantity} exited on verified Risk Off at {quote.Price}; realized net P&L {position.RealizedPnl} {row.Currency}.")
+            : position.Ticker;
+        Event(row, actor, reason, detail, now);
         return proceeds;
     }
 

@@ -61,6 +61,15 @@ export interface PortfolioWatchItem {
   maxEntry: number;
   stop: number;
   maxQuantity: number;
+  entryThesis?: SwingEntryThesis | null;
+  replacement?: { positionId: string; reason: string } | null;
+}
+
+export interface SwingEntryThesis {
+  setup: string;
+  confirmation: string;
+  invalidation: string;
+  priorityRationale: string;
 }
 
 export interface PortfolioLedgerEntry {
@@ -89,6 +98,7 @@ export interface PortfolioDetail {
   portfolio: PortfolioSummary;
   watchlistPlan: { targetSession: string; publishedAt: string } | null;
   positions: PortfolioPosition[];
+  positionTheses?: Record<string, { entryThesis: SwingEntryThesis; replacement?: PortfolioWatchItem['replacement'] }>;
   watchlist: PortfolioWatchItem[];
   activity: PortfolioActivity[];
   ledger: PortfolioLedgerEntry[];
@@ -99,14 +109,6 @@ type SettingsFields = Pick<PortfolioSummary, 'name' | 'instructions' | 'modelAli
 
 export type CreatePortfolioRequest = SettingsFields & { market: Market; capital: number; strategy?: PortfolioStrategy };
 export type PortfolioSettingsRequest = SettingsFields & Pick<PortfolioSummary, 'revision'>;
-export interface PortfolioPlanResult {
-  planId: PortfolioId;
-  targetSession: string;
-  tickers: string[];
-  created: boolean;
-  count: number;
-  revision: number;
-}
 export interface PortfolioCapitalRequest {
   amount: number;
   requestId: string;
@@ -172,10 +174,6 @@ export async function fetchPortfolio(id: PortfolioId, signal?: AbortSignal): Pro
 
 export async function savePortfolioSettings(id: PortfolioId, data: PortfolioSettingsRequest): Promise<void> {
   await request(`${portfolioPath(id)}/settings`, jsonBody('PUT', data));
-}
-
-export async function runPortfolioWatchlist(id: PortfolioId): Promise<PortfolioPlanResult> {
-  return (await request(`${portfolioPath(id)}/watchlist/run`, { method: 'POST' })).json();
 }
 
 export async function adjustPortfolioCapital(id: PortfolioId, data: PortfolioCapitalRequest): Promise<void> {

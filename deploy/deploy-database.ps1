@@ -32,15 +32,26 @@
     existing catalog, options, constraints, and reference data untouched.
 
 .PARAMETER SwingContextOnly
-    Updates only the Swing context capture and available-data procedures. The deployment
+    Updates only the Swing Stage 2 source view and context capture and available-data procedures. The deployment
     report must contain no other changes or alerts.
 
 .PARAMETER PaperPositionsOnly
     Read-only preview of the legacy paper positions upgrade. Requires -ReportOnly and a
     fresh -ReportPath. Writes and checks both the DAC report and complete generated SQL.
 
+.PARAMETER SwingThesesOnly
+    Read-only preview of the entry-thesis table and weekly Stage 2 context changes.
+    Requires -ReportOnly and a fresh -ReportPath. Rejects partial plans and unrelated DDL.
+
+.PARAMETER WatchlistLifecycleOnly
+    Read-only preview of the watch-item status check and reservation table.
+    Requires -ReportOnly and a fresh -ReportPath. Never publishes.
+
 .PARAMETER SeedData
     If specified, runs SeedData.sql after schema deployment.
+
+.PARAMETER PreviewTicketsOnly
+    Read-only preview targeting only the manual preview test ticket table.
 
 .PARAMETER Configuration
     Build configuration. Default: Release
@@ -71,6 +82,12 @@ param(
     [switch]$SwingContextOnly,
 
     [switch]$PaperPositionsOnly,
+
+    [switch]$SwingThesesOnly,
+
+    [switch]$WatchlistLifecycleOnly,
+
+    [switch]$PreviewTicketsOnly,
 
     [switch]$SeedData,
 
@@ -105,12 +122,16 @@ if ($PortfolioOnly -and (-not $RequireAdditive -or -not $ReportPath)) {
 if ($SwingContextOnly -and (-not $ReportPath -or $PortfolioOnly -or $RequireAdditive)) {
     throw '-SwingContextOnly requires -ReportPath and cannot be combined with -PortfolioOnly or -RequireAdditive.'
 }
-if ($PaperPositionsOnly) {
-    if (-not $ReportOnly -or -not $ReportPath -or $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive) {
-        throw '-PaperPositionsOnly is preview-only and requires -ReportOnly -ReportPath without other scopes.'
+$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly
+if ($strictPreview) {
+    if (-not $ReportOnly -or -not $ReportPath -or $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
+        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly) | Where-Object { $_ }).Count -ne 1) {
+        throw 'Strict scopes are preview-only and require -ReportOnly -ReportPath without other scopes.'
     }
+    $localPattern = if ($WatchlistLifecycleOnly) { '^ME_WatchlistRehearsal_[a-f0-9]{32}$' } elseif ($SwingThesesOnly) { '^ME_ThesisRehearsal_[a-f0-9]{32}$' } else { '^ME_PositionsRehearsal_[a-f0-9]{32}$' }
+    if ($PreviewTicketsOnly) { $localPattern = '^ME_TicketRehearsal_[a-f0-9]{32}$' }
     if (($isAzure -and -not $UseEntra) -or (-not $isAzure -and ($SqlServer -ne 'localhost' -or
-            $DatabaseName -cnotmatch '^ME_PositionsRehearsal_[a-f0-9]{32}$' -or $SqlPassword))) {
+            $DatabaseName -cnotmatch $localPattern -or $SqlPassword))) {
         throw 'Use -UseEntra on Azure, or the disposable localhost Windows-authenticated rehearsal.'
     }
     if ($DatabaseName -cnotmatch '^[A-Za-z0-9_]+$') { throw 'Unexpected target database name.' }
@@ -132,7 +153,7 @@ if ($UseEntra) {
     $connection['TrustServerCertificate'] = $false
     $connection['Connect Timeout'] = 15
     $target = @("/TargetConnectionString:$($connection.ConnectionString)")
-} elseif ($PaperPositionsOnly) {
+} elseif ($strictPreview) {
     $target = @("/TargetConnectionString:Server=localhost;Initial Catalog=$DatabaseName;Integrated Security=True;TrustServerCertificate=True")
 } else {
     if (-not $SqlPassword) {
@@ -159,16 +180,18 @@ if ($isAzure) {
 }
 Push-Location $DbProject
 try {
-    if ($PortfolioOnly -or $SwingContextOnly -or $PaperPositionsOnly) {
+    if ($PortfolioOnly -or $SwingContextOnly -or $strictPreview) {
         $baselineName = if ($SwingContextOnly) { 'SwingContextBaseline' } else { 'PortfolioBaseline' }
         $baselineScope = if ($SwingContextOnly) { 'SwingContextBaseline' } else { 'Baseline' }
         $packageName = if ($SwingContextOnly) { 'SwingContextOnly' } else { 'PortfolioOnly' }
         $packageScope = if ($SwingContextOnly) { 'SwingContextOnly' } else { 'Portfolio' }
-        if ($PaperPositionsOnly) {
+        if ($strictPreview) {
             # Keep different target platforms out of each other's incremental build outputs.
             $platform = if ($isAzure) { 'Azure' } else { 'Local' }
-            $baselineScope = 'PaperPositionsBaseline'
-            $packageScope = 'PaperPositionsOnly'
+            $baselineScope = if ($SwingThesesOnly) { 'SwingThesesBaseline' } else { 'PaperPositionsBaseline' }
+            $packageScope = if ($SwingThesesOnly) { 'SwingThesesOnly' } else { 'PaperPositionsOnly' }
+            if ($WatchlistLifecycleOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'WatchlistLifecycleOnly' }
+            if ($PreviewTicketsOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'PreviewTicketsOnly' }
             $baselineName = $baselineScope + $platform
             $packageName = $packageScope + $platform
         }
@@ -200,13 +223,13 @@ if (-not $sqlpackage) {
 }
 
 $publishOptions = @('/p:BlockOnPossibleDataLoss=True', '/p:DropObjectsNotInSource=False')
-if ($RequireAdditive -or $SwingContextOnly -or $PaperPositionsOnly) {
+if ($RequireAdditive -or $SwingContextOnly -or $strictPreview) {
     $publishOptions += @('/p:DropConstraintsNotInSource=False', '/p:DropIndexesNotInSource=False',
         '/p:IncludeCompositeObjects=False', '/p:ScriptDatabaseOptions=False',
         '/p:IgnorePreDeployScript=True', '/p:IgnorePostDeployScript=True')
 }
 
-if ($PaperPositionsOnly) {
+if ($strictPreview) {
     $publishOptions += @('/p:AllowTableRecreation=False', '/p:IgnoreColumnOrder=True', '/p:ScriptNewConstraintValidation=True',
         '/p:GenerateSmartDefaults=False', '/p:IgnorePermissions=True', '/p:IgnoreRoleMembership=True')
     & $sqlpackage /Action:DeployReport "/SourceFile:$DacpacPath" @target @publishOptions "/OutputPath:$ReportPath"
@@ -217,7 +240,9 @@ if ($PaperPositionsOnly) {
     if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $masterScript)) {
         throw 'Paper positions preview failed or proposed a master database script. No publish.'
     }
-    & (Join-Path $PSScriptRoot 'Test-PaperPositionsPlan.ps1') -ReportPath $ReportPath -ScriptPath $scriptPath -DatabaseName $DatabaseName
+    $guard = if ($WatchlistLifecycleOnly) { 'Test-WatchlistLifecyclePlan.ps1' } elseif ($SwingThesesOnly) { 'Test-SwingThesesPlan.ps1' } else { 'Test-PaperPositionsPlan.ps1' }
+    if ($PreviewTicketsOnly) { $guard = 'Test-PreviewTicketsPlan.ps1' }
+    & (Join-Path $PSScriptRoot $guard) -ReportPath $ReportPath -ScriptPath $scriptPath -DatabaseName $DatabaseName
     return
 }
 
@@ -235,18 +260,18 @@ if ($ReportPath) {
         $operations = $operationList.SelectNodes('*')
         $alerts = $report.SelectNodes("//*[local-name()='Alert' or local-name()='Issue']")
         if ($SwingContextOnly) {
-            $allowed = @('Alter [dbo].[SwingPortfolioContextCapture]',
-                'Create [dbo].[SwingPortfolioContextAvailable]', 'Alter [dbo].[SwingPortfolioContextAvailable]')
+            $allowed = @('Alter SqlView [dbo].[SwingPortfolioContextStage2]', 'Alter SqlProcedure [dbo].[SwingPortfolioContextCapture]',
+                'Create SqlProcedure [dbo].[SwingPortfolioContextAvailable]', 'Alter SqlProcedure [dbo].[SwingPortfolioContextAvailable]')
             $unexpected = @($operations | Where-Object {
                 $operation = $_
                 $operation.LocalName -ne 'Operation' -or $operation.ChildNodes.Count -eq 0 -or
                 @($operation.ChildNodes | Where-Object {
-                    $_.LocalName -ne 'Item' -or $_.GetAttribute('Type') -ne 'SqlProcedure' -or
-                    "$($operation.GetAttribute('Name')) $($_.GetAttribute('Value'))" -cnotin $allowed
+                    $_.LocalName -ne 'Item' -or
+                    "$($operation.GetAttribute('Name')) $($_.GetAttribute('Type')) $($_.GetAttribute('Value'))" -cnotin $allowed
                 }).Count -gt 0
             })
             if ($unexpected.Count -gt 0 -or $alerts.Count -gt 0) {
-                throw "Deployment preview is not an isolated Swing context procedure update or reports alerts. Review: $ReportPath"
+                throw "Deployment preview is not an isolated Swing context update or reports alerts. Review: $ReportPath"
             }
         } elseif (@($operations | Where-Object { $_.GetAttribute('Name') -ne 'Create' }).Count -gt 0 -or $alerts.Count -gt 0) {
             throw "Deployment preview is not create-only or reports alerts. Review: $ReportPath"
