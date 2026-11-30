@@ -1,12 +1,18 @@
 use std::{env, error::Error, fmt, net::IpAddr, time::Duration};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, Response, StatusCode, Url, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
 mod candle;
+mod aca_planner;
+mod federated;
 mod planning_run;
+mod schedule;
+
+pub(crate) use federated::guard_federated_command;
 
 const IMDS: &str = "http://169.254.169.254/metadata/identity/oauth2/token";
 const TOKEN_BYTES: usize = 32 * 1024;
@@ -59,6 +65,13 @@ fn configured_uuid(name: &'static str) -> Result<Uuid, ApiError> {
     parse_uuid(&configured(name)?).ok_or(ApiError::Configuration(name))
 }
 
+fn entra_token_endpoint(tenant: Uuid) -> Url {
+    Url::parse(&format!(
+        "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+    ))
+    .expect("fixed Entra endpoint")
+}
+
 pub(crate) fn parse_uuid(value: &str) -> Option<Uuid> {
     (value.len() == 36)
         .then(|| Uuid::try_parse(value).ok())
@@ -99,13 +112,23 @@ enum Credentials {
     ManagedIdentity {
         client_id: Option<Uuid>,
     },
+    AcaFederated(federated::Federation),
+    AcaPlanner(aca_planner::Identity),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Access {
     Plan,
     Execute,
     Observe,
     Positions,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    General,
+    ScheduleDispatch,
+    ScheduleStatus,
 }
 
 struct CachedToken {
@@ -127,6 +150,36 @@ enum Lifetime {
     Text(String),
 }
 
+impl Lifetime {
+    fn seconds(self) -> Option<u64> {
+        match self {
+            Self::Seconds(n) => Some(n),
+            Self::Text(s) => s.parse().ok(),
+        }
+    }
+}
+
+fn jwt_claims<T: DeserializeOwned>(bearer: &str) -> Option<T> {
+    let mut parts = bearer.split('.');
+    let (Some(header), Some(payload), Some(signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if header.is_empty() || signature.is_empty() {
+        return None;
+    }
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
+}
+
+fn valid_bearer(token_type: &str, token: &str) -> bool {
+    token_type.eq_ignore_ascii_case("bearer")
+        && !token.is_empty()
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(&b))
+}
+
 pub(crate) struct ApiClient {
     http: Client,
     portfolio: Uuid,
@@ -135,10 +188,17 @@ pub(crate) struct ApiClient {
     credentials: Credentials,
     token: Mutex<Option<CachedToken>>,
     access: Access,
+    purpose: Purpose,
+    schedule_job: Option<Uuid>,
+    pub(crate) watchlist_run: Option<Uuid>,
 }
 
 impl ApiClient {
     pub(crate) fn from_env(access: Access) -> Result<Self, ApiError> {
+        Self::from_env_for(access, Purpose::General)
+    }
+
+    pub(crate) fn from_env_for(access: Access, purpose: Purpose) -> Result<Self, ApiError> {
         let (mode, client_id, secret) = match access {
             Access::Plan => (
                 "MARKETEDGE_PAPER_PLAN_AUTH",
@@ -163,10 +223,7 @@ impl ApiClient {
             "client-secret" => {
                 let tenant = configured_uuid("MARKETEDGE_PAPER_TENANT_ID")?;
                 Credentials::Secret {
-                    token_endpoint: Url::parse(&format!(
-                        "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
-                    ))
-                    .expect("fixed Entra endpoint"),
+                    token_endpoint: entra_token_endpoint(tenant),
                     client_id: configured_uuid(client_id)?,
                     secret: configured(secret)?,
                 }
@@ -181,6 +238,17 @@ impl ApiClient {
                     Err(_) => return Err(ApiError::Configuration(client_id)),
                 },
             },
+            "aca-federated" => {
+                if purpose != Purpose::ScheduleStatus {
+                    return Err(federated::STATUS_ONLY);
+                }
+                Credentials::AcaFederated(federated::Federation::from_env(
+                    access, &base, &resource, client_id, secret,
+                )?)
+            }
+            "aca-planner-identity" => Credentials::AcaPlanner(aca_planner::Identity::from_env(
+                access, purpose, &base, &resource, portfolio,
+            )?),
             _ => return Err(ApiError::Configuration(mode)),
         };
         Ok(Self {
@@ -191,6 +259,9 @@ impl ApiClient {
             credentials,
             token: Mutex::new(None),
             access,
+            purpose,
+            schedule_job: None,
+            watchlist_run: None,
         })
     }
 
@@ -212,11 +283,14 @@ impl ApiClient {
             base,
             token: Mutex::new(None),
             access,
+            purpose: Purpose::General,
+            schedule_job: None,
+            watchlist_run: None,
         }
     }
 
-    fn token_request(&self) -> reqwest::RequestBuilder {
-        match &self.credentials {
+    async fn token_request(&self) -> Result<reqwest::RequestBuilder, ApiError> {
+        Ok(match &self.credentials {
             Credentials::Secret {
                 token_endpoint,
                 client_id,
@@ -238,10 +312,31 @@ impl ApiClient {
                 }
                 request
             }
-        }
+            Credentials::AcaFederated(federation) => {
+                federation.exchange_request(&self.http).await?
+            }
+            Credentials::AcaPlanner(identity) => identity.request(&self.http, &self.resource),
+        })
     }
 
-    async fn bearer(&self) -> Result<String, ApiError> {
+    async fn bearer(
+        &self,
+        method: reqwest::Method,
+        action: &'static str,
+    ) -> Result<String, ApiError> {
+        // Check before the cache as well as before either credential leaves the process.
+        if matches!(self.credentials, Credentials::AcaFederated(_))
+            && !(self.purpose == Purpose::ScheduleStatus
+                && self.schedule_job.is_none()
+                && method == reqwest::Method::GET
+                && matches!(
+                    (self.access, action),
+                    (Access::Plan, "schedule/planner" | "calendar")
+                        | (Access::Execute, "schedule/executor" | "state")
+                ))
+        {
+            return Err(federated::STATUS_ONLY);
+        }
         let mut token = self.token.lock().await;
         if let Some(cached) = token
             .as_ref()
@@ -250,35 +345,41 @@ impl ApiClient {
             return Ok(cached.bearer.clone());
         }
 
-        const ACTION: &str = "Entra token";
         let response = self
             .token_request()
+            .await?
             .send()
             .await
-            .map_err(|_| ApiError::Transport(ACTION))?;
-        let response: TokenResponse = json_body(response, ACTION, TOKEN_BYTES).await?;
-        let lifetime = match response.expires_in {
-            Lifetime::Seconds(value) => Some(value),
-            Lifetime::Text(value) => value.parse().ok(),
+            .map_err(|_| ApiError::Transport("Entra token"))?;
+        let fresh = self.read_token(response).await?;
+        let bearer = fresh.bearer.clone();
+        *token = Some(fresh);
+        Ok(bearer)
+    }
+
+    async fn read_token(&self, response: Response) -> Result<CachedToken, ApiError> {
+        if matches!(self.credentials, Credentials::AcaPlanner(_)) {
+            return aca_planner::read_token(response).await;
         }
-        .filter(|seconds| *seconds > 0)
-        .ok_or(ApiError::Body(ACTION))?;
-        if !response.token_type.eq_ignore_ascii_case("bearer")
-            || response.access_token.is_empty()
-            || !response
-                .access_token
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.~+/=".contains(&byte))
-        {
+        const ACTION: &str = "Entra token";
+        let response: TokenResponse = json_body(response, ACTION, TOKEN_BYTES).await?;
+        let lifetime = response
+            .expires_in
+            .seconds()
+            .filter(|n| *n > 0)
+            .ok_or(ApiError::Body(ACTION))?;
+        if !valid_bearer(&response.token_type, &response.access_token) {
             return Err(ApiError::Body(ACTION));
         }
         let bearer = response.access_token;
-        *token = Some(CachedToken {
-            bearer: bearer.clone(),
+        if self.purpose != Purpose::General {
+            self.check_schedule_identity(&bearer)?;
+        }
+        Ok(CachedToken {
+            bearer,
             refresh_after: Instant::now()
                 + Duration::from_secs(lifetime.min(3_600).saturating_sub(60)),
-        });
-        Ok(bearer)
+        })
     }
 
     fn url(&self, action: &'static str) -> Url {
@@ -322,13 +423,15 @@ impl ApiClient {
     }
 
     async fn get_response(&self, action: &'static str, url: Url) -> Result<Response, ApiError> {
-        let bearer = self.bearer().await?;
-        let response = self
+        let bearer = self.bearer(reqwest::Method::GET, action).await?;
+        let request = self
             .http
             .get(url)
             .timeout(self.api_timeout())
             .header(reqwest::header::CACHE_CONTROL, "no-cache")
-            .bearer_auth(&bearer)
+            .bearer_auth(&bearer);
+        let response = self
+            .schedule_guard(request)
             .send()
             .await
             .map_err(|_| ApiError::Transport(action))?;
@@ -361,12 +464,23 @@ impl ApiClient {
         body: Option<&impl serde::Serialize>,
         session: Option<chrono::NaiveDate>,
     ) -> Result<Response, ApiError> {
-        let bearer = self.bearer().await?;
+        self.post_at(action, self.scoped_url(action, session), body)
+            .await
+    }
+
+    async fn post_at(
+        &self,
+        action: &'static str,
+        url: Url,
+        body: Option<&impl serde::Serialize>,
+    ) -> Result<Response, ApiError> {
+        let bearer = self.bearer(reqwest::Method::POST, action).await?;
         let request = self
             .http
-            .post(self.scoped_url(action, session))
+            .post(url)
             .timeout(self.api_timeout())
             .bearer_auth(&bearer);
+        let request = self.schedule_guard(request);
         let request = if let Some(b) = body {
             request.json(b)
         } else {
@@ -498,6 +612,13 @@ pub(crate) mod mock {
     }
 
     pub(crate) async fn server(
+        respond: impl FnMut(&Request) -> (u16, String, String) + Send + 'static,
+    ) -> Server {
+        server_with_token("mock-token".into(), respond).await
+    }
+
+    pub(crate) async fn server_with_token(
+        bearer: String,
         mut respond: impl FnMut(&Request) -> (u16, String, String) + Send + 'static,
     ) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -535,7 +656,7 @@ pub(crate) mod mock {
                         200,
                         String::new(),
                         json!({
-                            "token_type": "Bearer", "access_token": "mock-token", "expires_in": "3600"
+                            "token_type": "Bearer", "access_token": bearer, "expires_in": "3600"
                         })
                         .to_string(),
                     )
@@ -579,8 +700,8 @@ pub(crate) mod mock {
         }
     }
 
-    #[test]
-    fn managed_identity_request_is_bound_to_imds_resource_and_optional_client_id() {
+    #[tokio::test]
+    async fn managed_identity_request_is_bound_to_imds_resource_and_optional_client_id() {
         let mut client = ApiClient::mock(
             parse_base("http://127.0.0.1:5062").unwrap(),
             Uuid::from_u128(42),
@@ -588,7 +709,7 @@ pub(crate) mod mock {
         );
         for id in [None, Some(Uuid::from_u128(123))] {
             client.credentials = Credentials::ManagedIdentity { client_id: id };
-            let request = client.token_request().build().unwrap();
+            let request = client.token_request().await.unwrap().build().unwrap();
             assert_eq!(request.method(), reqwest::Method::GET);
             assert_eq!(request.headers()["Metadata"], "true");
             let mut url = request.url().clone();

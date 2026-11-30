@@ -1,0 +1,135 @@
+using System.Text.Json;
+using MarketEdge.Api.Models;
+using MarketEdge.Api.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+
+namespace MarketEdge.Api.E2ETests;
+
+public sealed class ManualChatRunTests
+{
+    private static JsonElement Json(object value) =>
+        JsonSerializer.SerializeToElement(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    private sealed class FixtureQuotes : IManualYahooCandle, IKiteSwingCandleClient
+    {
+        public int Reads { get; private set; }
+        public Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
+        {
+            Assert.Equal(("india", "PAPERBUY"), (market, ticker));
+            Reads++;
+            return Task.FromResult<decimal?>(101m);
+        }
+        public Task<decimal?> ReadCloseAsync(string key, string token, string symbol, DateTimeOffset end, CancellationToken ct) =>
+            throw new InvalidOperationException("The fixture has no broker connection.");
+    }
+
+    [PortfolioSqlFact]
+    public async Task OwnerCommandsPublishIntoOpenBookAndEvaluateOncePerSubsequentCompletedCandle()
+    {
+        var f = new SwingPortfolioPaperFlowFixture(sharedMemoryOnly: true);
+        await f.SeedAsync();
+        var owner = new PortfolioActor(Guid.NewGuid(), Guid.NewGuid());
+        var chat = owner with { PrincipalId = Guid.NewGuid() };
+        var day = SwingPortfolioPaperFlowFixture.Target;
+        await using var db = f.Open();
+        var book = await new PortfolioService(db, f.Clock).CreateAsync(owner,
+            new("Manual test", "india", 1000m, "Fixture", "fixture"), default);
+        var id = book.Id;
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+            ["Portfolios:AllowYahooFills"]="true", ["Portfolios:AzureSwing:TenantId"]=owner.TenantId.ToString(),
+            ["Portfolios:AzureSwing:OwnerId"]=owner.PrincipalId.ToString(), ["Portfolios:AzureSwing:india"]=id.ToString(),
+            ["Portfolios:AzureSwing:ChatPlanner"]=chat.PrincipalId.ToString(),
+            ["Portfolios:AzureSwing:Planner"]=Guid.NewGuid().ToString(), ["Portfolios:AzureSwing:Executor"]=Guid.NewGuid().ToString()
+        }).Build();
+        var service = new PortfolioService(db, f.Clock, cfg);
+        var evidence = new SwingPortfolioContextService(db);
+        var quotes = new FixtureQuotes();
+        var settings = new OptionsSettings();
+        Task<object> Paper(PortfolioActor who) => service.RunManualPaperAsync(who, id, settings,
+            new OptionsTokenCipher(settings), quotes, quotes, evidence, default);
+        async Task<PortfolioActor> Due(string lane) => chat with { ScheduleJobId = Assert.IsType<SwingClaim>(
+            (await service.ClaimSwingJobAsync(chat, id, lane, new("india"), default, embedded: true)).Job).JobId };
+        async Task Finish(PortfolioActor who, string lane) =>
+            await service.FinishSwingJobAsync(chat, id, lane, new(who.ScheduleJobId!.Value, "succeeded", null), default, embedded: true);
+
+        var schedule = await service.SetSwingScheduleAsync(owner, id, new(true, 60, 0), default);
+        var prior = SwingPortfolioPaperFlowFixture.AsOf;
+        f.Clock.Now = PortfolioService.FixedWatchlistTime("india", prior).AddSeconds(1);
+        var nightly = await Due("plan");
+        Assert.Equal(day, (await service.ReconcilePlanningWatchlistAsync(nightly, id, default, prior)).TargetSession);
+        Assert.Equal(day, Json(await service.PlanningScreenAsync(nightly, id, evidence, default, prior))
+            .GetProperty("targetSession").Deserialize<DateOnly>());
+        Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(()=>service.PreviewScreenAsync(nightly,id,evidence,default))).Status);
+        await Finish(nightly, "plan");
+        f.Clock.Now = SwingPortfolioPaperFlowFixture.Morning.AddMinutes(1);
+        Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(() => Paper(owner))).Status);
+        Assert.Equal(0, quotes.Reads);
+        var screen = Json(await service.PlanningScreenAsync(chat, id, evidence, default));
+        Assert.Equal(day, screen.GetProperty("targetSession").Deserialize<DateOnly>());
+        var snapshot = screen.GetProperty("snapshotId").GetString()!;
+        await service.ReserveWatchlistBudgetAsync(chat, id, new(snapshot, day), evidence, default);
+        string[] names = ["PAPERBUY"];
+        var deep = Json(await service.PlanningFinalistsAsync(chat, id, new(snapshot, names), evidence, default));
+        Assert.Equal(SwingPortfolioPaperFlowFixture.AsOf, deep.GetProperty("asOfSession").Deserialize<DateOnly>());
+        var stop = Assert.Single(deep.GetProperty("candidates")[0].GetProperty("confirmedSwingLows").EnumerateObject()).Name;
+        var pick = new PortfolioPick("PAPERBUY",80,"Fixture selection",100,102,stop,10,
+            new("Setup","Confirmation","Invalidation","Priority"));
+        var plan = await service.SubmitFinalistsAsync(chat,id,new(snapshot,names,new(snapshot,id,day,[pick])),evidence,default);
+        Assert.True(plan.Created);
+        Assert.Equal(day, plan.TargetSession);
+        // The initial publication already used this session's reservation. Separate explicit
+        // invocations can still screen and save against it without issuing any test ticket.
+        var snapshots=new HashSet<string>();
+        foreach (var _ in Enumerable.Range(0,2))
+        {
+            var run=chat with {WatchlistRunId=Guid.NewGuid()};
+            var current=Json(await service.PreviewScreenAsync(run,id,evidence,default));
+            var key=current.GetProperty("snapshotId").GetString()!;
+            Assert.True(snapshots.Add(key));
+            await service.ReservePreviewBudgetAsync(run,id,new(key,day),evidence,default);
+            Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(()=>service.ReservePreviewBudgetAsync(run,id,new(key,day),evidence,default))).Status);
+            var saved=await service.SaveWatchlistPreviewAsync(run,id,new(key,[],new(key,id,day,[])),evidence,default);
+            Assert.Equal(plan.PlanId,saved.PlanId);
+        }
+        Assert.False(await db.Set<PortfolioFill>().AnyAsync(x => x.PortfolioId == id));
+        var morning = await Due("execute");
+        var first = Json(await Paper(morning));
+        Assert.Equal("morning", first.GetProperty("slot").GetString());
+        Assert.Equal("already_processed", Json(await Paper(chat)).GetProperty("status").GetString());
+        await Finish(morning, "execute");
+        Assert.Contains(first.GetProperty("actions").EnumerateArray(), a => a.GetProperty("reason").GetString()=="awaiting_first_full_candle");
+        Assert.False(await db.Set<PortfolioFill>().AnyAsync(x => x.PortfolioId == id));
+        f.Clock.Now = f.Clock.Now.AddMinutes(10);
+        var traded = Json(await Paper(chat));
+        Assert.Contains(traded.GetProperty("actions").EnumerateArray(), a => a.GetProperty("kind").GetString()=="entry");
+        var reads = quotes.Reads;
+        var replay = Json(await Paper(chat));
+        Assert.Equal("already_processed", replay.GetProperty("status").GetString());
+        Assert.Equal(traded.GetProperty("runId").GetGuid(), replay.GetProperty("runId").GetGuid());
+        Assert.Equal(reads, quotes.Reads);
+        Assert.Single(await db.Set<PortfolioFill>().Where(x => x.PortfolioId == id).ToListAsync());
+        f.Clock.Now = new DateTimeOffset(day.ToDateTime(new TimeOnly(9,31)), TimeSpan.Zero);
+        var afternoon = await Due("execute");
+        Assert.Equal("afternoon", Json(await Paper(afternoon)).GetProperty("slot").GetString());
+        await service.SetSwingScheduleAsync(owner, id, new(false,60,schedule.Version), default);
+        Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(()=>Paper(afternoon))).Status);
+        f.Clock.Now = f.Clock.Now.AddHours(8);
+        Assert.Equal("market_closed", Json(await Paper(chat)).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void YahooAdapterAcceptsOnlyTheExactUnadjustedFiveMinuteClose()
+    {
+        static JsonElement Chart(long[] stamps, decimal[] closes, string symbol="SYNTH") => Json(new {
+            chart = new { error = (string?)null, result = new[] { new {
+                meta = new { symbol, dataGranularity="5m" }, timestamp=stamps,
+                indicators=new { quote=new[] { new { open=closes, high=closes, low=closes, close=closes } } }
+            } } }
+        });
+        Assert.Equal(12m, ManualYahooCandle.ReadChart(Chart([300,600],[12,999]),"SYNTH",300));
+        Assert.Null(ManualYahooCandle.ReadChart(Chart([600],[999]),"SYNTH",300));
+        Assert.Throws<PortfolioError>(()=>ManualYahooCandle.ReadChart(Chart([300,300],[12,13]),"SYNTH",300));
+        Assert.Throws<PortfolioError>(()=>ManualYahooCandle.ReadChart(Chart([300],[12]),"OTHER",300));
+    }
+}

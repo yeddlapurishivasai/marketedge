@@ -12,7 +12,10 @@ import type { PaperCloseObservation, PortfolioId, PortfolioPosition, PortfolioSe
 import { capitalEdit, displayMarket, displayTime, isActiveWatchItem, isOpenPosition, isPortfolioMarket,
   isPortfolioStrategy, portfolioStrategies, portfolioLink, portfolioMoneyLimit, moneyFormatter } from '../portfolioDisplay';
 import { PortfolioHistory, PortfolioMetrics } from './PortfolioHistory';
+import { PortfolioScheduleSettings } from './PortfolioScheduleSettings';
+import { PortfolioTelegramSettings } from './PortfolioTelegramSettings';
 import './PortfoliosPage.css';
+import './PortfolioOperations.css';
 
 function messageOf(error: unknown) {
   return error instanceof Error ? error.message : 'The portfolio request could not be completed.';
@@ -520,7 +523,10 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
           return next;
         }, { replace: true, preventScrollReset: true })}>
       {tab === 'watchlist' && detail.watchlistPlan && <p className="portfolio-muted">
-        Watchlist published for {detail.watchlistPlan.targetSession} · {displayTime(detail.watchlistPlan.publishedAt)}
+        Published watchlist for {detail.watchlistPlan.targetSession} · {displayTime(detail.watchlistPlan.publishedAt)}
+      </p>}
+      {tab === 'watchlist' && <p className="portfolio-muted">
+        Unpublished previews do not appear in the active watchlist. Approved additions add new setups and retain still-valid waiting setups.
       </p>}
       {tab !== 'settings' && <PortfolioHistory view={tab}
         detail={detail}
@@ -556,6 +562,8 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
           <SettingsForm key={JSON.stringify([portfolio.name, portfolio.instructions, portfolio.modelAlias])}
             portfolio={portfolio} disabled={disabled || settingsConflict}
             submit={data => { void mutate(() => savePortfolioSettings(id, data), 'Settings saved.', { settings: true }); }} />
+        {portfolio.strategy === 'long_swing' && <PortfolioScheduleSettings key={id} id={id} market={portfolio.market} disabled={disabled} />}
+        {portfolio.strategy === 'long_swing' && <PortfolioTelegramSettings key={id} id={id} market={portfolio.market} disabled={disabled} />}
         <section className="card portfolio-panel portfolio-archive" aria-labelledby="portfolio-archive">
           <div>
             <h2 id="portfolio-archive">Archive portfolio</h2>

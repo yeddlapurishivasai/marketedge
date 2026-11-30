@@ -53,7 +53,7 @@ public sealed class ClawOnlyWatchlistEndpointTests
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is "api/portfolios/{id:guid}/agent/preview/submit"
             or "api/portfolios/{id:guid}/agent/preview/finalists/submit" or "api/portfolios/{id:guid}/agent/preview/reconcile");
         foreach (var suffix in new[] { "context", "plan", "screen/reserve", "watchlist/reconcile", "screen", "finalists", "finalists/submit",
-            "preview/screen", "preview/reserve", "preview/finalists" })
+            "preview/screen", "preview/reserve", "preview/finalists", "preview/save", "preview/{proposalId:guid}/add" })
         {
             var endpoint = Assert.Single(endpoints, e => e.RoutePattern.RawText == $"api/portfolios/{{id:guid}}/agent/{suffix}");
             Assert.Equal(PortfolioIdentity.Planning, endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy);
@@ -72,7 +72,8 @@ public sealed class ClawOnlyWatchlistEndpointTests
         Assert.Equal(HttpStatusCode.Forbidden, screen.StatusCode);
         using var preview = await client.GetAsync($"{path}/agent/preview/screen");
         Assert.Equal(HttpStatusCode.Forbidden, preview.StatusCode);
-        foreach (var suffix in new[] { "finalists", "finalists/submit", "screen/reserve", "preview/reserve", "preview/finalists" })
+        foreach (var suffix in new[] { "finalists", "finalists/submit", "screen/reserve", "preview/reserve", "preview/finalists",
+            "preview/save", $"preview/{Guid.NewGuid():D}/add" })
         {
             using var refused = await client.PostAsync($"{path}/agent/{suffix}", null);
             Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
@@ -90,6 +91,12 @@ public sealed class ClawOnlyWatchlistEndpointTests
         Assert.Equal(HttpStatusCode.BadRequest, scheduledPreview.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, scheduledReserve.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, scheduledFinalists.StatusCode);
+        using var datedApproval = await client.PostAsJsonAsync($"{path}/agent/preview/{Guid.NewGuid():D}/add?scheduledSession=2024-01-04",
+            new { tickers = new[] { "MANKIND" } });
+        using var inventedTerms = await client.PostAsJsonAsync($"{path}/agent/preview/{Guid.NewGuid():D}/add",
+            new { tickers = new[] { "MANKIND" }, trigger = 123 });
+        Assert.Equal(HttpStatusCode.BadRequest, datedApproval.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, inventedTerms.StatusCode);
         using var datedBody = await client.PostAsJsonAsync($"{path}/agent/preview/reserve",
             new { snapshotId = "fixture", targetSession = "2024-01-05", scheduledSession = "2024-01-04" });
         Assert.Equal(HttpStatusCode.BadRequest, datedBody.StatusCode);

@@ -5,6 +5,9 @@ namespace MarketEdge.Api.Services;
 
 public sealed partial class PortfolioService
 {
+    private bool ExplicitRun(PortfolioActor actor, PaperPortfolio row) =>
+        actor.WatchlistRunId is not null && actor.ScheduleJobId is null && AzureSwingBinding.For(config,row)?.ChatPlanner == actor.PrincipalId;
+
     public Task<WatchlistBudgetPermit> ReserveWatchlistBudgetAsync(PortfolioActor actor, Guid id, WatchlistBudgetRequest request,
         SwingPortfolioContextService source, CancellationToken ct, DateOnly? scheduledSession = null) =>
         ReservePlanningBudgetAsync(actor, id, request, source, ct, scheduledSession, preview: false);
@@ -20,9 +23,9 @@ public sealed partial class PortfolioService
             if (string.IsNullOrEmpty(request.SnapshotId) || request.SnapshotId.Length > 128)
                 throw Invalid("A current screening snapshot is required.");
             // Deliberately non-replayable: a lost response must never authorize a second paid attempt.
-            if (!preview && await db.Set<WatchlistBudgetReservation>().AnyAsync(r => r.PortfolioId == id && r.TargetSession == request.TargetSession, ct))
+            if (!preview && !ExplicitRun(actor,row) && await db.Set<WatchlistBudgetReservation>().AnyAsync(r => r.PortfolioId == id && r.TargetSession == request.TargetSession, ct))
                 throw Conflict("The model budget was already reserved for this portfolio and target session.");
-            var input = await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: true);
+            var input = await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: true, caller: actor);
             var accepted = await AcceptedPlanAsync(row, input, ct);
             if (preview && accepted is null) throw NoAcceptedPlanForPreview();
             if (!preview && accepted is not null) throw Conflict("A plan has already been accepted. Do not start a paid call.");
@@ -32,7 +35,14 @@ public sealed partial class PortfolioService
             if (request.TargetSession != input.Next.Date || request.SnapshotId != snapshot)
                 throw Conflict("Screening context or accepted plan changed. Do not start a paid call.");
             var limit = ticketId.HasValue ? PreviewTestMicroUsd : 150_000;
-            if (ticketId is { } ticket)
+            if (ExplicitRun(actor,row))
+            {
+                var run = actor.WatchlistRunId!.Value;
+                if (await db.Set<PortfolioActivity>().AnyAsync(a => a.Id == run, ct))
+                    throw Conflict("This watchlist invocation was already admitted.");
+                db.Add(new PortfolioActivity(run,id,actor.PrincipalId,"watchlist_run_started",snapshot,now));
+            }
+            else if (ticketId is { } ticket)
             {
                 // MutateAsync holds the portfolio's update lock; admission, conditional consumption and audit commit together.
                 var consumed = await PreviewTickets(id, input.Next.Date, accepted!.Id)
@@ -50,5 +60,5 @@ public sealed partial class PortfolioService
                 Event(row, actor, "watchlist_budget_reserved", $"Reserved at most USD 0.15 for {input.Next.Date:yyyy-MM-dd}; not a billing receipt.{detail}", now);
             }
             return new(id, request.SnapshotId, input.Next.Date, true, limit);
-        }, ct);
+        }, ct, interactiveWatchlist: scheduledSession is null);
 }

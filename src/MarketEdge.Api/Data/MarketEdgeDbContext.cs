@@ -81,6 +81,7 @@ public class MarketEdgeDbContext : DbContext
     {
         modelBuilder.ConfigureOptions();
         modelBuilder.ConfigurePortfolios();
+        modelBuilder.ConfigureTelegramSettings();
         modelBuilder.Entity<IndianSector>()
             .HasMany(s => s.Stocks)
             .WithOne(st => st.Sector)

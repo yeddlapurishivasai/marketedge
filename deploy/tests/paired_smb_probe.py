@@ -29,7 +29,8 @@ exits = {"writer-fence": 80, "persistent-claim": 81, "second-process-exclusion":
          "unauthenticated-denied": 142, "authenticated-config": 150, "paired-readiness": 165,
          "orderly-drain": 170, "descendant-drain": 171, "sync": 175, "claim-release": 176,
          "key-publish": 71, "check-noreplace": 72, "key-readback": 73,
-         "bearer-seal": 74, "bearer-unseal": 75, "hardlink-capability": 76}
+         "bearer-seal": 74, "bearer-unseal": 75, "hardlink-capability": 76,
+         "existing-state-only": 77}
 
 
 class ProbeError(Exception):
@@ -92,7 +93,7 @@ def require(condition):
 
 
 def info(flag):
-    print("R5 storage probe:", phase, flag, flush=True)
+    print("R6 storage probe:", phase, flag, flush=True)
 
 
 def access(path, payload=None, bearer=None):
@@ -222,7 +223,7 @@ def pair_and_check(env, health, config):
         fail(113, "cli-json-missing-code")
     stage("pair-http")
     try:
-        reply = access("/api/pair", {"code": result["pairing_code"], "device_name": "disposable-r5", "device_type": "probe"})
+        reply = access("/api/pair", {"code": result["pairing_code"], "device_name": "disposable-r6", "device_type": "probe"})
     except urllib.error.HTTPError as error:
         if error.code == 500:
             pair_failure(error)
@@ -282,7 +283,7 @@ def contender(code, *args):
 
 def main():
     global checkpoint
-    require(re.fullmatch(r"[a-f0-9]{16}", run) and data_name == f"r5p-{run}-d" and fence_name == f"r5p-{run}-f")
+    require(re.fullmatch(r"[a-f0-9]{16}", run) and data_name == f"r6p-{run}-d" and fence_name == f"r6p-{run}-f")
     if phase not in ("write", "remount") or not os.getuid() == os.getgid() == 65534:
         sys.exit(19)
     for path, share, nobrl in ((root, data_name, True), (g.FENCE, fence_name, False)):
@@ -307,6 +308,11 @@ def main():
             sys.exit(base + 13)
     if g.SECRETS.exists():
         sys.exit(70)
+    if phase == "remount":
+        # This is process-local, after verifying both UNC sources are the disposable shares.
+        os.environ["CONTAINER_APP_NAME"] = "market-edge-claw-01"
+    elif os.getenv("CONTAINER_APP_NAME") == "market-edge-claw-01":
+        fail(77, "refuse-bootstrap-in-preservation-mode")
     os.umask(0o077)
     g.enable_subreaper()
     checkpoint = "writer-fence"
@@ -322,7 +328,7 @@ def main():
         checkpoint = "config-wal"
         if phase == "write":
             require(not any(p.exists() for p in (g.ROOT, manifest, fixture)))
-            g.init_state(g.ROOT)
+            g.init_state(g.ROOT, require_existing=False)
             # No MCP children, provider requests, owner edge or notification processes in this storage fixture.
             raw = config.read_text()
             require(raw.count("[mcp]\nenabled = true") == 1)
@@ -330,9 +336,15 @@ def main():
             require(stat.S_IMODE(config.stat().st_mode) == 0o600)
             unsupported_link = prepare_fresh_key()
         else:
+            stage("existing-state-only")
             baseline = json.loads(manifest.read_text())
             require(baseline["run"] == run and hashlib.sha256(config.read_bytes()).hexdigest() == baseline["config"])
             require(hashlib.sha256((g.ROOT / ".secret_key").read_bytes()).hexdigest() == baseline["key"])
+            require(os.environ["CONTAINER_APP_NAME"] == "market-edge-claw-01")
+            g.init_state(g.ROOT, require_existing=True)
+            require(hashlib.sha256(config.read_bytes()).hexdigest() == baseline["config"])
+            require(hashlib.sha256((g.ROOT / ".secret_key").read_bytes()).hexdigest() == baseline["key"])
+            checkpoint = "config-wal"
         db = sqlite3.connect(fixture.as_uri() + ("?mode=rwc" if phase == "write" else "?mode=rw"), uri=True)
         try:
             if phase == "write":
@@ -405,6 +417,8 @@ def main():
                 os.fsync(f.fileno())
         else:
             require(records == baseline["dbs"])
+            require(hashlib.sha256(config.read_bytes()).hexdigest() == baseline["config"])
+            require(hashlib.sha256((g.ROOT / ".secret_key").read_bytes()).hexdigest() == baseline["key"])
         stage("sync")
         g.flush_data(root)
         stage("claim-release")

@@ -11,7 +11,7 @@ public sealed class PortfolioError(int status, string message) : Exception(messa
     public int Status { get; } = status;
 }
 
-public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId);
+public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId, Guid? ScheduleJobId = null, Guid? WatchlistRunId = null);
 
 public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvider clock, IConfiguration? config = null)
 {
@@ -231,21 +231,24 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         }, ct);
 
     private async Task<T> MutateAsync<T>(PortfolioActor actor, Guid id, string? capability,
-        Func<PaperPortfolio, DateTimeOffset, Task<T>> action, CancellationToken ct)
+        Func<PaperPortfolio, DateTimeOffset, Task<T>> action, CancellationToken ct, bool interactiveWatchlist = false)
     {
         await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
         var row = await db.Set<PaperPortfolio>()
             .FromSqlInterpolated($"SELECT * FROM [portfolio].[Portfolios] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {id} AND [TenantId] = {actor.TenantId}")
             .SingleOrDefaultAsync(ct) ?? throw Missing();
-        await AuthorizeAsync(row, actor, capability, ct);
+        await AuthorizeAsync(row, actor, capability, ct, interactiveWatchlist);
         if (row.Archived) throw Conflict("Portfolio is archived.");
         var result = await action(row, clock.GetUtcNow());
+        if (actor.ScheduleJobId is { } job && capability is not null)
+            await CheckScheduleFenceAsync(row, actor.PrincipalId, job, capability, clock.GetUtcNow(), ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return result;
     }
 
-    private async Task AuthorizeAsync(PaperPortfolio row, PortfolioActor actor, string? capability, CancellationToken ct)
+    private async Task AuthorizeAsync(PaperPortfolio row, PortfolioActor actor, string? capability, CancellationToken ct,
+        bool interactiveWatchlist = false)
     {
         if (row.TenantId != actor.TenantId) throw Missing();
         if (capability is null)
@@ -254,7 +257,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             return;
         }
         var grants = db.Set<PortfolioGrant>().AsNoTracking().Where(x => x.PortfolioId == row.Id && x.PrincipalId == actor.PrincipalId);
-        var allowed = capability switch
+        var allowed = AzureSwingBinding.For(config, row)?.Allows(actor, capability, interactiveWatchlist) == true || (capability switch
         {
             "plan" => await grants.AnyAsync(x => x.CanPlan, ct),
             "execute" => await grants.AnyAsync(x => x.CanExecute, ct),
@@ -262,9 +265,11 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             "updatePositions" => await grants.AnyAsync(x => x.CanUpdatePositions, ct),
             "closePositions" => await grants.AnyAsync(x => x.CanClosePositions, ct),
             _ => false
-        };
+        });
         if (!allowed)
             throw Missing();
+        if (actor.ScheduleJobId is { } jobId)
+            await CheckScheduleFenceAsync(row, actor.PrincipalId, jobId, capability, clock.GetUtcNow(), ct);
     }
 
     private IQueryable<PortfolioPosition> Positions(PaperPortfolio row) =>

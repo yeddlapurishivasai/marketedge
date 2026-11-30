@@ -3,12 +3,15 @@ param(
     [Parameter(Mandatory)][Guid]$ApiClientId,
     [Parameter(Mandatory)][Guid]$TenantId,
     [Guid]$PlanningPrincipalId,
-    [Guid]$ExecutionPrincipalId
+    [Guid]$ExecutionPrincipalId,
+    [Guid]$TelegramTransportPrincipalId
 )
 
 $ErrorActionPreference = 'Stop'
-if ($PlanningPrincipalId -ne [Guid]::Empty -and $PlanningPrincipalId -eq $ExecutionPrincipalId) {
-    throw 'Planning and execution must use separate service principals.'
+$provided = @($PlanningPrincipalId, $ExecutionPrincipalId, $TelegramTransportPrincipalId) |
+    Where-Object { $_ -and $_ -ne [Guid]::Empty }
+if (@($provided | Sort-Object -Unique).Count -ne @($provided).Count) {
+    throw 'Planning, execution, and Telegram transport require separate service principals.'
 }
 
 $context = Get-MgContext
@@ -25,6 +28,9 @@ if ($api.Count -ne 1 -or $resource.Count -ne 1) {
 $principals = [ordered]@{
     'Portfolio.Plan' = $PlanningPrincipalId
     'Portfolio.Execute' = $ExecutionPrincipalId
+}
+if ($TelegramTransportPrincipalId -and $TelegramTransportPrincipalId -ne [Guid]::Empty) {
+    $principals['Portfolio.Telegram.Transport'] = $TelegramTransportPrincipalId
 }
 $roles = @($api[0].AppRoles | ForEach-Object {
     @{
@@ -61,7 +67,7 @@ if ($changed -and $PSCmdlet.ShouldProcess($ApiClientId, 'Add scoped paper portfo
 }
 foreach ($key in $principals.Keys) {
     $id = $principals[$key]
-    if ($id -eq [Guid]::Empty) { continue }
+    if (!$id -or $id -eq [Guid]::Empty) { continue }
     $role = $roles | Where-Object { $_.value -eq $key }
     $grant = Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $id -All |
         Where-Object { $_.ResourceId -eq $resource[0].Id -and $_.AppRoleId -eq $role.id }

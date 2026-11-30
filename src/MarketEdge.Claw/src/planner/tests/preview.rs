@@ -2,6 +2,35 @@ use super::*;
 
 const ACCEPTED: Uuid = Uuid::from_u128(77);
 
+#[tokio::test]
+async fn no_new_picks_is_not_a_skipped_delivery_or_a_reason_to_rerun_planning() {
+    let receipt = json!({"status":"no_new_picks","planId":ACCEPTED,"targetSession":DAY,"added":[]});
+    let result = with_delivery(receipt.clone(), |id, status| async move {
+        assert_eq!((id, status), (ACCEPTED, "no_new_picks"));
+        Ok(json!({"sent":true,"count":1}))
+    }).await;
+    assert_eq!(result["telegram"]["count"], 1);
+    assert_eq!(result["added"], json!([]));
+    let failure = with_delivery(receipt, |_, _| async { Err(ApiError::Transport("telegram/watchlist")) }).await;
+    assert_eq!(failure["status"], "no_new_picks");
+    assert_eq!(failure["telegram"]["status"], "unconfirmed");
+    assert_eq!(failure["telegram"]["retry"], false);
+}
+
+#[tokio::test]
+async fn explicit_update_adds_new_picks_without_replacing_the_accepted_watchlist() {
+    let m = Market::India;
+    let f = Fixture::new(m, preview_screen(m, &["MANKIND".into()]),
+        envelope(ranked("MANKIND")), envelope(selection(Some("MANKIND"))), "").await;
+    let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
+    let result = update_once(&api, m, || Ok(Provider::mock(f.foundry.base.clone()))).await.unwrap();
+    assert_eq!(result["status"], "updated");
+    assert_eq!(result["receipt"]["added"], json!(["MANKIND"]));
+    assert_eq!(result["receipt"]["alreadyWaiting"], json!(["CUPID"]));
+    assert_eq!(f.calls(), 2);
+    assert_eq!(f.submits(), 0);
+}
+
 fn preview_screen(m: Market, names: &[String]) -> Value {
     let mut s = screen(m, names);
     s["preview"] = json!(true);
@@ -95,6 +124,7 @@ async fn funded_manual_preview_can_finish_both_passes_beyond_2048_without_a_retr
         "preview/screen",
         "preview/reserve",
         "preview/finalists",
+        "preview/save",
         "preview/screen",
         "preview/reserve",
     ]);
@@ -217,11 +247,17 @@ async fn full_preview_returns_validated_proposal_not_an_accepted_receipt_for_bot
             json!({
                 "status":"preview","published":false,"portfolioId":ID,"targetSession":DAY,
                 "acceptedPlanId":ACCEPTED,"eligibleCount":2,"rankedTickers":["A","B"],
+                "proposalId":PROPOSAL,
                 "reviewedTickers":["A"],"proposedWatchlist":proposal.watchlist
             })
         );
         assert_eq!(f.calls(), 2);
-        f.assert_preview_routes(&["preview/screen", "preview/reserve", "preview/finalists"]);
+        f.assert_preview_routes(&[
+            "preview/screen",
+            "preview/reserve",
+            "preview/finalists",
+            "preview/save",
+        ]);
         let paid = f.foundry.received.lock().unwrap();
         for r in paid.iter() {
             let body: Value = serde_json::from_str(&r.body).unwrap();
@@ -435,7 +471,144 @@ async fn chat(f: &Fixture, market: Market, calls: Vec<Value>) -> Vec<Value> {
         market,
         provider: Provider::mock(f.foundry.base.clone()),
     };
-    crate::mcp::tests::call_preview_fixture(api, market, preview, calls).await
+    crate::mcp::tests::call_preview_fixture(api, market, preview, false, calls).await
+}
+
+async fn paired(f: &Fixture, market: Market, calls: Vec<Value>) -> Vec<Value> {
+    let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
+    let preview = ChatPreview {
+        market,
+        provider: Provider::mock(f.foundry.base.clone()),
+    };
+    crate::mcp::tests::call_preview_fixture(api, market, preview, true, calls).await
+}
+
+fn approve_call() -> Value {
+    json!({"name":"paper_approve_and_add","arguments":{"proposalId":PROPOSAL,"tickers":["MANKIND"]}})
+}
+
+#[tokio::test]
+async fn paired_approval_is_separate_from_save_additive_replayable_and_never_uses_foundry() {
+    let m = Market::India;
+    let f = Fixture::new(
+        m,
+        preview_screen(m, &["MANKIND".into()]),
+        envelope(ranked("MANKIND")),
+        envelope(selection(Some("MANKIND"))),
+        "",
+    )
+    .await;
+    let responses = paired(&f, m, vec![force_call(), approve_call(), approve_call()]).await;
+    assert_eq!(
+        responses[0]["result"]["structuredContent"]["proposalId"],
+        json!(PROPOSAL)
+    );
+    assert_eq!(
+        responses[0]["result"]["structuredContent"]["published"],
+        false
+    );
+    assert_eq!(responses[1]["result"]["isError"], false);
+    let r = &responses[1]["result"]["structuredContent"];
+    assert_eq!(r["resultingWatchlist"], json!(["CUPID", "MANKIND"]));
+    assert_eq!(r["added"], json!(["MANKIND"]));
+    assert_eq!(r["alreadyWaiting"], json!(["CUPID"]));
+    assert_eq!(*r, responses[2]["result"]["structuredContent"]);
+    assert_eq!(f.calls(), 2);
+    let add = format!("preview/{PROPOSAL}/add");
+    f.assert_preview_routes(&[
+        "preview/screen",
+        "preview/reserve",
+        "preview/finalists",
+        "preview/save",
+        &add,
+        &add,
+    ]);
+}
+
+#[tokio::test]
+async fn failed_save_never_reports_proposal_id_or_retries_model() {
+    let m = Market::India;
+    for failure in ["preview/save", "bad-save"] {
+        let f = Fixture::new(
+            m,
+            preview_screen(m, &["A".into()]),
+            envelope(ranked("A")),
+            envelope(selection(Some("A"))),
+            failure,
+        )
+        .await;
+        let r = chat(&f, m, vec![force_call()]).await;
+        assert_eq!(r[0]["result"]["isError"], true);
+        assert!(
+            r[0]["result"]["structuredContent"]
+                .get("proposalId")
+                .is_none()
+        );
+        assert!(!r[0].to_string().contains(PRIVATE));
+        assert_eq!(f.calls(), 2);
+        f.assert_preview_routes(&[
+            "preview/screen",
+            "preview/reserve",
+            "preview/finalists",
+            "preview/save",
+        ]);
+    }
+}
+
+#[tokio::test]
+async fn paired_prepare_publishes_or_replays_only_on_explicit_manual_mode() {
+    let m = Market::Us;
+    for prepared in [false, true] {
+        let mut s = screen(m, &["A".into()]);
+        if prepared {
+            s.as_object_mut().unwrap().remove("candidates");
+            s.as_object_mut().unwrap().remove("eligibleCount");
+            s["acceptedPlan"] = receipt_json(false, &["A".into()]);
+        }
+        let f = Fixture::new(
+            m,
+            s,
+            envelope(ranked("A")),
+            envelope(selection(Some("A"))),
+            "",
+        )
+        .await;
+        let call = json!({"name":"paper_prepare_watchlist","arguments":{"mode":"prepare"}});
+        let r = paired(&f, m, vec![call]).await;
+        assert_eq!(r[0]["result"]["isError"], false);
+        assert_eq!(
+            r[0]["result"]["structuredContent"],
+            receipt_json(!prepared, &["A".into()])
+        );
+        assert_eq!(f.calls(), if prepared { 0 } else { 2 });
+        let api = f.api.received.lock().unwrap();
+        assert!(
+            api.iter()
+                .all(|r| !r.line.contains("scheduledSession") && !r.line.contains("/preview/"))
+        );
+        assert_eq!(
+            api.iter()
+                .filter(|r| r.line.contains("/finalists/submit "))
+                .count(),
+            usize::from(!prepared)
+        );
+    }
+}
+
+#[tokio::test]
+async fn paired_add_rejects_stale_or_cross_scope_receipts_without_an_inference_or_retry() {
+    let m = Market::India;
+    for failure in ["stale-add", "out-of-scope-add"] {
+        let f = Fixture::new(m, Value::Null, Value::Null, Value::Null, failure).await;
+        let r = paired(&f, m, vec![approve_call()]).await;
+        assert_eq!(r[0]["result"]["isError"], true);
+        let err = &r[0]["result"]["structuredContent"];
+        assert_eq!(err.as_object().unwrap().len(), 1);
+        assert!(err["reason"].is_string());
+        assert!(!r[0].to_string().contains(PRIVATE));
+        assert_eq!(f.calls(), 0);
+        f.assert_preview_routes(&[&format!("preview/{PROPOSAL}/add")]);
+    }
 }
 
 fn force_call() -> Value {
@@ -475,7 +648,7 @@ async fn chat_dispatch_returns_native_preview_after_free_status_and_cannot_repea
         assert_eq!(
             responses[1]["result"]["structuredContent"],
             json!({
-                "status":"preview","published":false,"portfolioId":ID,"acceptedPlanId":ACCEPTED,
+                "status":"preview","published":false,"portfolioId":ID,"acceptedPlanId":ACCEPTED,"proposalId":PROPOSAL,
                 "targetSession":DAY,"eligibleCount":2,"rankedTickers":["A","B"],"reviewedTickers":["A"],
                 "proposedWatchlist":proposal.watchlist
             })
@@ -514,6 +687,7 @@ async fn chat_dispatch_returns_native_preview_after_free_status_and_cannot_repea
                 "preview/screen HTTP/1.1",
                 "preview/reserve HTTP/1.1",
                 "preview/finalists HTTP/1.1",
+                "preview/save HTTP/1.1",
                 "preview/screen HTTP/1.1",
                 "preview/reserve HTTP/1.1"
             ]

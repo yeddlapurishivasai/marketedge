@@ -16,6 +16,17 @@ mod provider;
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn check_provider_configuration() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    Provider::configured()?;
+    Ok(())
+}
+
+pub(crate) async fn answer_topic(question: &str, watchlist: Value) -> std::result::Result<String,String> {
+    let request = Request::new("Answer the owner's question concisely using the supplied MarketEdge watchlist status. This is a read-only question. Do not claim to have taken action. No other portfolio data or tools are available. For actions point to /watchlist or /paper.",
+        &json!({"question":question,"watchlist":watchlist}).to_string(),1024).map_err(|e|e.to_string())?;
+    Provider::configured().map_err(|e|e.to_string())?.infer(Uuid::new_v4(),1,request).await.map_err(|e|e.to_string())
+}
+
 const SCREEN: &str = include_str!("../prompts/long-swing-screen.md");
 const FINAL: &str = include_str!("../prompts/long-swing-selection.md");
 const LIMIT: usize = 10;
@@ -34,6 +45,11 @@ impl From<ApiError> for Error {
             // The API doesn't supply a stable machine-readable reason. Don't
             // infer one from a free-text error body or print it to the caller.
             match *route {
+                "screen/reserve" => {
+                    return Error(
+                        "The budget reservation was refused for this portfolio and target session; no paid retry.",
+                    );
+                }
                 "preview/screen" => {
                     return Error(
                         "preview/screen: HTTP 409. Preview requires a current accepted plan and an unused session budget. Check the current watchlist status; no automatic retry.",
@@ -84,6 +100,25 @@ impl RunMode {
     }
 }
 
+pub(crate) async fn publish_scheduled(
+    api: &ApiClient,
+    market: Market,
+    day: NaiveDate,
+) -> std::result::Result<PlanReceipt, String> {
+    match orchestrate(
+        api,
+        market,
+        RunMode::Prepare(Some(day)),
+        Provider::configured,
+    )
+    .await
+    .map_err(|e| e.to_string())?
+    {
+        Outcome::Receipt(v) => Ok(v),
+        Outcome::Preview(_) => Err("unexpected preview on scheduled publish".into()),
+    }
+}
+
 pub(super) fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mode = RunMode::parse(args)?;
     let market = match env::var("MARKETEDGE_PAPER_MARKET").as_deref() {
@@ -125,27 +160,27 @@ fn header(v: &Value, id: Uuid, market: Market, target: NaiveDate) -> Result<Head
         || h.session.open.with_timezone(&tz).date_naive() != target
         || h.session.close.with_timezone(&tz).date_naive() != target
         || h.session.open >= h.session.close
-        || h.session.open <= Utc::now()
+        || h.session.close <= Utc::now()
         || h.snapshot_id.is_empty()
         || h.snapshot_id.len() > 128
     {
-        return Err(Error("not a ready next-session screen for this portfolio"));
+        return Err(Error("not a ready current or upcoming screen for this portfolio"));
     }
     Ok(h)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Receipt {
-    plan_id: Uuid,
-    target_session: NaiveDate,
-    tickers: Vec<String>,
-    count: usize,
-    created: bool,
-    revision: i32,
+pub(crate) struct PlanReceipt {
+    pub(crate) plan_id: Uuid,
+    pub(crate) target_session: NaiveDate,
+    pub(crate) tickers: Vec<String>,
+    pub(crate) count: usize,
+    pub(crate) created: bool,
+    pub(crate) revision: i32,
 }
-fn receipt(v: &Value, target: NaiveDate, published: Option<&Selection>) -> Result<Value> {
-    let r: Receipt = decode(v.clone())?;
+fn receipt(v: &Value, target: NaiveDate, published: Option<&Selection>) -> Result<PlanReceipt> {
+    let r: PlanReceipt = decode(v.clone())?;
     if r.target_session != target
         || r.plan_id.is_nil()
         || r.count > 30
@@ -160,12 +195,9 @@ fn receipt(v: &Value, target: NaiveDate, published: Option<&Selection>) -> Resul
         return Err(Error("invalid plan receipt"));
     }
     // Whitelist the public receipt; never echo an untrusted upstream document.
-    Ok(
-        json!({"planId":r.plan_id,"targetSession":target,"tickers":r.tickers,"count":r.count,
-        "revision":r.revision,"created":r.created}),
-    )
+    Ok(r)
 }
-fn accepted(v: &Value, target: NaiveDate) -> Result<Option<Value>> {
+fn accepted(v: &Value, target: NaiveDate) -> Result<Option<PlanReceipt>> {
     v.get("acceptedPlan")
         .map(|r| {
             if v.get("candidates").is_some() {
@@ -362,6 +394,8 @@ pub(crate) struct PreviewResult {
     portfolio_id: Uuid,
     target_session: NaiveDate,
     accepted_plan_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposal_id: Option<Uuid>,
     eligible_count: usize,
     ranked_tickers: Vec<String>,
     reviewed_tickers: Vec<String>,
@@ -371,11 +405,71 @@ pub(crate) struct PreviewResult {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Outcome {
-    Receipt(Value),
+    Receipt(PlanReceipt),
     Preview(PreviewResult),
 }
 
-/// A startup-bound capability; MCP can never select publish or scheduled mode.
+// Called only by the owner command runner, never by an MCP tool or the scheduler.
+pub(crate) async fn update_from_owner(api: &ApiClient, market: Market) -> std::result::Result<Value, String> {
+    let result = update_once(api, market, Provider::configured).await?;
+    Ok(notify_owner_result(api, result).await)
+}
+
+pub(crate) async fn notify_owner_result(api: &ApiClient, result: Value) -> Value {
+    with_delivery(result, |plan, status| api.notify_watchlist_run(plan, status)).await
+}
+
+async fn with_delivery<F, Fut>(mut result: Value, send: F) -> Value
+where
+    F: FnOnce(Uuid, &'static str) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<Value, ApiError>>,
+{
+    let status = match result["status"].as_str() {
+        Some("no_new_picks") => Some("no_new_picks"),
+        Some("updated") => Some("updated"),
+        Some("published") => Some("published"),
+        Some("already_published") => Some("already_published"),
+        _ => None,
+    };
+    let id = result.get("planId").or_else(|| result.pointer("/receipt/planId"))
+        .and_then(Value::as_str).and_then(crate::auth::parse_uuid);
+    result["telegram"] = match (id, status) {
+        (Some(id), Some(status)) => match send(id, status).await {
+            Ok(delivery) => delivery,
+            Err(error) => json!({"status":"unconfirmed","reason":error.to_string(),"retry":false}),
+        },
+        _ => json!({"status":"not_sent","reason":"Invalid plan receipt; check MarketEdge Activity."}),
+    };
+    result
+}
+async fn update_once<P: Borrow<Provider>>(
+    api: &ApiClient, market: Market, configure: impl FnOnce() -> Result<P>,
+) -> std::result::Result<Value, String> {
+    let target = reconcile(api, None).await.map_err(|e| e.to_string())?.target_session;
+    let screen = api.screen(None).await.map_err(|e| e.to_string())?;
+    header(&screen, api.portfolio(), market, target).map_err(|e| e.to_string())?;
+    if let Some(parent) = accepted(&screen, target).map_err(|e| e.to_string())? {
+        let result = orchestrate_pinned(api, market, RunMode::Preview, configure, Some((target, Some(parent.plan_id))))
+            .await.map_err(|e| e.to_string())?;
+        let Outcome::Preview(preview) = result else { return Err("expected a fresh preview".into()) };
+        if preview.target_session != target || preview.accepted_plan_id != parent.plan_id {
+            return Err("session or accepted plan changed; no additions applied".into());
+        }
+        let picks: Vec<_> = preview.proposed_watchlist.into_iter().map(|p| p.ticker).collect();
+        if picks.is_empty() {
+            return Ok(json!({"status":"no_new_picks","planId":parent.plan_id,"targetSession":target,"added":[]}));
+        }
+        let id = preview.proposal_id.ok_or("no saved proposal to apply")?;
+        let receipt = crate::mcp::paired::approve(api, id, &picks).await?;
+        return Ok(json!({"status":"updated","receipt":receipt}));
+    }
+    let result = orchestrate_pinned(api, market, RunMode::Prepare(None), configure, Some((target, None)))
+        .await.map_err(|e| e.to_string())?;
+    let Outcome::Receipt(receipt) = result else { return Err("publication not confirmed".into()) };
+    Ok(json!({"status":if receipt.created {"published"} else {"already_published"},"receipt":receipt}))
+}
+
+/// The MCP profile binds the market and provider at startup, never from tool arguments.
 pub(crate) struct ChatPreview {
     market: Market,
     provider: Provider,
@@ -390,12 +484,18 @@ impl ChatPreview {
             Ok("1") => (),
             _ => return Err(Error("MARKETEDGE_PAPER_CHAT_PREVIEW must be 0 or 1").into()),
         }
-        Ok(Some(Self {
+        Ok(Some(Self::for_bound_market(market)?))
+    }
+
+    pub(crate) fn for_bound_market(
+        market: Option<Market>,
+    ) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
             market: market.ok_or(Error(
                 "MARKETEDGE_PAPER_MARKET must be india or us for chat preview",
             ))?,
             provider: Provider::configured()?,
-        }))
+        })
     }
 
     pub(crate) async fn run(&self, api: &ApiClient) -> std::result::Result<PreviewResult, String> {
@@ -407,6 +507,66 @@ impl ChatPreview {
             Err(e) => Err(e.to_string()),
         }
     }
+
+    pub(crate) async fn prepare_manual(
+        &self,
+        api: &ApiClient,
+    ) -> std::result::Result<Value, String> {
+        match orchestrate(api, self.market, RunMode::Prepare(None), || {
+            Ok(&self.provider)
+        })
+        .await
+        {
+            Ok(Outcome::Receipt(r)) => Ok(json!(r)),
+            Ok(Outcome::Preview(_)) => {
+                Err("expected a publication or replay receipt, not a preview".into())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedProposal {
+    proposal_id: Uuid,
+    portfolio_id: Uuid,
+    plan_id: Uuid,
+    target_session: NaiveDate,
+    last_allowed_session: NaiveDate,
+    published: bool,
+    tickers: Vec<String>,
+}
+
+async fn save_proposal(
+    api: &ApiClient,
+    accepted: Uuid,
+    reviewed: &[String],
+    selection: &Selection,
+) -> Result<Uuid> {
+    let payload =
+        json!({"snapshotId":selection.snapshot_id,"tickers":reviewed,"selection":selection});
+    let raw = api.save_proposal(&payload).await.map_err(|e|match e {
+            ApiError::Status(_,reqwest::StatusCode::CONFLICT) => Error("Preview save conflict: the evidence or accepted plan has changed. No proposal confirmed; do not retry inference."),
+            _ => Error("Preview save was not confirmed. No proposal ID available; do not retry inference."),
+        })?;
+    let saved: SavedProposal = decode(raw)?;
+    if saved.proposal_id.is_nil()
+        || saved.portfolio_id != api.portfolio()
+        || saved.plan_id != accepted
+        || saved.target_session != selection.target_session
+        || saved.last_allowed_session < saved.target_session
+        || saved.published
+        || !saved
+            .tickers
+            .iter()
+            .eq(selection.watchlist.iter().map(|p| &p.ticker))
+    {
+        return Err(Error(
+            "invalid saved-proposal receipt; no proposal confirmed",
+        ));
+    }
+    Ok(saved.proposal_id)
 }
 
 #[derive(Clone, Copy)]
@@ -481,6 +641,13 @@ async fn orchestrate<P: Borrow<Provider>>(
     mode: RunMode,
     configure: impl FnOnce() -> Result<P>,
 ) -> Result<Outcome> {
+    orchestrate_pinned(api, market, mode, configure, None).await
+}
+
+async fn orchestrate_pinned<P: Borrow<Provider>>(
+    api: &ApiClient, market: Market, mode: RunMode,
+    configure: impl FnOnce() -> Result<P>, bound: Option<(NaiveDate, Option<Uuid>)>,
+) -> Result<Outcome> {
     let (screen, target, destination, budget) = match mode {
         RunMode::Prepare(day) => {
             let before = reconcile(api, day).await?;
@@ -510,6 +677,13 @@ async fn orchestrate<P: Borrow<Provider>>(
         }
     };
     let h = header(&screen, api.portfolio(), market, target)?;
+    if let Some((date, plan)) = bound {
+        let actual = match destination { Destination::Preview { accepted_plan_id } => Some(accepted_plan_id), _ => None };
+        if target != date || plan != actual { return Err(Error("manual planning target changed; no inference attempted")); }
+    }
+    if matches!(destination, Destination::Publish(Some(_))) && h.session.open <= Utc::now() {
+        return Err(Error("scheduled planning target must not have opened"));
+    }
     let audit_id = Uuid::new_v5(&h.portfolio_id, target.to_string().as_bytes());
     if matches!(destination, Destination::Publish(_))
         && let Some(r) = accepted(&screen, target)?
@@ -649,17 +823,27 @@ async fn orchestrate<P: Borrow<Provider>>(
             let r = api.planning_post("finalists/submit", day, &payload).await?;
             receipt(&r, target, Some(&selection)).map(Outcome::Receipt)
         }
-        Destination::Preview { accepted_plan_id } => Ok(Outcome::Preview(PreviewResult {
-            status: "preview",
-            published: false,
-            portfolio_id: h.portfolio_id,
-            target_session: target,
-            accepted_plan_id,
-            eligible_count: universe.len(),
-            reviewed_tickers: reviewed.to_vec(),
-            ranked_tickers: ranked,
-            proposed_watchlist: selection.watchlist,
-        })),
+        Destination::Preview { accepted_plan_id } => {
+            // Only a genuinely empty screen had no reservation; it has no
+            // proposal to persist. Never fabricate an ID from chat history.
+            let proposal_id = if universe.is_empty() {
+                None
+            } else {
+                Some(save_proposal(api, accepted_plan_id, reviewed, &selection).await?)
+            };
+            Ok(Outcome::Preview(PreviewResult {
+                status: "preview",
+                published: false,
+                portfolio_id: h.portfolio_id,
+                target_session: target,
+                accepted_plan_id,
+                proposal_id,
+                eligible_count: universe.len(),
+                reviewed_tickers: reviewed.to_vec(),
+                ranked_tickers: ranked,
+                proposed_watchlist: selection.watchlist,
+            }))
+        }
     }
 }
 

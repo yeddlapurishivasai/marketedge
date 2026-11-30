@@ -100,6 +100,19 @@ prompts for confirmation (type the database name); pass `-Force` to skip the pro
 
 ### 2. Publish the dacpac — `deploy-database.ps1`
 
+**Telegram, Swing schedules, and watchlist promotion (2026-11-29).** Use
+`-UseEntra -TelegramSwingOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
+preview. The only approved change to an existing object was the unique nonclustered
+`portfolio.Portfolios (TenantId, OwnerId, Id)` index required by two owner-scoped FKs.
+At 17:35:05 UTC production committed 41 create operations: nine empty feature tables,
+five explicit indexes (including that owner index), 12 FKs and 15 checks. All constraints
+were trusted. The existing two-row `Portfolios` table used 32 KiB (144 KiB reserved);
+there were no duplicate keys. The timed interval covering table locks, validation and commit
+was 4.204 seconds, not a measurement of client downtime. Rehearsal exercised rollback
+and commit; the post-cutover live scoped report and generated script were exact no-ops.
+All 17 original table digests and existing constraint/index metadata matched. No Telegram
+credentials, subscriptions, schedules, grants or seed records were introduced.
+
 **Manual India force-preview tickets (2026-11-29, 16:02:51 UTC).** Use
 `-UseEntra -PreviewTicketsOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
 read-only comparison. Production created only `portfolio.WatchlistPreviewTestTickets`,

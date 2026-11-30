@@ -1,0 +1,98 @@
+using System.Text.Json;
+using MarketEdge.Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace MarketEdge.Api.Services;
+
+public sealed partial class TelegramSettingsService
+{
+    public async Task<TelegramWatchlistSent> SendWatchlistAsync(PortfolioActor actor, Guid id, TelegramWatchlistRequest request,
+        IConfiguration config, ITelegramTopicTestSender sender, CancellationToken ct)
+    {
+        if (request.RequestId == Guid.Empty || request.ProposalId == Guid.Empty || request.PlanId == Guid.Empty ||
+            (request.PlanId.HasValue != (request.RunStatus != null)) ||
+            request.RunStatus != null && (request.ProposalId.HasValue || request.RunStatus is not
+                ("no_new_picks" or "updated" or "published" or "already_published"))) throw Invalid("Invalid send request.");
+        var row = await db.Set<PaperPortfolio>().AsNoTracking()
+            .SingleOrDefaultAsync(p => p.Id == id && p.TenantId == actor.TenantId, ct);
+        if (row is null || AzureSwingBinding.For(config, row)?.ChatPlanner != actor.PrincipalId) throw Missing();
+        var owner = new PortfolioActor(row.TenantId, row.OwnerId);
+        var key = request.RequestId.ToString("D");
+        async Task<(TelegramOwnerBot Bot, TelegramPortfolioTopic Topic)> LockDestination()
+        {
+            var bot = await LockBotAsync(owner, ct);
+            var topic = await Topics(owner).AsNoTracking().SingleOrDefaultAsync(t => t.PortfolioId == id, ct);
+            if (bot is null || topic?.ChatId is not < 0 || topic.MessageThreadId is not > 1 ||
+                (bot.LinkedSenderId != null ? !topic.Enabled || bot.GroupId != topic.ChatId : topic.Enabled))
+                throw new PortfolioError(409, "Test and save an outbound destination in portfolio Settings first.");
+            return (bot, topic);
+        }
+
+        int botVersion, routeVersion;
+        // Admit once before external I/O. An ambiguous send is never retried with the same request ID.
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            var route = await LockDestination();
+            (botVersion, routeVersion) = (route.Bot.BotVersion, route.Topic.RouteVersion);
+            var attempts = db.Set<PortfolioActivity>().Where(a => a.PortfolioId == id && a.Kind == "telegram_watchlist_attempt");
+            if (await attempts.AnyAsync(a => a.Detail == key, ct)) throw new PortfolioError(409, "Send already attempted.");
+            var now = clock.GetUtcNow();
+            if (request.RunStatus==null && await attempts.AnyAsync(a => a.At > now.AddSeconds(-5), ct)) throw new PortfolioError(429, "Wait before requesting another send.");
+            db.Add(new PortfolioActivity(Guid.NewGuid(), id, actor.PrincipalId, "telegram_watchlist_attempt", key, now));
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+
+        db.ChangeTracker.Clear();
+        await using var sendTx = await db.Database.BeginTransactionAsync(ct);
+        var (bot, topic) = await LockDestination();
+        if (bot.BotVersion != botVersion || topic.RouteVersion != routeVersion) throw Changed();
+        // Keep this binding fixed until Telegram answers the single bounded request.
+        var book = await db.Set<PaperPortfolio>()
+            .FromSqlInterpolated($"SELECT * FROM [portfolio].[Portfolios] WITH (UPDLOCK,HOLDLOCK) WHERE Id={id} AND TenantId={actor.TenantId}")
+            .AsNoTracking().SingleOrDefaultAsync(ct);
+        if (book is null || AzureSwingBinding.For(config, book)?.ChatPlanner != actor.PrincipalId) throw Missing();
+        var at = clock.GetUtcNow();
+        var plan = await db.Set<PortfolioPlan>().AsNoTracking().SingleOrDefaultAsync(p => p.PortfolioId == id && p.Active
+            && p.ProfileVersion == book.ProfileVersion && db.Set<PortfolioExchangeSession>().Any(s =>
+                s.Market == book.Market && s.Date == p.TargetSession && s.VerifiedAt <= at && s.Close > at), ct)
+            ?? throw new PortfolioError(409, "There is no current accepted watchlist for a verified session.");
+        if (request.PlanId is { } expected && plan.Id != expected)
+            throw new PortfolioError(409, "The accepted plan changed before notification.");
+        string[] tickers;
+        if (request.ProposalId is { } proposalId)
+        {
+            var proposal = await db.Set<WatchlistProposal>().AsNoTracking().SingleOrDefaultAsync(p =>
+                p.PortfolioId == id && p.PlanId == plan.Id && p.Id == proposalId && p.PlannerId == actor.PrincipalId
+                && p.BaseRevision == book.Revision && p.TargetSession == plan.TargetSession && p.SavedAt <= at && p.ValidUntil > at, ct)
+                ?? throw new PortfolioError(409, "This preview is missing or stale.");
+            var picks = JsonSerializer.Deserialize<SavedWatchPick[]>(proposal.PicksJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                ?? throw new PortfolioError(409, "The preview is not usable.");
+            tickers = picks.Select(p => p.Pick.Ticker ?? "").ToArray();
+        }
+        else
+        {
+            tickers = await db.Set<PortfolioWatchItem>().Where(w => w.PortfolioId == id && w.Status == "active"
+                && w.FirstSession <= plan.TargetSession && w.LastSession >= plan.TargetSession)
+                .OrderBy(w => w.Rank).ThenBy(w => w.Ticker).Select(w => w.Ticker).Take(101).ToArrayAsync(ct);
+        }
+        if (tickers.Length > 100 || tickers.Any(t => t.Length is 0 or > 30 || t.Any(c =>
+            !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '&' or '_'))))
+            throw new PortfolioError(409, "Invalid watchlist symbols.");
+        var label = request.ProposalId.HasValue ? "Unpublished watchlist preview" : "Current watchlist";
+        var text = FormattableString.Invariant($"[{(book.Market == "india" ? "India" : "US")} Swing] {label} for {plan.TargetSession:yyyy-MM-dd} ({tickers.Length}): ")
+            + (tickers.Length == 0 ? "none" : string.Join(", ", tickers));
+        if (request.RunStatus is { } outcome)
+            text += outcome switch {
+                "no_new_picks" => "\nWatchlist run complete: no new picks.",
+                "updated" => "\nWatchlist run complete: new picks added.",
+                "published" => "\nWatchlist run complete: plan published.",
+                _ => "\nWatchlist run complete: existing plan retained."
+            };
+        await sender.SendWatchlistAsync(cipher.Unprotect(bot), topic.ChatId!.Value, topic.MessageThreadId!.Value, text, ct);
+        db.Add(new PortfolioActivity(Guid.NewGuid(), id, actor.PrincipalId, "telegram_watchlist_sent", key, clock.GetUtcNow()));
+        await db.SaveChangesAsync(ct);
+        await sendTx.CommitAsync(ct);
+        return new(id, request.RequestId, book.Market, plan.TargetSession, tickers.Length, request.ProposalId.HasValue ? "preview" : "current");
+    }
+}

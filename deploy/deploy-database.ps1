@@ -89,6 +89,8 @@ param(
 
     [switch]$PreviewTicketsOnly,
 
+    [switch]$TelegramSwingOnly,
+
     [switch]$SeedData,
 
     # Optional SQL script run AGAINST THE TARGET *before* the dacpac publish.
@@ -122,14 +124,15 @@ if ($PortfolioOnly -and (-not $RequireAdditive -or -not $ReportPath)) {
 if ($SwingContextOnly -and (-not $ReportPath -or $PortfolioOnly -or $RequireAdditive)) {
     throw '-SwingContextOnly requires -ReportPath and cannot be combined with -PortfolioOnly or -RequireAdditive.'
 }
-$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly
+$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly -or $TelegramSwingOnly
 if ($strictPreview) {
     if (-not $ReportOnly -or -not $ReportPath -or $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
-        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly) | Where-Object { $_ }).Count -ne 1) {
+        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly, $TelegramSwingOnly) | Where-Object { $_ }).Count -ne 1) {
         throw 'Strict scopes are preview-only and require -ReportOnly -ReportPath without other scopes.'
     }
     $localPattern = if ($WatchlistLifecycleOnly) { '^ME_WatchlistRehearsal_[a-f0-9]{32}$' } elseif ($SwingThesesOnly) { '^ME_ThesisRehearsal_[a-f0-9]{32}$' } else { '^ME_PositionsRehearsal_[a-f0-9]{32}$' }
     if ($PreviewTicketsOnly) { $localPattern = '^ME_TicketRehearsal_[a-f0-9]{32}$' }
+    if ($TelegramSwingOnly) { $localPattern = '^ME_TelegramRehearsal_[a-f0-9]{32}$' }
     if (($isAzure -and -not $UseEntra) -or (-not $isAzure -and ($SqlServer -ne 'localhost' -or
             $DatabaseName -cnotmatch $localPattern -or $SqlPassword))) {
         throw 'Use -UseEntra on Azure, or the disposable localhost Windows-authenticated rehearsal.'
@@ -192,6 +195,7 @@ try {
             $packageScope = if ($SwingThesesOnly) { 'SwingThesesOnly' } else { 'PaperPositionsOnly' }
             if ($WatchlistLifecycleOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'WatchlistLifecycleOnly' }
             if ($PreviewTicketsOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'PreviewTicketsOnly' }
+            if ($TelegramSwingOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'TelegramSwingOnly' }
             $baselineName = $baselineScope + $platform
             $packageName = $packageScope + $platform
         }
@@ -242,6 +246,7 @@ if ($strictPreview) {
     }
     $guard = if ($WatchlistLifecycleOnly) { 'Test-WatchlistLifecyclePlan.ps1' } elseif ($SwingThesesOnly) { 'Test-SwingThesesPlan.ps1' } else { 'Test-PaperPositionsPlan.ps1' }
     if ($PreviewTicketsOnly) { $guard = 'Test-PreviewTicketsPlan.ps1' }
+    if ($TelegramSwingOnly) { $guard = 'Test-TelegramSwingPlan.ps1' }
     & (Join-Path $PSScriptRoot $guard) -ReportPath $ReportPath -ScriptPath $scriptPath -DatabaseName $DatabaseName
     return
 }

@@ -11,9 +11,7 @@ param(
     [Parameter(Mandatory)][string]$CalendarPath,
     [Parameter(Mandatory)][guid]$BoundPortfolioId,
     [Parameter(Mandatory)][ValidatePattern('^[a-z][a-z0-9_]{0,63}$')][string]$Agent,
-    [ValidatePattern('^[a-z][a-z0-9_]{0,63}$')][string]$PlannerServer,
-    [ValidatePattern('^[a-z][a-z0-9_]{0,63}$')][string]$SwingServer,
-    [ValidateRange(1, 360)][int]$WatchlistMinutesAfterClose = 60,
+    [ValidateRange(1, 240)][int]$WatchlistMinutesAfterClose = 60,
     [DateTimeOffset]$AsOf = [DateTimeOffset]::UtcNow
 )
 $ErrorActionPreference = 'Stop'
@@ -24,8 +22,9 @@ if ($portfolioId -eq [guid]::Empty -or $portfolioId -ne $BoundPortfolioId -or $c
     throw 'Expected a portfolio-bound India or US calendar from GET /agent/calendar.'
 }
 $market = $calendar.market
-if (!$PlannerServer) { $PlannerServer = "marketedge_${market}_paper" }
-if (!$SwingServer) { $SwingServer = "marketedge_${market}_swing" }
+if ($Agent -in 'india_swing_paired_interactive','us_swing_paired_interactive') {
+    throw 'The paired-interactive watchlist profile is not a scheduled agent.'
+}
 $tz = [TimeZoneInfo]::FindSystemTimeZoneById($(if ($market -ceq 'india') { 'Asia/Kolkata' } else { 'America/New_York' }))
 $seen = [Collections.Generic.HashSet[string]]::new()
 $jobs = foreach ($session in $calendar.sessions) {
@@ -41,36 +40,30 @@ $jobs = foreach ($session in $calendar.sessions) {
         [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($close, $tz).DateTime) -ne $date) {
         throw "Invalid verified session bounds for $market $date."
     }
-    foreach ($slot in @('morning', 'afternoon', 'postclose')) {
+    foreach ($slot in @('morning', 'afternoon', 'watchlist')) {
         $at = switch ($slot) {
             morning   { $open.AddMinutes(30) }
             afternoon { $close.AddMinutes(-30) }
-            postclose { $close.AddMinutes($WatchlistMinutesAfterClose) }
+            watchlist { $close.AddMinutes($WatchlistMinutesAfterClose) }
         }
         if ($at -le $AsOf) { continue } # Never catch up a missed trading slot.
-        if ($slot -ceq 'postclose') {
-            if ([DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($at, $tz).DateTime) -ne $date) {
+        if ($slot -ceq 'watchlist') {
+            if ([DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($at.AddMinutes(5).AddTicks(-1), $tz).DateTime) -ne $date) {
                 throw "Watchlist delay would run after midnight for $market $date; choose a shorter post-close delay."
             }
             $skill = 'watchlist'
-            $tools = @()
+            $lane = 'planner'
         } else {
             $skill = 'swing'
-            $tools = @("${SwingServer}__paper_run_swing")
-            $guard = [ordered]@{mode='scheduled'; expectedSession=$session.date; expectedSlot=$slot}
-            $prompt = "Run the $market Swing action skill. Call $($tools[0]) with $($guard | ConvertTo-Json -Compress). Return its action receipt. Stop if the session or slot guard fails; never retry as manual."
+            $lane = 'executor'
         }
         $utc = $at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-        $arguments = @('cron', 'add-at', '--agent', $Agent, '--prompt', '--uses-memory', 'false')
-        foreach ($tool in $tools) { $arguments += @('--allowed-tool', $tool) }
         [pscustomobject]@{
             JobKey = "$($portfolioId.ToString('D'))/$($session.date)/$slot"
             Session = $session.date; Skill = $skill; Slot = $slot
             LocalTime = [TimeZoneInfo]::ConvertTime($at, $tz).ToString('yyyy-MM-dd HH:mm zzz')
-            AtUtc = $utc; Agent = $Agent; AllowedTools = $tools
-            ZeroClawArgs = if ($skill -eq 'swing') { $arguments + @($utc, $prompt) }
-            # Null ZeroClawArgs is intentional: a generative wrapper is outside the budget.
-            WatchlistLauncherArgs = if ($skill -eq 'watchlist') { @('-Market', $market, '-Prepare', '-ScheduledSession', $session.date) }
+            AtUtc = $utc; ExpiresAtUtc = $at.AddMinutes(5).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+            Agent = $Agent; WorkerLane = $lane
         }
     }
 }

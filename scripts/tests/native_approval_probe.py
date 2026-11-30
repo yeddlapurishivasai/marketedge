@@ -58,10 +58,10 @@ class Model(http.server.BaseHTTPRequestHandler):
         finish = "stop"
         if name:
             names = [t["function"]["name"] for t in body.get("tools", [])]
-            assert [x for x in names if x.endswith("__"+pilot.PREVIEW)] == [name], "Unexpected market discovery"
+            assert [x for x in names if x.endswith("__"+name.split("__", 1)[1])] == [name], "Unexpected market discovery"
             self.server.want = None
             message = {"role":"assistant","tool_calls":[{"id":"call_"+secrets.token_hex(4),"type":"function",
-                        "function":{"name":name,"arguments":'{"mode":"force"}'}}]}
+                        "function":{"name":name,"arguments":json.dumps(getattr(self.server, "args", {"mode":"force"}))}}]}
             finish = "tool_calls"
         base = {"id":"chatcmpl-fixture","model":pilot.MODEL,"created":1}
         if body.get("stream"):

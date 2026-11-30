@@ -1,5 +1,25 @@
 # React + TypeScript + Vite
 
+## Telegram and unattended Swing runs
+
+Open a Long Swing portfolio's **Settings** tab. Telegram starts disabled:
+configure the shared bot in the masked token field, link your account in a
+private bot chat, and verify that portfolio's forum topic. Use distinct India
+and US topics. Other group members may be able to read topic posts. A queued
+test is not a delivery confirmation. **Check test status** reuses the same
+request without sending a second message; the last successful delivery can be
+from any notification, not just the test.
+
+The unattended schedule is a separate opt-in. It requires a running Claw host,
+the appropriate grants, and verified market data. Settings shows the next
+verified window, the latest missed opportunity (if applicable), and up to 20
+claimed attempts, including while the schedule is disabled. A window is not a
+promise of execution; check the listed blockers. Watchlist previews are
+unpublished; the active watchlist and Activity reflect committed publication
+and additions, not chat output.
+
+Run the frontend mocks with `node --test tests\portfolioOperations.test.mjs`.
+
 ## Claw Portfolios
 
 Choose **India** or **United States** on the home page, then open **Claw Portfolios**

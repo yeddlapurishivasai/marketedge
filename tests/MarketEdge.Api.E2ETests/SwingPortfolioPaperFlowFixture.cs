@@ -33,7 +33,7 @@ internal sealed class SwingPortfolioPaperFlowFixture
     public MutableClock Clock { get; } = new(Cutoff.AddMinutes(15));
     public MarketEdgeDbContext Open() => new(_options);
 
-    public async Task SeedAsync()
+    public async Task SeedAsync(string firstTicker = "PAPERBUY", string secondTicker = "PAPERSKIP")
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
@@ -50,13 +50,13 @@ internal sealed class SwingPortfolioPaperFlowFixture
             VALUES ('fundamentals', 'india', '2024-W01', 'completed', '2024-01-04T10:40:00', '2024-01-04T11:00:00');
             SET @Fundamental = SCOPE_IDENTITY();
             INSERT dbo.IndianTickers (Ticker, Exchange)
-            VALUES ('PAPERBUY', 'NSE'), ('PAPERSKIP', 'NSE'), ('PAPERNO', 'NSE');
+            VALUES (@FirstTicker, 'NSE'), (@SecondTicker, 'NSE'), ('PAPERNO', 'NSE');
             INSERT dbo.IndianStageAnalysisResults (RunId, WeekNumber, Symbol, CompanyName, SectorId, SectorName, IsStage2,
                 Classification, Quadrant, ADClassification, ADRatio)
             SELECT @Stage, '2023-W52', Ticker, Ticker, 1, 'Synthetic sector', IIF(Ticker = 'PAPERNO', 0, 1),
-                IIF(Ticker = 'PAPERBUY', 'continuing', 'reentry'), IIF(Ticker = 'PAPERBUY', 'leading', 'improving'),
-                IIF(Ticker = 'PAPERBUY', 'accumulating', NULL), IIF(Ticker = 'PAPERBUY', 0.72, NULL)
-            FROM dbo.IndianTickers WHERE Ticker IN ('PAPERBUY', 'PAPERSKIP', 'PAPERNO');
+                IIF(Ticker = @FirstTicker, 'continuing', 'reentry'), IIF(Ticker = @FirstTicker, 'leading', 'improving'),
+                IIF(Ticker = @FirstTicker, 'accumulating', NULL), IIF(Ticker = @FirstTicker, 0.72, NULL)
+            FROM dbo.IndianTickers WHERE Ticker IN (@FirstTicker, @SecondTicker, 'PAPERNO');
             ;WITH dates AS (
                 SELECT TOP (205) CONVERT(DATE, DATEADD(day, -value, '2024-01-04')) AS d
                 FROM GENERATE_SERIES(0, 310)
@@ -64,17 +64,19 @@ internal sealed class SwingPortfolioPaperFlowFixture
                 ORDER BY value)
             INSERT dbo.IndianBars1D (Ticker, BarDate, [Open], [High], [Low], [Close], Volume)
             SELECT v.t, d, 100, 103, IIF(d = '2024-01-01', 95, 98), 100, 1000
-            FROM dates CROSS JOIN (VALUES ('PAPERBUY'), ('PAPERSKIP')) v(t);
+            FROM dates CROSS JOIN (VALUES (@FirstTicker), (@SecondTicker)) v(t);
             INSERT dbo.IndianTechnicalScannerResults (RunId, ScannerName, ScanDate, Symbol, CreatedAt)
-            VALUES (@Technical, 'NSE_SETUP', '2024-01-04', 'PAPERBUY', '2024-01-04T10:45:00'),
+            VALUES (@Technical, 'NSE_SETUP', '2024-01-04', @FirstTicker, '2024-01-04T10:45:00'),
                    (@Technical, 'NSE_SETUP', '2024-01-04', 'PAPERNO', '2024-01-04T10:45:00');
             INSERT dbo.IndianFundamentalIdeas
                 (Ticker, EarningsDate, ConfidenceRationaleJson, CapturedAt, UpdatedAt, FundamentalConfidence)
-            VALUES ('PAPERSKIP', '2024-01-03', '{"side":"long"}',
+            VALUES (@SecondTicker, '2024-01-03', '{"side":"long"}',
                 '2024-01-04T10:45:00', '2024-01-04T10:45:00', 75);
             SELECT @Stage, @Technical, @Fundamental;
             """, connection))
         {
+            command.Parameters.Add("@FirstTicker", SqlDbType.VarChar, 30).Value = firstTicker;
+            command.Parameters.Add("@SecondTicker", SqlDbType.VarChar, 30).Value = secondTicker;
             await using var reader = await command.ExecuteReaderAsync();
             if (!await reader.ReadAsync()) throw new InvalidOperationException("Synthetic job IDs were not returned.");
             (_stage, _technical, _fundamental) = (reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2));

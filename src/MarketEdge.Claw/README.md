@@ -50,6 +50,34 @@ Do not use manual fixture readiness or quote flags as authority for PAPER fills.
 
 ## Local PAPER integration
 
+`paper-telegram-settings-mcp` is a separate, read-only stdio process bound to one portfolio and market. Its sole tool, `telegram_get_settings {}`, calls the authenticated portfolio's `/agent/telegram/settings` endpoint afresh. It does not expose a bot token, arbitrary send target, or planning/execution tools. Keep the privileged Telegram listener identity separate from the planner. See [Telegram setup and routing](../../docs/telegram-paper-portfolios.md).
+
+### Provision a paired owner watchlist profile (opt-in)
+
+From the repository root, render a **new, credential-free** ZeroClaw 0.9 config:
+
+```powershell
+python -B .\scripts\local-claw-swing\watchlist_profile.py --market india --profile paired-interactive --enable-paired-interactive --include-telegram-settings-reader --output .\india-paired.toml
+```
+
+Use `--market us` for the separate US binding. Omitting `--profile` produces status-only policy. The generator never reads an existing config, overwrites a file, obtains a credential, starts a gateway or grants application rights. The generated default agent has no tools. The selected owner alias (e.g. `india_swing_paired_interactive`) is loopback-only, requires pairing, has no external channels/delegates, and has scheduling disabled.
+
+| Profile | Planner command | Available watchlist operations |
+|---|---|---|
+| `status`, `telegram`, `scheduled` | `paper-mcp` | Status only. No chat publish, add, or paid preview. |
+| `restricted-preview` | `paper-mcp` + `MARKETEDGE_PAPER_CHAT_PREVIEW=1` | Status and separately confirmed, unpublished force preview; no prepare or add. This is the maximum planner catalog for an explicitly enabled restricted preview bridge. |
+| `paired-interactive` | `paper-paired-mcp` + `MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST=1` | Status, force preview, normal prepare/publish, and approve-and-add. Each paid or state-changing operation is in the matching profile's `always_ask`, **never** `auto_approve`. |
+
+`paper_prepare_watchlist {"mode":"prepare"}` can publish a normal plan or replay an accepted one. `paper_approve_and_add` separately requires a saved `proposalId` and explicit `tickers`; a preview, a confirmation to prepare, or an earlier approval is **not** permission to add. If a prompt is denied, expires, or can't be delivered, stop; no fallback through another channel. Never enable both planner environment switches. Restricted profiles exclude both privileged names in addition to using a child that cannot dispatch them. Nightly prepare continues via the guarded **direct runner**, not through the paired chat.
+
+A saved proposal belongs to one **portfolio, planner principal and accepted plan**. To approve a proposal saved by the restricted Telegram preview, bind its paired child to the **same granted planner application identity for that portfolio**. Do not substitute an executor, listener or different planner. Keep the two children, commands, profiles, recipients and tool grants separate; sharing the planner principal does not give Telegram the add tool. If the save response was lost or ambiguous, do **not** rerun inference. Recover the existing proposal ID from a verified receipt or authoritative record; if it cannot be verified, stop without adding anything.
+
+The optional settings reader is `marketedge_<market>_settings__telegram_get_settings` in a separate child/bundle entry, with its own per-portfolio read scope. It needs no Foundry key, Telegram credential, listener identity, or executor identity. It neither edits destinations nor sends messages.
+
+Before any *separately approved* installation, provision each market/ingress in an isolated gateway root and private volume; don't merge this template into a shared Telegram/scheduled daemon, route messages to an owner alias, or reuse its pairing. Supply only the matching planner/API binding to each child through the gateway's protected secret mechanism. Paid planner children also need the approved `MARKETEDGE_FOUNDRY_MODEL`, `MARKETEDGE_FOUNDRY_ENDPOINT`, and `MARKETEDGE_FOUNDRY_API_KEY`. Don't put keys in generated TOML, pass them on command lines, or grant credentials to the whole container. Mount the matching verified binary/skills at the paths in the template. The template is intentionally **not credentialed or runnable as a production deployment**. Existing pilots and their roles/approvals are unchanged.
+
+Offline checks: `python -B .\scripts\tests\test_watchlist_profiles.py`. With locally built planner and pinned gateway/Python fixture images, run `.\scripts\tests\Test-WatchlistProfiles.ps1 -PlannerImage <candidate-image> -FixtureImage <fixture-image>`. It checks actual Rust `tools/list` for both markets and sends paired approval responses to inert markers only; it cannot reach Foundry, MarketEdge, Telegram or a live volume.
+
 Use an isolated development or staging MarketEdge instance and database. These commands do not ship in the production deployment. On the development API, enable `Portfolios:Enabled` and Entra auth and grant exactly one of `Portfolio.Plan` or `Portfolio.Execute` to each dedicated application identity, with the corresponding portfolio grant. The API revalidates snapshots, sessions, observations, revisions, roles and grants, and is the only service that records PAPER state. The runner has no live order routes.
 
 Build with `cargo build --locked` and run each mode in a **separate process environment**. The common configuration is:

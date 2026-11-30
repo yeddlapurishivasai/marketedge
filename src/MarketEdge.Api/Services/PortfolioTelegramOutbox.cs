@@ -1,0 +1,200 @@
+using System.Globalization;
+using MarketEdge.Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace MarketEdge.Api.Services;
+
+internal sealed record TelegramOutboxLease(TelegramSettingsService Settings, PortfolioActor Owner, Guid ListenerId, int BotVersion)
+{
+    internal async Task<Guid> RequireAsync(CancellationToken ct) =>
+        (await Settings.RequireLeaseAsync(Owner, ListenerId, BotVersion, ct)).IntegrationId;
+}
+
+public sealed partial class PortfolioService
+{
+    private sealed record OutboxDestination(Guid IntegrationId, int BotVersion, int BindingVersion, long ChatId, int ThreadId);
+    private const int DeliveryAttemptLimit = 8;
+
+    private Task<OutboxDestination?> TelegramDestinationAsync(Guid portfolioId, string kind, CancellationToken ct) =>
+        (from t in db.Set<TelegramPortfolioTopic>().AsNoTracking()
+         join b in db.Set<TelegramOwnerBot>() on new { t.TenantId, t.OwnerId } equals new { b.TenantId, b.OwnerId }
+         join p in db.Set<PaperPortfolio>() on new { t.TenantId, t.OwnerId, Id = t.PortfolioId } equals new { p.TenantId, p.OwnerId, p.Id }
+         where t.PortfolioId == portfolioId && !p.Archived && p.Strategy == "long_swing"
+             && t.Enabled && t.RouteVersion > 0 && b.BotVersion > 0 && b.LinkedSenderId > 0
+             && t.ChatId < 0 && t.MessageThreadId > 1 && t.ChatId == b.GroupId
+             && (kind == "test" || (kind == "swing" ? t.NotifyTrades : t.NotifyPlans))
+         select new OutboxDestination(b.IntegrationId, b.BotVersion, t.RouteVersion, t.ChatId!.Value, t.MessageThreadId!.Value))
+        .SingleOrDefaultAsync(ct);
+
+    private static string Tickers(IEnumerable<string> tickers)
+    {
+        var symbols = tickers.Where(ValidTicker).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        return symbols.Length == 0 ? "none" : string.Join(", ", symbols.Take(8)) +
+            (symbols.Length > 8 ? $" (+{symbols.Length - 8} more)" : "");
+    }
+
+    private async Task EnqueueTelegramPlanAsync(PaperPortfolio row, PortfolioPlan plan, IReadOnlyCollection<string> added,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var route = await TelegramDestinationAsync(row.Id, "plan", ct);
+        if (route is null) return;
+        var retained = await db.Set<PortfolioWatchItem>().CountAsync(w => w.PortfolioId == row.Id
+            && w.Status == "active" && w.PlanId != plan.Id, ct);
+        AddDelivery(row, route, "plan", plan.Id, now,
+            $"Published watchlist for {plan.TargetSession.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}. Added: {Tickers(added)}. Retained: {retained}.");
+    }
+
+    private async Task EnqueueTelegramAddedAsync(PaperPortfolio row, Guid requestId, IReadOnlyCollection<string> tickers,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        if (tickers.Count == 0) return;
+        if (await TelegramDestinationAsync(row.Id, "addition", ct) is { } route)
+            AddDelivery(row, route, "addition", requestId, now, $"Approved watchlist addition. Added: {Tickers(tickers)}. Other waiting setups retained.");
+    }
+
+    private async Task EnqueueTelegramSwingAsync(PaperPortfolio row, SwingRunResult result, DateTimeOffset now, CancellationToken ct)
+    {
+        if (await TelegramDestinationAsync(row.Id, "swing", ct) is not { } route) return;
+        var changes = new[] { ("entry", "Entries"), ("exit", "Exits"), ("stop_move", "Stops raised"), ("watchlist", "Watchlist closed") }
+            .Select(k => (Label: k.Item2, Rows: result.Actions.Where(a => a.Kind == k.Item1 && a.Ticker != null)
+                .Select(a => a.Ticker!).ToArray())).Where(a => a.Rows.Length != 0)
+            .Select(a => $"{a.Label}: {Tickers(a.Rows)}").ToArray();
+        AddDelivery(row, route, "swing", result.RunId, now,
+            $"Paper Swing run {result.Session.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}: " +
+            (changes.Length == 0 ? "no action." : string.Join("; ", changes) + "."));
+    }
+
+    private TelegramDelivery AddDelivery(PaperPortfolio row, OutboxDestination route, string kind, Guid receipt,
+        DateTimeOffset now, string message)
+    {
+        if (db.Database.CurrentTransaction == null) throw new InvalidOperationException("Delivery requires a transaction.");
+        var delivery = new TelegramDelivery
+        {
+            Id = Guid.NewGuid(), PortfolioId = row.Id, IntegrationId = route.IntegrationId, Kind = kind, ReceiptId = receipt,
+            BotVersion = route.BotVersion, BindingVersion = route.BindingVersion, ChatId = route.ChatId, ThreadId = route.ThreadId,
+            CreatedAt = now, AvailableAt = now, Message = $"[{(row.Market == "india" ? "India" : "US")} Swing] {message}"
+        };
+        db.Add(delivery);
+        return delivery;
+    }
+
+    public Task<TelegramTestReceipt> QueueTelegramTestAsync(PortfolioActor owner, Guid id, TelegramTestRequest request, CancellationToken ct) =>
+        MutateAsync<TelegramTestReceipt>(owner, id, null, async (row, now) =>
+        {
+            if (request.RequestId == Guid.Empty) throw Invalid("Test request ID is required.");
+            var old = await db.Set<TelegramDelivery>().AsNoTracking()
+                .SingleOrDefaultAsync(d => d.PortfolioId == id && d.Kind == "test" && d.ReceiptId == request.RequestId, ct);
+            if (old != null) return new(old.Id, old.Status);
+            var route = await TelegramDestinationAsync(id, "test", ct) ?? throw Conflict("No enabled verified Telegram topic.");
+            var added = AddDelivery(row, route, "test", request.RequestId, now, "Test notification from MarketEdge.");
+            return new(added.Id, added.Status);
+        }, ct);
+
+    public async Task<TelegramDeliverySummary> TelegramDeliverySummaryAsync(PortfolioActor owner, Guid id, CancellationToken ct)
+    {
+        if (!await Owned(owner).AnyAsync(p => p.Id == id, ct)) throw Missing();
+        var now = clock.GetUtcNow();
+        return await db.Set<TelegramDelivery>().Where(d => d.PortfolioId == id).GroupBy(d => d.PortfolioId)
+            .Select(g => new TelegramDeliverySummary(
+                g.Count(d => d.Status == "pending" || d.Status == "claimed" || d.Status == "sending" && d.LeaseUntil > now),
+                g.Count(d => d.Status == "failed"),
+                g.Count(d => d.Status == "uncertain" || d.Status == "sending" && d.LeaseUntil <= now),
+                g.Max(d => d.SentAt))).SingleOrDefaultAsync(ct) ?? new(0, 0, 0, null);
+    }
+
+    internal async Task<TelegramDeliveryClaim?> ClaimTelegramDeliveryAsync(TelegramOutboxLease lease, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var integrationId = await lease.RequireAsync(ct);
+        await db.Set<TelegramDelivery>().Where(d => d.IntegrationId == integrationId && d.Status == "sending" && d.LeaseUntil <= now)
+            .ExecuteUpdateAsync(set => set.SetProperty(d => d.Status, "uncertain").SetProperty(d => d.LeaseUntil, (DateTimeOffset?)null), ct);
+        // A claim discloses no content/destination and can safely be recovered if the worker dies before begin.
+        var item = await db.Set<TelegramDelivery>().FromSqlInterpolated($"""
+            SELECT TOP (1) * FROM [portfolio].[TelegramOutbox] WITH (UPDLOCK, ROWLOCK)
+            WHERE [IntegrationId]={integrationId} AND (([Status]='pending' AND [AvailableAt]<={now})
+                OR ([Status]='claimed' AND [LeaseUntil]<={now}))
+            ORDER BY [AvailableAt], [CreatedAt], [Id]
+            """).AsTracking().FirstOrDefaultAsync(ct);
+        TelegramDeliveryClaim? result = null;
+        if (item != null)
+        {
+            item.Status = "claimed";
+            item.LeaseUntil = now.AddMinutes(2);
+            item.LeaseId = Guid.NewGuid();
+            result = new(item.Id, item.LeaseId.Value);
+            await db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return result;
+    }
+
+    private async Task<TelegramDelivery> LockDeliveryAsync(Guid integrationId, Guid id, Guid lease, CancellationToken ct)
+    {
+        var delivery = await db.Set<TelegramDelivery>().FromSqlInterpolated($"""
+            SELECT * FROM [portfolio].[TelegramOutbox] WITH (UPDLOCK, ROWLOCK)
+            WHERE [IntegrationId]={integrationId} AND [Id]={id} AND [LeaseId]={lease}
+            """).AsTracking().SingleOrDefaultAsync(ct);
+        return delivery ?? throw Missing();
+    }
+
+    internal async Task<TelegramDeliverySend?> BeginTelegramDeliveryAsync(TelegramOutboxLease lease, Guid id,
+        TelegramDeliveryBegin request, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var integrationId = await lease.RequireAsync(ct);
+        var d = await LockDeliveryAsync(integrationId, id, request.LeaseId, ct);
+        var now = clock.GetUtcNow();
+        if (d.Status != "claimed" || d.LeaseUntil <= now) throw Conflict("Delivery lease is not available.");
+        var route = await TelegramDestinationAsync(d.PortfolioId, d.Kind, ct);
+        TelegramDeliverySend? send = null;
+        if (route != new OutboxDestination(d.IntegrationId, d.BotVersion, d.BindingVersion, d.ChatId, d.ThreadId))
+        {
+            d.Status = "canceled";
+            d.LeaseUntil = null;
+        }
+        else
+        {
+            // From this commit on the external send could have happened. Never reclaim this state as pending.
+            d.Status = "sending";
+            d.Attempts++;
+            d.LeaseUntil = now.AddMinutes(2);
+            send = new(d.ChatId, d.ThreadId, d.Message, d.BotVersion, d.PortfolioId, d.BindingVersion);
+        }
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return send;
+    }
+
+    internal async Task AckTelegramDeliveryAsync(TelegramOutboxLease lease, Guid id, TelegramDeliveryAck request, CancellationToken ct)
+    {
+        if (request.Outcome is not ("sent" or "failed" or "uncertain" or "retry")
+            || request.RetryAfterSeconds is < 0 || request.Outcome != "retry" && request.RetryAfterSeconds != null)
+            throw Invalid("Invalid delivery outcome.");
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var integrationId = await lease.RequireAsync(ct);
+        var d = await LockDeliveryAsync(integrationId, id, request.LeaseId, ct);
+        var status = request.Outcome == "retry" ? d.Attempts >= DeliveryAttemptLimit ? "failed" : "pending" : request.Outcome;
+        if (d.Status != "sending")
+        {
+            if (d.Status == status) return; // lost acknowledgement reply; no second state change.
+            throw Conflict("Delivery cannot accept this acknowledgement.");
+        }
+        var now = clock.GetUtcNow();
+        if (d.LeaseUntil <= now)
+        {
+            d.Status = "uncertain";
+            d.LeaseUntil = null;
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            if (request.Outcome == "uncertain") return;
+            throw Conflict("Delivery expired after send clearance.");
+        }
+        d.Status = status;
+        d.LeaseUntil = null;
+        if (status == "sent") d.SentAt = now;
+        if (status == "pending") d.AvailableAt = now.AddSeconds(Math.Max(1 << d.Attempts, request.RetryAfterSeconds ?? 0));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+}

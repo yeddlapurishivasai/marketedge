@@ -23,7 +23,7 @@ public sealed partial class PortfolioService
     private sealed record PlanningInput(
         PortfolioExchangeSession Previous, PortfolioExchangeSession Next, PortfolioProfile Profile,
         SwingPortfolioContextResult Evidence, string MaterialKey, DateOnly LastSession,
-        PlanningShortlist Shortlist)
+        PlanningShortlist Shortlist, DateTimeOffset ValidUntil)
     {
         // Keep run identity independent of the optimistic write fence. Store both in the
         // existing column; callers only receive the opaque digest of their observed context.
@@ -105,7 +105,8 @@ public sealed partial class PortfolioService
         {
             if (request.PortfolioId != id || request.Watchlist is null or { Count: > MaxWatchlist })
                 throw Invalid("Invalid portfolio or watchlist size.");
-            var input = await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: finalistTickers is not null);
+            var input = await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: finalistTickers is not null,
+                caller: finalistTickers is null ? null : actor);
             if (request.TargetSession != input.Next.Date)
                 throw Conflict("The requested target session is no longer the next verified session.");
             var snapshot = input.Snapshot(row.Revision, scheduledSession);
@@ -138,16 +139,15 @@ public sealed partial class PortfolioService
                 if (pick?.Ticker is { } ticker && blocked.Contains(ticker))
                     throw Conflict($"{ticker} is held, waiting, or already used for this setup.");
                 if (pick is null || !ValidTicker(pick.Ticker) || !tickers.Add(pick.Ticker!) || held.Contains(pick.Ticker!)
-                    || !eligible.TryGetValue(pick.Ticker!, out var candidate)
-                    || pick.StopEvidenceId is not { Length: > 0 and <= 128 }
-                    || !candidate.ConfirmedSwingLows.TryGetValue(pick.StopEvidenceId, out var stop)
-                    || stop <= 0m || stop >= pick.Trigger || !Money(stop) || !Money(pick.Trigger) || !Money(pick.MaxEntry)
-                    || pick.Trigger > 1_000_000_000m || pick.MaxEntry > 1_000_000_000m || pick.MaxEntry < pick.Trigger
-                    || pick.Confidence is < 0m or > 100m || !Money(pick.Confidence) || pick.MaxQuantity <= 0)
-                    throw Invalid("A pick is duplicate, ineligible, or has invalid confidence, quantity or entry/stop evidence.");
+                    || !eligible.TryGetValue(pick.Ticker!, out var candidate))
+                    throw Invalid("A pick is duplicate or ineligible.");
+                var stop = ValidatePickTerms(pick, candidate);
                 picks.Add((ValidatePickThesis(pick, picks.Count + 1, holdings), candidate, stop));
             }
 
+            var publishedAt = clock.GetUtcNow();
+            if (publishedAt < now || publishedAt >= input.ValidUntil) throw Conflict("Planning window elapsed before publication.");
+            plan.At = publishedAt;
             var previousPlan = await db.Set<PortfolioPlan>().SingleOrDefaultAsync(x => x.PortfolioId == id && x.Active, ct);
             if (previousPlan is not null) previousPlan.Active = false;
             await db.SaveChangesAsync(ct);
@@ -155,34 +155,43 @@ public sealed partial class PortfolioService
             var rank = 0;
             foreach (var (pick, candidate, stop) in picks)
             {
-                var reason = pick.Reason!;
-                var item = new PortfolioWatchItem
-                {
-                    Id = Guid.NewGuid(), PortfolioId = id, Ticker = candidate.Ticker, Reason = reason,
-                    FirstSession = input.Next.Date, LastSession = input.LastSession, SetupKey = SetupKey(candidate)
-                };
-                item.PlanId = plan.Id;
-                item.Rank = ++rank;
-                item.Status = "active";
-                item.Reason = reason;
-                item.Confidence = pick.Confidence;
-                item.Trigger = pick.Trigger;
-                item.MaxEntry = pick.MaxEntry;
-                item.Stop = stop;
-                item.MaxQuantity = pick.MaxQuantity;
-                db.Add(item);
-                db.Add(new PortfolioPlanSelection(id, plan.Id, candidate.Ticker, rank, pick.Confidence, reason,
-                    pick.StopEvidenceId!, stop, pick.Trigger, pick.MaxEntry, pick.MaxQuantity));
-                var thesis = pick.EntryThesis!;
-                db.Add(new SwingEntryThesis(id, plan.Id, candidate.Ticker, item.Id, thesis.Setup, thesis.Confirmation,
-                    thesis.Invalidation, thesis.PriorityRationale, pick.Replacement?.PositionId, pick.Replacement?.Reason));
+                StageWatchPick(plan, pick, ++rank, stop, SetupKey(candidate), input.LastSession);
             }
             row.LastRunAt = now;
             Bump(row);
             Event(row, actor, "plan_published", $"{rank} selections for {input.Next.Date:yyyy-MM-dd}.", now);
+            await EnqueueTelegramPlanAsync(row, plan, picks.Select(x => x.Candidate.Ticker).ToArray(), now, ct);
             return new PortfolioPlanResult(plan.Id, plan.TargetSession, picks.Select(x => x.Candidate.Ticker).ToArray(),
                 true, row.Revision);
-        }, ct);
+        }, ct, interactiveWatchlist: scheduledSession is null && finalistTickers is not null);
+
+    private static decimal ValidatePickTerms(PortfolioPick pick, SwingPortfolioCandidate candidate)
+    {
+        if (pick.StopEvidenceId is not { Length: > 0 and <= 128 }
+            || !candidate.ConfirmedSwingLows.TryGetValue(pick.StopEvidenceId, out var stop)
+            || stop <= 0m || stop >= pick.Trigger || !Money(stop) || !Money(pick.Trigger) || !Money(pick.MaxEntry)
+            || pick.Trigger > 1_000_000_000m || pick.MaxEntry > 1_000_000_000m || pick.MaxEntry < pick.Trigger
+            || pick.Confidence is < 0m or > 100m || !Money(pick.Confidence) || pick.MaxQuantity <= 0)
+            throw Invalid("A pick has invalid confidence, quantity or entry/stop evidence.");
+        return stop;
+    }
+
+    private void StageWatchPick(PortfolioPlan plan, PortfolioPick pick, int rank, decimal stop, string setupKey, DateOnly last)
+    {
+        var item = new PortfolioWatchItem
+        {
+            Id = Guid.NewGuid(), PortfolioId = plan.PortfolioId, PlanId = plan.Id, Ticker = pick.Ticker!,
+            Reason = pick.Reason!, FirstSession = plan.TargetSession, LastSession = last, SetupKey = setupKey,
+            Rank = rank, Status = "active", Confidence = pick.Confidence, Trigger = pick.Trigger, MaxEntry = pick.MaxEntry,
+            Stop = stop, MaxQuantity = pick.MaxQuantity
+        };
+        db.Add(item);
+        db.Add(new PortfolioPlanSelection(item.PortfolioId, item.PlanId, item.Ticker, rank, item.Confidence, item.Reason,
+            pick.StopEvidenceId!, stop, item.Trigger, item.MaxEntry, item.MaxQuantity));
+        var thesis = pick.EntryThesis!;
+        db.Add(new SwingEntryThesis(item.PortfolioId, item.PlanId, item.Ticker, item.Id, thesis.Setup, thesis.Confirmation,
+            thesis.Invalidation, thesis.PriorityRationale, pick.Replacement?.PositionId, pick.Replacement?.Reason));
+    }
 
     private static PortfolioPick ValidatePickThesis(PortfolioPick pick, int rank, List<PlanningHolding> holdings)
     {
@@ -231,13 +240,14 @@ public sealed partial class PortfolioService
     {
         // Selections are immutable. Never reconstruct or reactivate mutable watch items on replay.
         var tickers = await db.Set<PortfolioPlanSelection>().AsNoTracking()
-            .Where(x => x.PortfolioId == row.Id && x.PlanId == plan.Id).OrderBy(x => x.Rank)
+            .Where(x => x.PortfolioId == row.Id && x.PlanId == plan.Id && !db.Set<WatchlistPromotionItem>()
+                .Any(a => a.PortfolioId == x.PortfolioId && a.PlanId == x.PlanId && a.Ticker == x.Ticker)).OrderBy(x => x.Rank)
             .Select(x => x.Ticker).ToArrayAsync(ct);
         return new(plan.Id, plan.TargetSession, tickers, false, row.Revision);
     }
 
     private async Task<(PortfolioExchangeSession Previous, PortfolioExchangeSession[] Upcoming)> PlanningSessionsAsync(
-        PaperPortfolio row, DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession)
+        PaperPortfolio row, DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession, PortfolioActor? caller = null)
     {
         if (row.Archived) throw Conflict("Portfolio is archived.");
         if (row.Strategy != "long_swing") throw Conflict("Watchlist planning is available only for Long Swing portfolios.");
@@ -250,17 +260,23 @@ public sealed partial class PortfolioService
             if (isIntraday || previous.Date != intended || intended != DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, exchange).DateTime))
                 throw Conflict("Scheduled watchlist planning requires the intended verified session to have closed today in its exchange timezone.");
         }
-        var upcoming = await Calendar(row).Where(x => x.Open > now && x.VerifiedAt <= now)
+        var current = isIntraday && scheduledSession is null && caller is { ScheduleJobId: null } chat
+            && AzureSwingBinding.For(config, row)?.ChatPlanner == chat.PrincipalId;
+        var start = previous.Open;
+        var upcoming = await Calendar(row).Where(x => (current ? x.Open >= start : x.Open > now) && x.VerifiedAt <= now)
             .OrderBy(x => x.Date).Take(10).ToArrayAsync(ct);
+        if (current && upcoming.Length > 0)
+            previous = await Calendar(row).Where(x => x.Close <= start && x.VerifiedAt <= now)
+                .OrderByDescending(x => x.Date).FirstOrDefaultAsync(ct) ?? throw Conflict("No verified prior completed session.");
         if (upcoming.Length != 10 || upcoming[0].Open > now.AddDays(10) || previous.Close < now.AddDays(-10))
             throw Conflict("Verified exchange calendar does not cover the planned watchlist lifetime.");
         return (previous, upcoming);
     }
 
     private async Task<PlanningInput> PlanningInputAsync(PaperPortfolio row, SwingPortfolioContextService source,
-        DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession, bool budgeted = false)
+        DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession, bool budgeted = false, PortfolioActor? caller = null)
     {
-        var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession);
+        var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession, caller);
         var evidence = await source.BuildAsync(row.Market, previous.Date, now, ct, now < previous.Close);
         if (!evidence.Ready || string.IsNullOrEmpty(evidence.SourceDigest))
             throw Conflict($"Session data is not available ({string.Join(", ", evidence.Blockers)}).");
@@ -276,7 +292,8 @@ public sealed partial class PortfolioService
             // the material key used for concurrent publication replay; revision fences state.
             evidence.SourceDigest, Candidates = evidence.Candidates
         }, PlanningJson));
-        return new PlanningInput(previous, upcoming[0], profile, evidence, materialKey, upcoming[^1].Date, shortlist);
+        var deadline = now >= upcoming[0].Open ? upcoming[0].Close : evidence.IsIntraday ? previous.Close : upcoming[0].Open;
+        return new PlanningInput(previous, upcoming[0], profile, evidence, materialKey, upcoming[^1].Date, shortlist, deadline);
     }
 
     private static Dictionary<string, SwingPortfolioCandidate> CandidateSet(SwingPortfolioContextResult input) =>

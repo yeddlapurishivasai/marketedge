@@ -1,0 +1,46 @@
+# Example for a dedicated local paired-owner gateway. Never import into a
+# Telegram listener, share its pairing token, or bind this agent to a schedule.
+# `paired_paper__` and `paired_watchlist` are illustrative names. For skills and
+# routing, the generator uses `marketedge_{market}_paper__` and the agent alias
+# `{market}_swing_paired_interactive`, where `{market}` is `india` or `us`.
+schema_version = 4
+
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "paired_paper"
+transport = "stdio"
+command = 'C:\MarketEdge\marketedge-swing-shadow.exe'
+args = ["paper-paired-mcp"]
+tool_timeout_secs = 480
+
+[mcp.servers.env]
+MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST = "1"
+MARKETEDGE_PAPER_MARKET = "india"
+MARKETEDGE_PAPER_PORTFOLIO_ID = "00000000-0000-4000-8000-000000000001"
+# Bind the actual portfolio, API, planner identity, and supported Foundry
+# settings through the child-only secret configuration. No executor identity,
+# CHAT_PREVIEW flag, inline secrets, grants, or live endpoint in this template.
+
+[mcp_bundles.paired_watchlist]
+servers = ["paired_paper"]
+
+[agents.paired_watchlist]
+mcp_bundles = ["paired_watchlist"]
+risk_profile = "paired_watchlist"
+
+[risk_profiles.paired_watchlist]
+level = "supervised"
+allowed_tools = [
+    "paired_paper__paper_get_context",
+    "paired_paper__paper_force_watchlist_preview",
+    "paired_paper__paper_prepare_watchlist",
+    "paired_paper__paper_approve_and_add",
+]
+auto_approve = ["paired_paper__paper_get_context"]
+always_ask = [
+    "paired_paper__paper_force_watchlist_preview",
+    "paired_paper__paper_prepare_watchlist",
+    "paired_paper__paper_approve_and_add",
+]

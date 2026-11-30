@@ -13,7 +13,7 @@ namespace MarketEdge.Api.Controllers;
 [ApiController]
 [Route("api/portfolios")]
 [ServiceFilter(typeof(PortfolioExceptionFilter))]
-public sealed class PortfoliosController(PortfolioService service, IConfiguration config,
+public sealed partial class PortfoliosController(PortfolioService service, IConfiguration config,
     IHostEnvironment host, AuthOptions auth) : ControllerBase
 {
     [HttpGet]
@@ -79,6 +79,7 @@ public static class PortfolioIdentity
 {
     public const string Planning = "Portfolio.Plan";
     public const string Execution = "Portfolio.Execute";
+    public const string TelegramTransport = "Portfolio.Telegram.Transport";
 
     public static bool HasScope(ClaimsPrincipal caller, string scope) =>
         Scopes(caller).Contains(scope, StringComparer.Ordinal);

@@ -14,11 +14,16 @@ public sealed partial class PortfolioService
 {
     public async Task<PortfolioObservedPrice?> ReadKiteCandleAsync(PortfolioActor agent, Guid id, string ticker,
         DateTimeOffset windowEnd, OptionsSettings settings, OptionsTokenCipher cipher, IKiteSwingCandleClient kite,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        await ReadKiteCandleCoreAsync(agent, id, ticker, windowEnd, settings, cipher, kite, ct, ownerCommand: false);
+
+    private async Task<PortfolioObservedPrice?> ReadKiteCandleCoreAsync(PortfolioActor agent, Guid id, string ticker,
+        DateTimeOffset windowEnd, OptionsSettings settings, OptionsTokenCipher cipher, IKiteSwingCandleClient kite,
+        CancellationToken ct, bool ownerCommand)
     {
         var portfolio = await db.Set<PaperPortfolio>().AsNoTracking()
             .SingleOrDefaultAsync(p => p.Id == id && p.TenantId == agent.TenantId, ct) ?? throw Missing();
-        await AuthorizeAsync(portfolio, agent, "execute", ct);
+        await AuthorizeAsync(portfolio, agent, ownerCommand ? "manualPaperRun" : "execute", ct);
         if (portfolio.Archived || portfolio.Market != "india" || portfolio.Strategy != "long_swing") throw Missing();
         if (!ValidTicker(ticker) || !char.IsAsciiLetterOrDigit(ticker[0])) throw Invalid("Invalid NSE symbol.");
 

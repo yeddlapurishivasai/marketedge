@@ -1,0 +1,116 @@
+# Dedicated Telegram instance only. Never merge into a pilot gateway.
+schema_version = 4
+
+[gateway]
+host = "127.0.0.1"
+port = 42617
+require_pairing = true
+check_updates = false
+
+[tools]
+# v0.9.0 needs this to install the WebSocket approval broker. Per-alias scope
+# remains the exact MCP allowlist below and is checked through live discovery.
+optional = ["*"]
+
+[scheduler]
+enabled = false
+
+[providers.models.custom.telegram]
+uri = "http://127.0.0.1:18765/v1"
+api_key = "synthetic-fixture-only"
+model = "local-contract-fixture"
+wire_api = "chat_completions"
+native_tools = true
+timeout_secs = 8
+
+[agents.telegram_india_read]
+model_provider = "custom.telegram"
+risk_profile = "telegram_india_read"
+mcp_bundles = ["telegram_india_read_paper"]
+delegate_same_risk_profile = false
+
+[agents.telegram_india_preview]
+model_provider = "custom.telegram"
+risk_profile = "telegram_india_preview"
+mcp_bundles = ["telegram_india_preview_paper"]
+delegate_same_risk_profile = false
+
+[agents.telegram_us_read]
+model_provider = "custom.telegram"
+risk_profile = "telegram_us_read"
+mcp_bundles = ["telegram_us_read_paper"]
+delegate_same_risk_profile = false
+
+[agents.telegram_us_preview]
+model_provider = "custom.telegram"
+risk_profile = "telegram_us_preview"
+mcp_bundles = ["telegram_us_preview_paper"]
+delegate_same_risk_profile = false
+
+[risk_profiles.telegram_india_read]
+level = "supervised"
+allowed_commands = []
+allowed_tools = ["telegram_india_read_paper__paper_get_context"]
+auto_approve = ["telegram_india_read_paper__paper_get_context"]
+always_ask = []
+
+[risk_profiles.telegram_india_preview]
+level = "supervised"
+allowed_commands = []
+allowed_tools = ["telegram_india_preview_paper__paper_get_context", "telegram_india_preview_paper__paper_force_watchlist_preview"]
+auto_approve = ["telegram_india_preview_paper__paper_get_context"]
+always_ask = ["telegram_india_preview_paper__paper_force_watchlist_preview"]
+
+[risk_profiles.telegram_us_read]
+level = "supervised"
+allowed_commands = []
+allowed_tools = ["telegram_us_read_paper__paper_get_context"]
+auto_approve = ["telegram_us_read_paper__paper_get_context"]
+always_ask = []
+
+[risk_profiles.telegram_us_preview]
+level = "supervised"
+allowed_commands = []
+allowed_tools = ["telegram_us_preview_paper__paper_get_context", "telegram_us_preview_paper__paper_force_watchlist_preview"]
+auto_approve = ["telegram_us_preview_paper__paper_get_context"]
+always_ask = ["telegram_us_preview_paper__paper_force_watchlist_preview"]
+
+[[mcp.servers]]
+name = "telegram_india_read_paper"
+transport = "stdio"
+command = "/opt/marketedge/python/bin/python"
+args = ["-IB", "/fixtures/telegram/verify_gateway.py", "mcp", "india", "read", "00000000-0000-4000-8000-000000000001"]
+env = { MARKETEDGE_PAPER_MARKET = "india", MARKETEDGE_PAPER_PORTFOLIO_ID = "00000000-0000-4000-8000-000000000001" }
+
+[[mcp.servers]]
+name = "telegram_india_preview_paper"
+transport = "stdio"
+command = "/opt/marketedge/python/bin/python"
+args = ["-IB", "/fixtures/telegram/verify_gateway.py", "mcp", "india", "preview", "00000000-0000-4000-8000-000000000001"]
+env = { MARKETEDGE_PAPER_MARKET = "india", MARKETEDGE_PAPER_PORTFOLIO_ID = "00000000-0000-4000-8000-000000000001" }
+
+[[mcp.servers]]
+name = "telegram_us_read_paper"
+transport = "stdio"
+command = "/opt/marketedge/python/bin/python"
+args = ["-IB", "/fixtures/telegram/verify_gateway.py", "mcp", "us", "read", "00000000-0000-4000-8000-000000000002"]
+env = { MARKETEDGE_PAPER_MARKET = "us", MARKETEDGE_PAPER_PORTFOLIO_ID = "00000000-0000-4000-8000-000000000002" }
+
+[[mcp.servers]]
+name = "telegram_us_preview_paper"
+transport = "stdio"
+command = "/opt/marketedge/python/bin/python"
+args = ["-IB", "/fixtures/telegram/verify_gateway.py", "mcp", "us", "preview", "00000000-0000-4000-8000-000000000002"]
+env = { MARKETEDGE_PAPER_MARKET = "us", MARKETEDGE_PAPER_PORTFOLIO_ID = "00000000-0000-4000-8000-000000000002" }
+
+[mcp_bundles.telegram_india_read_paper]
+servers = ["telegram_india_read_paper"]
+
+[mcp_bundles.telegram_india_preview_paper]
+servers = ["telegram_india_preview_paper"]
+
+[mcp_bundles.telegram_us_read_paper]
+servers = ["telegram_us_read_paper"]
+
+[mcp_bundles.telegram_us_preview_paper]
+servers = ["telegram_us_preview_paper"]

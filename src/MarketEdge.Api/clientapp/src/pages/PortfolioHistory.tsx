@@ -186,7 +186,11 @@ export function PortfolioHistory({
     {view === 'activity' && <>
     <HistoryTable id="portfolio-activity" title="Activity" empty="No activity recorded yet." columns={['Time', 'Kind', 'Detail']}>
       {detail.activity.map(event => <tr key={event.id}>
-        <td>{displayTime(event.at)}</td><td>{event.kind}</td><td className="portfolio-long-cell">{event.detail}</td>
+        <td>{displayTime(event.at)}</td>
+        <td>{event.kind === 'watchlist_preview_saved' ? 'Unpublished watchlist preview'
+          : event.kind === 'watchlist_added' ? 'Approved watchlist additions'
+          : event.kind === 'plan_published' ? 'Watchlist published' : event.kind}</td>
+        <td className="portfolio-long-cell">{event.detail}</td>
       </tr>)}
     </HistoryTable>
     <HistoryTable id="portfolio-ledger" title="Ledger" empty="No ledger entries yet." columns={['Time', 'Kind', 'Amount', 'Note']}>

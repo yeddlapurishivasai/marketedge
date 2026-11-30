@@ -9,6 +9,7 @@ const ID: Uuid = Uuid::from_u128(42);
 const DAY: &str = "2099-11-27";
 const PREV: &str = "2099-11-26";
 const SNAP: &str = "fixture-frozen-snapshot";
+const PROPOSAL: Uuid = Uuid::from_u128(78);
 const PRIVATE: &str = "never print or send this prior comparison again";
 
 fn row(ticker: &str) -> Value {
@@ -114,6 +115,7 @@ impl Fixture {
                     }
                     status["snapshotId"]=json!("A".repeat(64));
                     status["acceptedPlan"]=receipt_json(false,&[]);
+                    status["acceptedPlan"]["planId"]=screen["acceptedPlanId"].clone();
                     status
                 },
                 "screen" | "preview/screen"=>screen.clone(),
@@ -133,6 +135,27 @@ impl Fixture {
                     if failure=="receipt-on-preview" {v = json!({"acceptedPlan":receipt_json(false,&[])});}
                     if failure=="trailing-too-large" {v["candidates"][1]["stockAi"]=json!(" example.".repeat(80_000));}
                     v
+                },
+                "preview/save"=>{
+                    assert!(claimed.load(Ordering::SeqCst));
+                    assert_eq!(body["snapshotId"],SNAP);
+                    let sel:Selection=decode(body["selection"].clone()).unwrap();
+                    let reviewed=body["tickers"].as_array().unwrap();
+                    assert!(sel.watchlist.iter().all(|p|reviewed.contains(&json!(p.ticker))));
+                    let mut r=json!({"proposalId":PROPOSAL,"portfolioId":ID,"planId":screen["acceptedPlanId"],
+                        "targetSession":DAY,"lastAllowedSession":DAY,"published":false,
+                        "tickers":sel.watchlist.iter().map(|p|&p.ticker).collect::<Vec<_>>()});
+                    if failure=="bad-save" {r["planId"]=json!(ID);}
+                    r
+                },
+                p if p==format!("preview/{PROPOSAL}/add")=>{
+                    if failure=="stale-add" {return (409,String::new(),PRIVATE.into());}
+                    assert_eq!(body,json!({"tickers":["MANKIND"]}));
+                    let mut r=json!({"receiptId":Uuid::from_u128(80),"proposalId":PROPOSAL,"portfolioId":ID,
+                        "planId":Uuid::from_u128(77),"targetSession":DAY,"added":["MANKIND"],
+                        "alreadyWaiting":["CUPID"],"resultingWatchlist":["CUPID","MANKIND"],"revision":4});
+                    if failure=="out-of-scope-add" {r["added"]=json!(["UNLISTED"]);}
+                    r
                 },
                 "finalists/submit"=>{
                     let names=body["selection"]["watchlist"].as_array().unwrap().iter()
@@ -203,6 +226,41 @@ impl Fixture {
 }
 
 mod preview;
+
+#[tokio::test]
+async fn scheduled_api_returns_typed_replay_and_refuses_stale_session_without_manual_fallback() {
+    let m = Market::India;
+    for deny in ["", "watchlist/reconcile"] {
+        let mut s = screen(m, &[]);
+        s.as_object_mut().unwrap().remove("candidates");
+        s.as_object_mut().unwrap().remove("eligibleCount");
+        s["acceptedPlan"] = receipt_json(false, &["ACTIVE".into()]);
+        let f = Fixture::new(m, s, Value::Null, Value::Null, deny).await;
+        let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
+        let result = publish_scheduled(&api, m, PREV.parse().unwrap()).await;
+        if deny.is_empty() {
+            let r = result.unwrap();
+            assert_eq!(r.plan_id, Uuid::from_u128(32));
+            assert_eq!(r.tickers, ["ACTIVE"]);
+            assert!(!r.created);
+        } else {
+            assert!(result.is_err_and(|e| !e.contains(PRIVATE)));
+        }
+        assert_eq!(f.calls(), 0);
+        let rs = f.api.received.lock().unwrap();
+        let routes = rs
+            .iter()
+            .skip(1)
+            .map(|r| r.line.split("/agent/").nth(1).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(routes.len(), if deny.is_empty() { 2 } else { 1 });
+        assert!(
+            routes
+                .iter()
+                .all(|route| route.ends_with(&format!("?scheduledSession={PREV} HTTP/1.1")))
+        );
+    }
+}
 
 #[tokio::test]
 async fn both_markets_review_every_row_once_then_only_scoped_chart_without_conversation() {

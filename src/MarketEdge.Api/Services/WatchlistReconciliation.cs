@@ -11,15 +11,28 @@ public sealed partial class PortfolioService
         DateOnly? scheduledSession = null) =>
         MutateAsync<WatchlistReconciliation>(actor, id, "plan", async (row, now) =>
         {
-            var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession);
+            var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession, actor);
             // A manual preview during the tenth open session must not expire today's tradable item.
             var effective = now < previous.Close ? previous.Date : upcoming[0].Date;
             var counts = await ReconcileWatchlistAsync(row, actor, effective, now, null, null, ct);
             if (counts.Expired + counts.Invalidated != 0) Bump(row);
             return new(upcoming[0].Date, row.Revision, counts.Expired, counts.Invalidated);
-        }, ct);
+        }, ct, interactiveWatchlist: scheduledSession is null);
 
     private sealed record CompletedClose(string Ticker, DateOnly Date, decimal Price);
+
+    private async Task<Dictionary<(Guid, string), DateTimeOffset>> WatchItemAdmissionTimesAsync(
+        Guid portfolioId, Guid[] plans, CancellationToken ct)
+    {
+        var rows = await (from item in db.Set<PortfolioWatchItem>().AsNoTracking()
+            join plan in db.Set<PortfolioPlan>() on item.PlanId equals plan.Id
+            where item.PortfolioId == portfolioId && plan.PortfolioId == portfolioId && plans.Contains(plan.Id)
+            select new { item.PlanId, item.Ticker, At = (from added in db.Set<WatchlistPromotionItem>()
+                join promotion in db.Set<WatchlistPromotion>() on added.PromotionId equals promotion.Id
+                where added.PortfolioId == portfolioId && added.PlanId == plan.Id && added.Ticker == item.Ticker
+                select (DateTimeOffset?)promotion.At).Max() ?? plan.At }).ToListAsync(ct);
+        return rows.ToDictionary(x => (x.PlanId, x.Ticker), x => x.At);
+    }
 
     private async Task<(int Expired, int Invalidated)> ReconcileWatchlistAsync(PaperPortfolio row, PortfolioActor actor,
         DateOnly session, DateTimeOffset now, IReadOnlyDictionary<string, PortfolioObservedPrice>? completedWindow,
@@ -36,6 +49,8 @@ public sealed partial class PortfolioService
             ? await CompletedClosesAsync(row, db.IndianBars1D, symbols, live.Min(i => i.FirstSession), session, now, ct)
             : await CompletedClosesAsync(row, db.USBars1D, symbols, live.Min(i => i.FirstSession), session, now, ct);
         var byTicker = closes.ToLookup(c => c.Ticker, StringComparer.OrdinalIgnoreCase);
+        var admission = completedWindow is null ? null : await WatchItemAdmissionTimesAsync(row.Id,
+            live.Select(i => i.PlanId).Distinct().ToArray(), ct);
         int expired = 0, invalidated = 0;
         foreach (var item in items)
         {
@@ -53,7 +68,9 @@ public sealed partial class PortfolioService
                 if (held.Contains(item.Ticker)) reason = "ticker already held";
                 else if (byTicker[item.Ticker].FirstOrDefault(c => c.Date >= item.FirstSession && c.Price <= item.Stop) is { } bar)
                     reason = FormattableString.Invariant($"completed {bar.Date:yyyy-MM-dd} close {bar.Price} <= stop {item.Stop}");
-                else if (completedWindow is not null && completedWindow.TryGetValue(item.Ticker, out var quote) && quote.Price <= item.Stop)
+                else if (completedWindow is not null && completedWindow.TryGetValue(item.Ticker, out var quote)
+                    && admission!.TryGetValue((item.PlanId, item.Ticker), out var admitted)
+                    && admitted <= quote.ObservedAt.AddMinutes(-5) && quote.Price <= item.Stop)
                     reason = FormattableString.Invariant($"completed {quote.Source} window {quote.ObservedAt:O} close {quote.Price} <= stop {item.Stop}");
                 else continue;
                 item.Status = "invalidated";

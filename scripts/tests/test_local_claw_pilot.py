@@ -49,6 +49,25 @@ MARKETEDGE_PAPER_PLAN_CLIENT_SECRET = "fixture"
 
 
 class PilotTest(unittest.TestCase):
+    def test_paired_transition_preserves_envelopes_and_rejects_external_routes(self):
+        baseline = pilot.preview_amend(self.preview_source())
+        initial = tomllib.loads(baseline)
+        candidate = tomllib.loads(pilot.paired_amend(baseline))
+        for before, after in zip(initial["mcp"]["servers"],candidate["mcp"]["servers"],strict=True):
+            self.assertEqual(after["args"],["paper-paired-mcp"])
+            self.assertEqual(after["env"]["MARKETEDGE_FOUNDRY_API_KEY"],before["env"]["MARKETEDGE_FOUNDRY_API_KEY"])
+            self.assertNotIn("MARKETEDGE_PAPER_CHAT_PREVIEW",after["env"])
+        self.assertEqual(initial["agents"],candidate["agents"])
+        for m in pilot.PORTFOLIOS:
+            p = "marketedge_"+m+"_paper"
+            r = candidate["risk_profiles"][p]
+            self.assertEqual(r["auto_approve"],initial["risk_profiles"][p]["auto_approve"])
+            self.assertTrue(all(p+"__"+t in r["always_ask"] for t in (pilot.PREVIEW,*pilot.PAIRED_WRITES)))
+        with self.assertRaises(AssertionError):
+            pilot.paired_amend(baseline+'\n[channels.telegram.unexpected]\n')
+        with self.assertRaises(AssertionError):
+            pilot.paired_amend(baseline.replace("[agents.india_swing]",'[agents.india_swing]\ndelegates = ["us_swing"]'))
+
     def preview_source(self):
         prefix = (f'schema_version = 4\n[providers.models.custom.marketedge_foundry]\n'
                   f'api_key = "enc2:{"ab"*60}"\nuri = "{pilot.ENDPOINT}"\n'

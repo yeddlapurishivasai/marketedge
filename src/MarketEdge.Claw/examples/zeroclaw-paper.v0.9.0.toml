@@ -1,4 +1,5 @@
 # Merge into the config of a dedicated ZeroClaw v0.9.0 instance for one portfolio.
+# `marketedge_paper__` is illustrative; generated tools use `marketedge_{market}_paper__`.
 # Replace the path with an absolute host path; use a native executable of that host.
 # Inherit planning-only settings from the launcher or set MCP env via ZeroClaw's
 # secret editor. Do not write real credentials here.
@@ -29,5 +30,6 @@ risk_profile = "paper_swing"
 level = "supervised"
 allowed_tools = ["marketedge_paper__paper_get_context"]
 auto_approve = ["marketedge_paper__paper_get_context"]
+excluded_tools = ["marketedge_paper__paper_prepare_watchlist", "marketedge_paper__paper_approve_and_add"]
 # With chat preview enabled, append "marketedge_paper__paper_force_watchlist_preview"
 # to allowed_tools and always_ask, never to auto_approve or any scheduled job.

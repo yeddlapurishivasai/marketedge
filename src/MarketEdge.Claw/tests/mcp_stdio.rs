@@ -136,11 +136,53 @@ fn positions_command(mode: &str) -> Command {
         .env("MARKETEDGE_PAPER_PLAN_AUTH", "managed-identity")
         .env_remove("MARKETEDGE_PAPER_PLAN_CLIENT_ID")
         .env_remove("MARKETEDGE_PAPER_CHAT_PREVIEW")
+        .env_remove("MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST")
         .env_remove("MARKETEDGE_FOUNDRY_MODEL")
         .env_remove("MARKETEDGE_FOUNDRY_ENDPOINT")
         .env_remove("MARKETEDGE_FOUNDRY_API_KEY")
         .env_remove("MARKETEDGE_PAPER_POSITION_ACTIONS");
     command
+}
+
+#[test]
+fn telegram_settings_stdio_is_read_only_even_when_other_features_are_enabled() {
+    let mut mcp = Client::spawn(
+        positions_command("paper-telegram-settings-mcp")
+            .env("MARKETEDGE_PAPER_CHAT_PREVIEW", "1")
+            .env("MARKETEDGE_PAPER_POSITION_ACTIONS", "list,close"),
+    );
+    let init = mcp.request(1, "initialize", json!({
+        "protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"settings-fixture","version":"1"}
+    }));
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    mcp.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let listing = mcp.request(2, "tools/list", json!({}));
+    let tools = listing["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "telegram_get_settings");
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        mcp.call(3, "telegram_get_settings", json!({"portfolioId":"foreign"}))["error"]["code"],
+        -32602
+    );
+    for (index, name) in [
+        "telegram_send",
+        "paper_run_swing",
+        "paper_force_watchlist_preview",
+        "paper_prepare_watchlist",
+        "paper_approve_and_add",
+        "paper_position",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            mcp.call(4 + index as u32, name, json!({}))["error"]["code"],
+            -32602
+        );
+    }
+    mcp.close();
 }
 
 #[test]
@@ -328,7 +370,11 @@ fn paper_planner_exposes_positions_only_on_explicit_per_portfolio_opt_in() {
 }
 
 fn preview_command() -> Command {
-    let mut cmd = positions_command("paper-mcp");
+    planner_chat_command("paper-mcp")
+}
+
+fn planner_chat_command(mode: &str) -> Command {
+    let mut cmd = positions_command(mode);
     cmd.env("MARKETEDGE_PAPER_CHAT_PREVIEW", "1")
         .env("MARKETEDGE_FOUNDRY_MODEL", "gpt-6-sol")
         .env(
@@ -337,6 +383,81 @@ fn preview_command() -> Command {
         )
         .env("MARKETEDGE_FOUNDRY_API_KEY", "not-a-live-key");
     cmd
+}
+
+#[test]
+fn interactive_writes_require_a_separate_paired_child_and_explicit_scope() {
+    let make = || {
+        let mut cmd = planner_chat_command("paper-paired-mcp");
+        cmd.env_remove("MARKETEDGE_PAPER_CHAT_PREVIEW")
+            .env("MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST", "1");
+        cmd
+    };
+    for (name, value) in [
+        ("MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST", None),
+        ("MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST", Some("0")),
+        ("MARKETEDGE_PAPER_POSITION_ACTIONS", Some("update")),
+        ("MARKETEDGE_PAPER_CHAT_PREVIEW", Some("1")),
+        ("MARKETEDGE_PAPER_MARKET", None),
+    ] {
+        let mut cmd = make();
+        if let Some(v) = value {
+            cmd.env(name, v);
+        } else {
+            cmd.env_remove(name);
+        }
+        assert!(!cmd.output().unwrap().status.success(), "{name}");
+    }
+    let out = preview_command()
+        .env("MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST", "1")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let mut mcp = Client::spawn(&mut make());
+    mcp.request(1,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"paired-mcp-test","version":"1"}}));
+    mcp.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = mcp.request(2, "tools/list", json!({}));
+    let visible = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible,
+        [
+            "paper_get_context",
+            "paper_force_watchlist_preview",
+            "paper_prepare_watchlist",
+            "paper_approve_and_add"
+        ]
+    );
+    for invalid in [
+        json!({"mode":"scheduled"}),
+        json!({}),
+        json!({"mode":"prepare","expectedSession":"2032-03-01"}),
+    ] {
+        assert_eq!(
+            mcp.call(3, "paper_prepare_watchlist", invalid)["error"]["code"],
+            -32602
+        );
+    }
+    let valid_id = "70000000-0000-0000-0000-000000000001";
+    for invalid in [
+        json!({"tickers":["X"]}),
+        json!({"proposalId":"00000000-0000-0000-0000-000000000000","tickers":["X"]}),
+        json!({"proposalId":valid_id,"tickers":[]}),
+        json!({"proposalId":valid_id,"tickers":["X","X"]}),
+        json!({"proposalId":valid_id,"tickers":["not real"]}),
+        json!({"proposalId":valid_id,"tickers":["X"],"price":1}),
+        json!({"proposalId":valid_id,"tickers":["X"],"stopEvidenceId":"override"}),
+    ] {
+        assert_eq!(
+            mcp.call(4, "paper_approve_and_add", invalid)["error"]["code"],
+            -32602
+        );
+    }
+    mcp.close();
 }
 
 #[test]
@@ -364,6 +485,13 @@ fn chat_preview_stdio_requires_opt_in_and_explicit_force_argument() {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect::<Vec<_>>();
+        for forbidden in ["paper_prepare_watchlist", "paper_approve_and_add"] {
+            assert!(!names.contains(&forbidden));
+            assert_eq!(
+                mcp.call(6, forbidden, json!({}))["error"]["message"],
+                "unknown tool"
+            );
+        }
         assert!(names.contains(&"paper_get_context"));
         assert_eq!(names.contains(&"paper_position"), positions);
         assert_eq!(names.contains(&TOOL), enabled);

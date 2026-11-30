@@ -25,6 +25,7 @@ public sealed partial class PortfolioService
         PlanningInput input, PortfolioPlan plan, DateTimeOffset now, CancellationToken ct)
     {
         var baseSnapshot = PreviewSnapshot(row, input, plan);
+        if (ExplicitRun(actor,row)) return (Digest($"owner-update:{baseSnapshot}:{actor.WatchlistRunId:D}"), null);
         if (!await db.Set<WatchlistBudgetReservation>().AsNoTracking()
             .AnyAsync(r => r.PortfolioId == row.Id && r.TargetSession == input.Next.Date, ct))
             return (baseSnapshot, null);
@@ -37,7 +38,7 @@ public sealed partial class PortfolioService
 
     public async Task<object> PreviewScreenAsync(PortfolioActor actor, Guid id, SwingPortfolioContextService source, CancellationToken ct)
     {
-        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, null, ct);
+        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, null, ct, interactiveWatchlist: true);
         var plan = await AcceptedPlanAsync(row, input, ct) ?? throw NoAcceptedPlanForPreview();
         var offer = await PreviewOfferAsync(actor, row, input, plan, now, ct);
         var result = await EligibleScreenAsync(row, input, offer.Snapshot, plan.Id, ct);
@@ -48,7 +49,7 @@ public sealed partial class PortfolioService
     public async Task<object> PreviewFinalistsAsync(PortfolioActor actor, Guid id, PlanningFinalistsRequest request,
         SwingPortfolioContextService source, CancellationToken ct)
     {
-        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, null, ct);
+        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, null, ct, interactiveWatchlist: true);
         var plan = await AcceptedPlanAsync(row, input, ct) ?? throw NoAcceptedPlanForPreview();
         if (request.SnapshotId is not { Length: 64 } snapshot) throw Conflict("A current preview snapshot is required.");
         var result = await FinalistContextAsync(actor, row, input, now, snapshot,
@@ -67,6 +68,13 @@ public sealed partial class PortfolioService
             return; // No finalists or raw evidence, so no reservation or ticket is needed.
         }
         var baseSnapshot = PreviewSnapshot(row, input, plan);
+        if (ExplicitRun(actor,row))
+        {
+            if (snapshot != Digest($"owner-update:{baseSnapshot}:{actor.WatchlistRunId:D}"))
+                throw Conflict("The watchlist changed during this run.");
+            await RequireScreenReservationAsync(actor,row,input,snapshot,ct);
+            return;
+        }
         if (snapshot == baseSnapshot)
         {
             await RequireScreenReservationAsync(actor, row, input, snapshot, ct);
@@ -84,7 +92,7 @@ public sealed partial class PortfolioService
     {
         // A read spans several queries. Do not release evidence assembled across a concurrent plan or portfolio change.
         var now = clock.GetUtcNow();
-        if (now >= input.Next.Open || (now < input.Previous.Close) != input.Evidence.IsIntraday
+        if (now >= input.ValidUntil || (now < input.Previous.Close) != input.Evidence.IsIntraday
             || !await db.Set<PaperPortfolio>().AsNoTracking().AnyAsync(p => p.Id == row.Id && p.Revision == row.Revision
                 && db.Set<PortfolioPlan>().Any(plan => plan.PortfolioId == p.Id && plan.Id == accepted.Id && plan.Active), ct))
             throw Conflict("Preview session, portfolio revision, or accepted plan changed.");

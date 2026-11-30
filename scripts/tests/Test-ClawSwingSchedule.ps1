@@ -15,16 +15,20 @@ try {
         @{date='2026-11-27';open='2026-11-27T14:30:00Z';close='2026-11-27T18:00:00Z'}
     )
     $jobs = @(& $preview @argsForPreview)
+    $forbidden=@{}+$argsForPreview
+    $forbidden.Agent='us_swing_paired_interactive'
+    $refused=$false
+    try { & $preview @forbidden | Out-Null } catch { $refused=$_.Exception.Message -like '*not a scheduled agent*' }
+    Assert $refused 'The paired-interactive agent must never be scheduled.'
     Assert ($jobs.Count -eq 9) 'Expected three jobs per supplied session and none on holidays or weekends.'
     $expectedUtc = @('2026-10-30T14:00:00Z','2026-10-30T19:30:00Z','2026-10-30T21:00:00Z',
         '2026-11-02T15:00:00Z','2026-11-02T20:30:00Z','2026-11-02T22:00:00Z',
         '2026-11-27T15:00:00Z','2026-11-27T17:30:00Z','2026-11-27T19:00:00Z')
     Assert (($jobs.AtUtc -join ',') -ceq ($expectedUtc -join ',')) 'US DST or half-day schedule is incorrect.'
     Assert ($jobs[7].LocalTime -ceq '2026-11-27 12:30 -05:00') 'Expected 12:30 ET before the US early close.'
-    Assert ($jobs[7].AllowedTools.Count -eq 1 -and $jobs[7].AllowedTools[0] -ceq 'marketedge_us_swing__paper_run_swing') 'Unexpected Swing action tools.'
-    Assert ($jobs[8].AllowedTools.Count -eq 0 -and $null -eq $jobs[8].ZeroClawArgs) 'A paid chat wrapper would bypass the budget.'
-    Assert ($jobs[7].ZeroClawArgs[-1].Contains('{"mode":"scheduled","expectedSession":"2026-11-27","expectedSlot":"afternoon"}')) 'Swing job lacks stale-session/slot guards.'
-    Assert (($jobs[8].WatchlistLauncherArgs -join ' ') -ceq '-Market us -Prepare -ScheduledSession 2026-11-27') 'Watchlist job lacks the completed-session guard.'
+    Assert ($jobs[7].WorkerLane -ceq 'executor' -and $jobs[8].WorkerLane -ceq 'planner') 'Expected distinct direct worker lanes.'
+    Assert ($jobs[7].ExpiresAtUtc -ceq '2026-11-27T17:35:00Z' -and $jobs[8].Slot -ceq 'watchlist') 'Unexpected execution window.'
+    Assert ($null -eq $jobs[7].ZeroClawArgs -and $null -eq $jobs[8].WatchlistLauncherArgs) 'No direct chat or bypass launcher may be generated.'
     $launcher = Get-Command (Join-Path $PSScriptRoot '..\Invoke-ClawWatchlist.ps1')
     $forceSet = @($launcher.ParameterSets | Where-Object { $_.Parameters.Name -contains 'Force' })
     Assert ($forceSet.Count -eq 1 -and $forceSet[0].Parameters.Name -notcontains 'ScheduledSession') 'Force must be a manual preview only.'

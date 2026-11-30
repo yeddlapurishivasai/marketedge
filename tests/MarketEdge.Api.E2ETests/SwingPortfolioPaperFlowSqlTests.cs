@@ -77,6 +77,7 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
             db.AddRange(new PortfolioGrant(portfolioId, planner.PrincipalId, true, false),
                 new PortfolioGrant(portfolioId, executor.PrincipalId, false, true));
             await db.SaveChangesAsync();
+            await TelegramOutboxSqlTests.EnableTestTopicAsync(db, owner, portfolioId); // No listener is running.
             Assert.False(await db.Set<PortfolioPlan>().AnyAsync(x => x.PortfolioId == portfolioId));
         }
 
@@ -250,6 +251,14 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
             Assert.Equal("already_processed", result.GetProperty("status").GetString());
             Assert.Equal(tick.RequestId, result.GetProperty("runId").GetGuid());
             var plan = await db.Set<PortfolioPlan>().SingleAsync(row => row.Id == planId);
+            var deliveries = await db.Set<TelegramDelivery>().AsNoTracking()
+                .Where(d => d.PortfolioId == portfolioId).ToArrayAsync();
+            Assert.All(deliveries, d => Assert.Equal("pending", d.Status));
+            Assert.Equal(2, deliveries.Count(d => d.Kind == "plan")); // provisional + fresh final; no replay
+            Assert.Contains(deliveries, d => d.Kind == "plan" && d.ReceiptId == planId && d.Message.Contains("PAPERBUY"));
+            var tradeNotice = Assert.Single(deliveries, d => d.Kind == "swing");
+            Assert.Equal(tick.RequestId, tradeNotice.ReceiptId);
+            Assert.Contains("Entries: PAPERBUY", tradeNotice.Message);
             Assert.Equal(digest, plan.SourceDigest);
             var selections = db.Set<PortfolioPlanSelection>().Where(row => row.PlanId == planId);
             Assert.Equal(2, await selections.CountAsync());

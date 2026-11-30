@@ -1,7 +1,7 @@
 #requires -Version 7.4
 <#
 .SYNOPSIS
-Rehearse r5 native pairing on two fresh private Azure SMB shares, never on production data.
+Rehearse r6 paired restart and original-state preservation on two fresh private Azure SMB shares.
 .NOTES
 Cloud writes require -RunDisposable. Run only under an exclusive maintenance window.
 Write and remount are separate single-replica manual executions. Only a public wrapping
@@ -13,16 +13,26 @@ param([switch]$RunDisposable)
 $ErrorActionPreference='Stop'
 if(!$RunDisposable){throw 'No cloud action. Explicit -RunDisposable is required.'}
 $here=$PSScriptRoot
-$digest='sha256:1046d4ddac4bbb60840fb04acf6337f47ddda34159b4863a3c7841f9965b5444'
+$digest='sha256:f4d70670fd04d2194e4ab3f6ddd83a18b4618020afc69a5a3af8171e086fc1c6'
 $null=. (Join-Path $here '..\Deploy-ClawContainerApp.ps1') -Stage Inspect
 $envResource=Invoke-Arm $envId $appApi; $store=Invoke-Arm $storeId $storeApi
 $identity=Invoke-Arm $identityId $identityApi; $acr=Invoke-Arm $acrId $acrApi; $app=Invoke-Arm $appId $appApi
 foreach ($resource in $envResource,$store,$identity,$acr,$app){Assert-Owner $resource}
 Assert-Environment $envResource; Assert-Store $store; Assert-Registry $acr
 $inventory=Invoke-Arm "$storeId/fileServices/default/shares" $storeApi -IncludeDeleted
-$retired=@(foreach($prior in '7fc1078815fa49fd','f5cfbdb092424241','a35fb1e447e44981','bd6589edb2c0497c','dd4ebea5cf1449c1'){"r5p-$prior-d";"r5p-$prior-f"})
+# Azure names the deleted resource <share>_<deletion version>. Never admit a later incarnation.
+$retired=@{
+    'r5p-7fc1078815fa49fd-d'='01DD8034DA57F29F'; 'r5p-7fc1078815fa49fd-f'='01DD8034DAD3F4A6'
+    'r5p-a35fb1e447e44981-d'='01DD8036ED25EF72'; 'r5p-a35fb1e447e44981-f'='01DD8036EDB3FE00'
+    'r5p-bd6589edb2c0497c-d'='01DD80379EFB09B9'; 'r5p-bd6589edb2c0497c-f'='01DD80379FBE8902'
+    'r5p-dd4ebea5cf1449c1-d'='01DD80383BA5D20A'; 'r5p-dd4ebea5cf1449c1-f'='01DD80383C76E8CF'
+    'r5p-f5cfbdb092424241-d'='01DD803657A24539'; 'r5p-f5cfbdb092424241-f'='01DD8036581F1872'
+}
 Assert-That ($inventory.value -is [array] -and !$inventory.nextLink -and !@($inventory.value|Where-Object {
-    if ($_.properties.deleted) {$_.name -notin $retired} else {$_.id -notin $shareId,$fenceShareId}
+    if ($_.properties.deleted) {
+        $_.name -cnotin $retired.Keys -or $_.properties.version -cne $retired[$_.name] -or
+            $_.id -ne "$storeId/fileServices/default/shares/$($_.name)_$($retired[$_.name])"
+    } else {$_.id -notin $shareId,$fenceShareId}
 }).Count) 'Unexpected current shares or tombstones.'
 $r=@(Get-List "$appId/revisions" $appApi)
 Assert-That ($app.properties.latestRevisionName -ceq $incumbentRevision -and !$app.properties.configuration.ingress -and
@@ -39,15 +49,15 @@ $img="$imageBase@$digest"
 $remote=az acr repository show -n $acrName --subscription $subscription --image "$repository@$digest" --query digest --only-show-errors -o tsv
 Assert-That ($LASTEXITCODE -eq 0 -and $remote -ceq $digest) 'Frozen digest not found.'
 $run=[guid]::NewGuid().ToString('N').Substring(0,16)
-$prefix="r5p-$run"
+$prefix="r6p-$run"
 $job="$base/Microsoft.App/jobs/$prefix"
 $dep="$base/Microsoft.Resources/deployments/$prefix"
 $names=@("$prefix-d","$prefix-f")
 $shares=@($names | ForEach-Object {"$storeId/fileServices/default/shares/$_"})
 $links=@($names | ForEach-Object {"$envId/storages/$_"})
-$ownedTags=@{probe=$run;purpose='disposable-r5-smb';workload=$appName}
+$ownedTags=@{probe=$run;purpose='disposable-r6-smb';workload=$appName}
 $wrapKey=[Security.Cryptography.RSA]::Create(2048)
-$source=Get-Content -Raw -LiteralPath (Join-Path $here 'r5_disposable_probe.py')
+$source=Get-Content -Raw -LiteralPath (Join-Path $here 'paired_smb_probe.py')
 $deadline=[datetime]::UtcNow.AddMinutes(18)
 
 function ProbeWrite([string]$id,[string]$api,[string]$verb,$payload) {

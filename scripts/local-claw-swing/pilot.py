@@ -19,6 +19,7 @@ BASE = "https://market-edge-dr-api-01.azurewebsites.net"
 PORTFOLIOS = {"india": "0cc8d4e0-b32f-4008-a30c-49e0920f3e62", "us": "e415ea48-a5ab-4759-a004-95be7bfe63c8"}
 ROOT = Path("/zeroclaw-data/.zeroclaw")
 PREVIEW = "paper_force_watchlist_preview"
+PAIRED_WRITES = ("paper_prepare_watchlist", "paper_approve_and_add")
 PROFILE = "custom.marketedge_foundry"
 MODEL = "gpt-6-sol"
 ENDPOINT = "https://yeddlapurishivasai-6995-resource.services.ai.azure.com/openai/v1/responses"
@@ -89,21 +90,31 @@ def check(c, verify=False):
         assert r["level"] == "supervised"
         assert c["mcp_bundles"][planner]["servers"] == local
         s = servers[names.index(planner)]
-        assert s["transport"] == "stdio" and s["args"] == ["paper-mcp"]
+        paired = s["args"] == ["paper-paired-mcp"]
+        assert s["transport"] == "stdio" and (paired or s["args"] == ["paper-mcp"])
         assert s["command"] == str(ROOT / "shared/marketedge-swing-shadow")
         e = s["env"]
-        opted = "MARKETEDGE_PAPER_CHAT_PREVIEW" in e
+        opted = paired or "MARKETEDGE_PAPER_CHAT_PREVIEW" in e
         extra = preview_env(c, m) if opted else {}
+        if paired:
+            assert not is_bound and c.get("scheduler", {}).get("enabled") is False
+            assert not c.get("channels") and not c.get("gateway", {}).get("allow_remote_admin", False)
+            assert all(not x.get("delegates") and not x.get("channels") and not x.get("cron_jobs")
+                       and not x.get("a2a", {}).get("published") and not x.get("acp_enable_mcp") for x in agents.values())
+            extra.pop("MARKETEDGE_PAPER_CHAT_PREVIEW")
+            extra["MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST"] = "1"
         assert set(e) == {"MARKETEDGE_PAPER_" + k for k in ("API_BASE", "API_APP_ID", "PORTFOLIO_ID", "TENANT_ID", "PLAN_AUTH", "PLAN_CLIENT_ID", "PLAN_CLIENT_SECRET")} | extra.keys()
         tool = planner + "__" + PREVIEW
         ask = r.get("always_ask", [])
         assert isinstance(ask, list) and all(isinstance(t, str) and t for t in ask)
         suffix = [swing + "__paper_run_swing"] if is_bound else []
-        assert r["allowed_tools"] in ([tools + [tool] + suffix] if opted else [tools + suffix, old_tools + suffix])
+        writes = [planner + "__" + name for name in PAIRED_WRITES] if paired else []
+        assert r["allowed_tools"] in ([tools + [tool] + writes + suffix] if opted else [tools + suffix, old_tools + suffix])
         assert isinstance(r["auto_approve"], list) and set(r["auto_approve"]) <= set(tools if opted else old_tools)
         assert set(r["auto_approve"]) <= set(r["allowed_tools"])
         if opted:
             assert ask.count(tool) == 1 and tool not in r["auto_approve"]
+            assert all(ask.count(t) == 1 and t not in r["auto_approve"] for t in writes)
             assert r.keys() <= PROFILE_KEYS and not r.get("deny_all_tools", False)
             assert r.get("approval_route", {}).get("on_no_approver", "deny") == "deny"
             assert all(e[k] == value for k, value in extra.items()) and s["tool_timeout_secs"] == TIMEOUT
@@ -113,6 +124,7 @@ def check(c, verify=False):
         result[m] = {k: str(UUID(e["MARKETEDGE_PAPER_" + name])) for k, name in (("tenant", "TENANT_ID"), ("api", "API_APP_ID"), ("planner", "PLAN_CLIENT_ID"))}
         result[m]["bound"] = is_bound
         result[m]["chat_preview"] = opted
+        result[m]["paired_watchlist"] = paired
         if is_bound:
             s2 = servers[names.index(swing)]
             assert s2["transport"] == "stdio" and s2["command"] == "/marketedge-swing/python"
@@ -127,7 +139,7 @@ def check(c, verify=False):
                 env.pop(key)
             if opted:
                 env["MARKETEDGE_FOUNDRY_API_KEY"] = "offline-discovery-only"
-            verify_tools(dict(s, env=env), ["paper_get_context"] + ([PREVIEW] if opted else []))
+            verify_tools(dict(s, env=env), ["paper_get_context"] + ([PREVIEW] if opted else []) + (list(PAIRED_WRITES) if paired else []))
             if is_bound:
                 verify_tools(s2, ["paper_run_swing"])
     assert set(names) == expected_names
@@ -151,6 +163,8 @@ def amend(text, envelopes):
     if not envelopes or set(envelopes) - PORTFOLIOS.keys():
         raise ValueError()
     state = check(original, verify=True)
+    if any(v["paired_watchlist"] for v in state.values()):
+        raise ValueError("A paired-owner watchlist child cannot be combined with executor tools.")
     expected = copy.deepcopy(original)
     for m in PORTFOLIOS:
         p = f"marketedge_{m}_paper"
@@ -244,24 +258,53 @@ def exclusive_write(path, data):
         os.fsync(f.fileno())
 
 
+def paired_amend(text):
+    c = tomllib.loads(text)
+    assert all(v["chat_preview"] and not v["paired_watchlist"] and not v["bound"] for v in check(c).values())
+    if "enabled" not in c.get("scheduler", {}):
+        assert "scheduler" not in c
+        c["scheduler"] = {"enabled": False}
+        text += "\n[scheduler]\nenabled = false\n"
+    for market in PORTFOLIOS:
+        p = f"marketedge_{market}_paper"
+        r = c["risk_profiles"][p]
+        writes = [p + "__" + name for name in PAIRED_WRITES]
+        assert not any(t in r.get("excluded_tools", []) for t in writes)
+        for key in ("allowed_tools", "always_ask"):
+            text = replace_list(text, c, "risk_profiles", p, key, r[key] + [t for t in writes if t not in r[key]])
+        s = next(x for x in c["mcp"]["servers"] if x["name"] == p)
+        s["args"] = ["paper-paired-mcp"]
+        flag = s["env"].pop("MARKETEDGE_PAPER_CHAT_PREVIEW")
+        assert flag == "1"
+        s["env"]["MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST"] = flag
+    for old,new in (('args = ["paper-mcp"]','args = ["paper-paired-mcp"]'),
+                    ('MARKETEDGE_PAPER_CHAT_PREVIEW = "1"','MARKETEDGE_PAPER_INTERACTIVE_WATCHLIST = "1"')):
+        text,n = re.subn("(?m)^"+re.escape(old)+"(?=\r?$)",lambda _:new,text)
+        assert n == len(PORTFOLIOS)
+    assert tomllib.loads(text) == c and all(v["paired_watchlist"] for v in check(c).values())
+    return text
+
+
 def preview_config(path, mode):
+    kind, op = mode.split("-", 1)
+    assert kind in ("preview", "paired") and op in ("rollback", "preflight", "apply")
+    amend_config = paired_amend if kind == "paired" else preview_amend
     raw = protected_bytes(path)
-    backup = path.with_name(".marketedge-before-chat-preview.toml")
-    if mode == "preview-rollback":
+    backup = path.with_name(".marketedge-before-paired-watchlist.toml" if kind == "paired" else ".marketedge-before-chat-preview.toml")
+    if op == "rollback":
         if not backup.exists():
             # A failed release may have stopped before config installation. Never
             # synthesize the old config: accept an already-valid predecessor only.
-            preview_amend(raw.decode())
+            amend_config(raw.decode())
             return
         prior = protected_bytes(backup)
-        assert raw in (prior, preview_amend(prior.decode()).encode())
+        assert raw in (prior, amend_config(prior.decode()).encode())
         changed = prior
     else:
-        changed = preview_amend(raw.decode()).encode()
-        if mode == "preview-preflight":
+        changed = amend_config(raw.decode()).encode()
+        if op == "preflight":
             assert not backup.exists() and not backup.is_symlink()
             return
-        assert mode == "preview-apply"
         exclusive_write(backup, raw)  # Only on the same protected volume, never exported.
     staged = path.with_name(".preview-" + uuid4().hex)
     try:
@@ -269,7 +312,7 @@ def preview_config(path, mode):
         assert protected_bytes(path) == raw
         os.replace(staged, path)
         assert protected_bytes(path) == changed
-        if mode == "preview-rollback":
+        if op == "rollback":
             backup.unlink()
     finally:
         staged.unlink(missing_ok=True)
@@ -295,7 +338,7 @@ def apply(path, raw):
 if __name__ == "__main__":
     try:
         path = ROOT / "config.toml"
-        if sys.argv[1:] in (["preview-preflight"], ["preview-apply"], ["preview-rollback"]):
+        if len(sys.argv) == 2 and sys.argv[1] in {f"{kind}-{op}" for kind in ("preview", "paired") for op in ("preflight", "apply", "rollback")}:
             preview_config(path, sys.argv[1])
         elif sys.argv[1:] == ["apply"]:
             apply(path, path.read_bytes())

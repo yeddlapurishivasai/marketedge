@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const INVALID_SCREEN: &str = "not a ready next-session screen for the bound PAPER portfolio";
+const INVALID_SCREEN: &str = "not a ready current or upcoming screen for the bound PAPER portfolio";
 const INVALID_RECEIPT: &str = "invalid active plan receipt from the PAPER API";
 
 #[derive(Deserialize)]
@@ -34,7 +34,7 @@ struct ActiveReceipt {
 
 /// Project the screen into chat-safe fields. Never return the raw screen, a model prompt,
 /// a roster of pending setups, or an upstream deserialization error (which can quote inputs).
-pub(super) fn status(
+pub(crate) fn status(
     screen: &Value,
     portfolio: Uuid,
     market: Option<Market>,
@@ -53,7 +53,8 @@ pub(super) fn status(
         || h.snapshot_id.len() != 64
         || !h.snapshot_id.bytes().all(|b| b.is_ascii_hexdigit())
         || h.target_session != h.session.date
-        || h.session.open <= now
+        || h.session.close <= now
+        || scheduled.is_some() && h.session.open <= now
         || h.session.open >= h.session.close
         || h.session.open.with_timezone(&tz).date_naive() != h.target_session
         || h.session.close.with_timezone(&tz).date_naive() != h.target_session

@@ -10,12 +10,16 @@ public static class PortfolioModelConfiguration
 
     public static void ConfigurePortfolios(this ModelBuilder builder)
     {
+        builder.ConfigureWatchlistProposals();
+        builder.ConfigureTelegramOutbox();
         // The old schema requires a bit on insert and requires it to be false when archived.
         builder.Entity<PaperPortfolio>().ToTable("Portfolios", "portfolio")
             .Property<bool>(LegacyEntryFlag).HasColumnName("Enabled");
         builder.Entity<PortfolioProfile>().ToTable("Profiles", "portfolio").HasKey(x => new { x.PortfolioId, x.Version });
         builder.Entity<PortfolioGrant>().ToTable("Grants", "portfolio").HasKey(x => new { x.PortfolioId, x.PrincipalId });
         builder.Entity<PortfolioExchangeSession>().ToTable("ExchangeSessions", "portfolio").HasKey(x => new { x.Market, x.Date });
+        builder.Entity<SwingSchedule>().ToTable("SwingSchedules", "portfolio").HasKey(x => x.PortfolioId);
+        builder.Entity<SwingScheduleJob>().ToTable("SwingScheduleJobs", "portfolio");
         builder.Entity<PortfolioPlan>().ToTable("Plans", "portfolio");
         builder.Entity<PortfolioPlanSelection>().ToTable("PlanSelections", "portfolio")
             .HasKey(x => new { x.PortfolioId, x.PlanId, x.Ticker });

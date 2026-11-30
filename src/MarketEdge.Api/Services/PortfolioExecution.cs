@@ -77,9 +77,15 @@ public sealed partial class PortfolioService
 
     public Task<object> ExecuteTickAsync(PortfolioActor actor, Guid id, PortfolioTickRequest request,
         bool allowYahooFills, SwingPortfolioContextService source, CancellationToken ct) =>
-        MutateAsync<object>(actor, id, "execute", async (row, now) =>
+        ExecuteTickCoreAsync(actor, id, request, allowYahooFills, source, ct, ownerCommand: false);
+
+    private Task<object> ExecuteTickCoreAsync(PortfolioActor actor, Guid id, PortfolioTickRequest request,
+        bool allowYahooFills, SwingPortfolioContextService source, CancellationToken ct, bool ownerCommand) =>
+        MutateAsync<object>(actor, id, ownerCommand ? "manualPaperRun" : "execute", async (row, now) =>
         {
             RequireLegacyMonitorStrategy(row);
+            if (actor.ScheduleJobId is not null && request.Slot is not ("morning" or "afternoon"))
+                throw Conflict("Unattended Swing jobs cannot use manual or command slots.");
             if (request.RequestId == Guid.Empty || request.Observations is null or { Count: > 150 }
                 || request.Slot is not ("morning" or "afternoon" or "intraday" or "close")
                 || (request.Slot == "close") != request.CommandId.HasValue
@@ -219,6 +225,7 @@ public sealed partial class PortfolioService
             Bump(row);
             var result = new SwingRunResult("processed", request.RequestId, session.Date, window, request.Slot, row.Revision, actions);
             db.Add(new PortfolioTick(id, request.RequestId, session.Date, request.Slot, now, window, JsonSerializer.Serialize(result)));
+            await EnqueueTelegramSwingAsync(row, result, now, ct);
             return result;
         }, ct);
 
@@ -242,7 +249,8 @@ public sealed partial class PortfolioService
         List<SwingRunAction> actions, CancellationToken ct)
     {
         var plan = await db.Set<PortfolioPlan>().AsNoTracking().SingleOrDefaultAsync(x => x.PortfolioId == row.Id
-            && x.Active && x.TargetSession == session.Date && x.ProfileVersion == row.ProfileVersion && x.At < session.Open, ct);
+            && x.Active && x.TargetSession == session.Date && x.ProfileVersion == row.ProfileVersion
+            && x.At <= now, ct);
         if (plan is null || capacity == 0 || evidence is not { Ready: true })
         {
             actions.Add(new("skip", plan is null ? "no_current_plan" : capacity == 0
@@ -303,10 +311,17 @@ public sealed partial class PortfolioService
         if (items.Count == 0) actions.Add(new("skip", "empty_watchlist"));
         // A separate user-close request can precede this scheduled tick on the same candle.
         var window = CurrentWindow(session, now);
+        var eligibleFrom = await WatchItemAdmissionTimesAsync(row.Id, origins, ct);
         var unavailable = (await SwingPositions(row).AsNoTracking().Where(x => x.ClosedAt >= window)
             .Select(x => x.Ticker).ToListAsync(ct)).Concat(positions.Select(x => x.Ticker)).ToHashSet(StringComparer.Ordinal);
         foreach (var item in items)
         {
+            if (!eligibleFrom.TryGetValue((item.PlanId, item.Ticker), out var admitted)
+                || admitted > window.AddMinutes(-5))
+            {
+                Skip("awaiting_first_full_candle", item.Ticker);
+                continue;
+            }
             if (unavailable.Contains(item.Ticker))
             {
                 Skip("held_or_closed_this_run", item.Ticker);

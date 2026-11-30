@@ -130,7 +130,7 @@ public sealed class WatchlistPreviewTicketSqlTests
         await Conflict(() => Reserve(first, planner, india, target.AddDays(1)));
         await Conflict(() => service.ReserveWatchlistBudgetAsync(planner, id, new(first, target), source, default));
         await Conflict(() => service.SubmitFinalistsAsync(planner, id, new(first, [], new(first, id, target, [])), source, default));
-        Assert.False(await db.Set<WatchlistPreviewTestTicket>().AnyAsync(t => t.ConsumedAt != null));
+        Assert.False(await db.Set<WatchlistPreviewTestTicket>().AnyAsync(t => t.PortfolioId == id && t.ConsumedAt != null));
 
         async Task<int> ConcurrentReserve()
         {
@@ -169,7 +169,7 @@ public sealed class WatchlistPreviewTicketSqlTests
             await Conflict(() => Reserve(s, planner, india, target));
             await Conflict(() => service.SubmitFinalistsAsync(planner, id, new(s, [], new(s, id, target, [])), source, default));
         }
-        var spent = await db.Set<WatchlistPreviewTestTicket>().AsNoTracking().Where(t => t.ConsumedAt != null)
+        var spent = await db.Set<WatchlistPreviewTestTicket>().AsNoTracking().Where(t => t.PortfolioId == id && t.ConsumedAt != null)
             .OrderBy(t => t.Slot).ToArrayAsync();
         Assert.Equal(new[] { one.Id, two.Id }, spent.Select(t => t.Id));
         Assert.Equal(new[] { first, second }, spent.Select(t => t.SnapshotId));

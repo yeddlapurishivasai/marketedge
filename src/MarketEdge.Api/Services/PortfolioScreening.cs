@@ -34,19 +34,21 @@ public sealed partial class PortfolioService
     };
 
     private async Task<(PaperPortfolio Row, PlanningInput Input, DateTimeOffset Now)> ReadScreenInputAsync(
-        PortfolioActor actor, Guid id, SwingPortfolioContextService source, DateOnly? scheduledSession, CancellationToken ct)
+        PortfolioActor actor, Guid id, SwingPortfolioContextService source, DateOnly? scheduledSession, CancellationToken ct,
+        bool interactiveWatchlist = false)
     {
         var row = await db.Set<PaperPortfolio>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.TenantId == actor.TenantId && x.Id == id, ct) ?? throw Missing();
-        await AuthorizeAsync(row, actor, "plan", ct);
+        await AuthorizeAsync(row, actor, "plan", ct, interactiveWatchlist);
         var now = clock.GetUtcNow();
-        return (row, await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: true), now);
+        return (row, await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: true,
+            caller: interactiveWatchlist ? actor : null), now);
     }
 
     public async Task<object> PlanningScreenAsync(PortfolioActor actor, Guid id, SwingPortfolioContextService source,
         CancellationToken ct, DateOnly? scheduledSession = null)
     {
-        var (row, input, _) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct);
+        var (row, input, _) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct, interactiveWatchlist: scheduledSession is null);
         var snapshot = input.Snapshot(row.Revision, scheduledSession);
         if (await AcceptedPlanAsync(row, input, ct) is { } plan)
             return await PreparedScreenAsync(row, input, plan, snapshot, ct);
@@ -137,6 +139,14 @@ public sealed partial class PortfolioService
     private async Task RequireScreenReservationAsync(PortfolioActor actor, PaperPortfolio row, PlanningInput input,
         string snapshot, CancellationToken ct)
     {
+        if (ExplicitRun(actor,row))
+        {
+            if (input.Shortlist.AvailableCount != 0 && !await db.Set<PortfolioActivity>().AnyAsync(a =>
+                a.Id == actor.WatchlistRunId && a.PortfolioId == row.Id && a.ActorId == actor.PrincipalId &&
+                a.Kind == "watchlist_run_started" && a.Detail == snapshot, ct))
+                throw Conflict("This watchlist run does not match the current screen.");
+            return;
+        }
         if (input.Shortlist.AvailableCount != 0 && !await db.Set<WatchlistBudgetReservation>().AsNoTracking()
             .AnyAsync(r => r.PortfolioId == row.Id && r.TargetSession == input.Next.Date
                 && r.ActorId == actor.PrincipalId && r.SnapshotId == snapshot, ct))
@@ -146,7 +156,7 @@ public sealed partial class PortfolioService
     public async Task<object> PlanningFinalistsAsync(PortfolioActor actor, Guid id, PlanningFinalistsRequest request,
         SwingPortfolioContextService source, CancellationToken ct, DateOnly? scheduledSession = null)
     {
-        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct);
+        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct, interactiveWatchlist: scheduledSession is null);
         ValidateFinalistTickers(request.Tickers);
         var snapshot = input.Snapshot(row.Revision, scheduledSession);
         var accepted = await AcceptedPlanAsync(row, input, ct);
