@@ -72,7 +72,7 @@ public sealed partial class PortfolioService
                     .GroupBy(w => w.Slot).Select(g => g.MinBy(w => w.DueAt)!).OrderBy(w => w.DueAt));
             }
         }
-        return new { portfolioId = id, row.Market, enabled = setting?.Enabled == true, watchlistClockIst = WatchlistClockIst(row),
+        return new { portfolioId = id, row.Market, enabled = setting?.Enabled == true, version = setting?.Version ?? 0, watchlistClockIst = WatchlistClockIst(row),
             checkedAt = now, next, dryRun = true, claims = 0, inferenceCalls = 0, tradingWrites = 0 };
     }
 

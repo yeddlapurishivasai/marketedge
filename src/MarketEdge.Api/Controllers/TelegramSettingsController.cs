@@ -57,7 +57,7 @@ public sealed class TelegramSettingsController(TelegramSettingsService settings,
     }
 
     [Authorize(Policy = PortfolioIdentity.Planning)]
-    [HttpPost("api/portfolios/{id:guid}/agent/telegram/watchlist"), RequestSizeLimit(512)]
+    [HttpPost("api/portfolios/{id:guid}/agent/telegram/watchlist"), RequestSizeLimit(2048)]
     public Task<TelegramWatchlistSent> SendWatchlist(Guid id, TelegramWatchlistRequest request,
         [FromServices] ITelegramTopicTestSender sender, CancellationToken ct) =>
         settings.SendWatchlistAsync(TelegramAuthorization.Planner(User, config, auth), id, request, config, sender, ct);

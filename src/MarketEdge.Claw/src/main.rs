@@ -25,6 +25,7 @@ const USAGE: &str = "Usage: marketedge-swing-shadow prompt <context.json>\n\
                     Or:    marketedge-swing-shadow paper-monitor\n\
                     Or:    marketedge-swing-shadow paper-schedule-worker planner|executor [--status|--once]\n\
                     Or:    marketedge-swing-shadow paper-plan-budgeted [YYYY-MM-DD | --force]\n\
+                    Or:    marketedge-swing-shadow paper-watchlist-readiness\n\
                     Or:    marketedge-swing-shadow paper-shadow-monitor";
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -82,6 +83,15 @@ fn run() -> Result<(), Box<dyn Error>> {
             };
             let api = auth::ApiClient::embedded_market(market)?;
             println!("{}",runtime()?.block_on(schedule::embedded::preview(&api,market))?);
+        }
+        [command] if command == "paper-watchlist-readiness" => {
+            let market = match env::var("MARKETEDGE_PAPER_MARKET").as_deref() {
+                Ok("india") => marketedge_swing_shadow::Market::India, Ok("us") => marketedge_swing_shadow::Market::Us,
+                _ => return Err("fixed paper market required".into()),
+            };
+            let mut api = auth::ApiClient::embedded_market(market)?;
+            api.watchlist_run = Some(uuid::Uuid::new_v4());
+            println!("{}", runtime()?.block_on(planner::watchlist_readiness(&api, market))?);
         }
         [command, id, symbols @ ..] if command == "paper-owner-apply-saved" => {
             let api = auth::ApiClient::from_env(auth::Access::Plan)?;

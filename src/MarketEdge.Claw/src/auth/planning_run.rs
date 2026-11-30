@@ -1,6 +1,73 @@
 use super::*;
 use chrono::NaiveDate;
 use serde_json::Value;
+use crate::planner::RunSummary;
+
+fn watchlist_request(
+    request_id: Uuid,
+    proposal: Option<Uuid>,
+    completed: Option<(Uuid, &str, Option<&RunSummary>)>,
+) -> Result<Value, ApiError> {
+    let mut body = serde_json::json!({"requestId":request_id,"proposalId":proposal});
+    if let Some((id, status, summary)) = completed {
+        body["planId"] = serde_json::json!(id);
+        body["runStatus"] = serde_json::json!(status);
+        if let Some(summary) = summary {
+            if !summary.is_valid() {
+                return Err(ApiError::Configuration("invalid watchlist run summary"));
+            }
+            body["runSummary"] = serde_json::json!(summary);
+        }
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod run_summary_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_completion_requests_include_ticker_only_summary() {
+        let request = Uuid::from_u128(1);
+        let plan = Uuid::from_u128(2);
+        let proposal = Uuid::from_u128(3);
+        for proposal in [None, Some(proposal)] {
+            assert_eq!(watchlist_request(request, proposal, None).unwrap(),
+                json!({"requestId":request,"proposalId":proposal}));
+        }
+        for selected in [json!(["A"]), json!([])] {
+            let value = json!({"screenedCount":237,"shortlistedTickers":["A","B"],"selectedTickers":selected});
+            let summary: RunSummary = serde_json::from_value(value.clone()).unwrap();
+            for status in ["published", "updated", "no_new_picks"] {
+                assert_eq!(watchlist_request(request, None, Some((plan, status, Some(&summary)))).unwrap(),
+                    json!({"requestId":request,"proposalId":null,"planId":plan,"runStatus":status,"runSummary":value}));
+            }
+        }
+        assert_eq!(watchlist_request(request, None, Some((plan, "already_published", None))).unwrap(),
+            json!({"requestId":request,"proposalId":null,"planId":plan,"runStatus":"already_published"}));
+        let empty = json!({"screenedCount":0,"shortlistedTickers":[],"selectedTickers":[]});
+        let summary: RunSummary = serde_json::from_value(empty.clone()).unwrap();
+        for status in ["no_new_picks", "already_published"] {
+            assert_eq!(watchlist_request(request, None, Some((plan, status, Some(&summary)))).unwrap(),
+                json!({"requestId":request,"proposalId":null,"planId":plan,"runStatus":status,"runSummary":empty}));
+        }
+        let measured = json!({"screenedCount":237,"shortlistedTickers":["A","B"],"selectedTickers":[]});
+        let summary: RunSummary = serde_json::from_value(measured.clone()).unwrap();
+        assert_eq!(watchlist_request(request, None, Some((plan, "already_published", Some(&summary)))).unwrap(),
+            json!({"requestId":request,"proposalId":null,"planId":plan,"runStatus":"already_published","runSummary":measured}));
+    }
+
+    #[test]
+    fn invalid_completion_metadata_is_not_silently_omitted() {
+        let summary: RunSummary = serde_json::from_value(json!({
+            "screenedCount":1,"shortlistedTickers":["A"],"selectedTickers":["UNLISTED"]
+        })).unwrap();
+        assert!(matches!(watchlist_request(Uuid::from_u128(1), None,
+            Some((Uuid::from_u128(2), "published", Some(&summary)))),
+            Err(ApiError::Configuration("invalid watchlist run summary"))));
+    }
+}
 
 impl ApiClient {
     pub(crate) fn is_chat_identity(&self) -> bool {
@@ -8,13 +75,27 @@ impl ApiClient {
     }
 
     pub(crate) async fn manual_paper_run(&self) -> Result<Value, ApiError> {
+        self.paper_run(None).await
+    }
+
+    pub(crate) async fn native_paper_run(&self, version: i32) -> Result<Value, ApiError> {
+        if version < 1 {
+            return Err(ApiError::Configuration("verified native schedule version required"));
+        }
+        self.paper_run(Some(version)).await
+    }
+
+    async fn paper_run(&self, native_version: Option<i32>) -> Result<Value, ApiError> {
         const ACTION: &str = "manual-paper-run";
         if !self.is_chat_identity() {
             return Err(ApiError::Configuration("owner chat managed identity required"));
         }
         let token = self.bearer(reqwest::Method::POST, ACTION).await?;
-        let response = self.schedule_guard(self.http.post(self.url(ACTION)).bearer_auth(token))
-            .timeout(Duration::from_secs(85)).send().await.map_err(|_| ApiError::Transport(ACTION))?;
+        let request = self.schedule_guard(self.http.post(self.url(ACTION)).bearer_auth(token));
+        let request = if let Some(version) = native_version {
+            request.header("X-MarketEdge-Native-Schedule-Version", version.to_string())
+        } else { request };
+        let response = request.timeout(Duration::from_secs(85)).send().await.map_err(|_| ApiError::Transport(ACTION))?;
         let result: Value = json_body(response, ACTION, 128 * 1024).await?;
         match result["status"].as_str() {
             Some("processed" | "already_processed") if result["runId"].as_str().and_then(parse_uuid).is_some()
@@ -28,8 +109,8 @@ impl ApiClient {
         self.post_watchlist(proposal, None).await
     }
 
-    pub(crate) async fn notify_watchlist_run(&self, plan: Uuid, outcome: &str) -> Result<Value, ApiError> {
-        self.post_watchlist(None, Some((plan, outcome))).await
+    pub(crate) async fn notify_watchlist_run(&self, plan: Uuid, outcome: &str, summary: Option<&RunSummary>) -> Result<Value, ApiError> {
+        self.post_watchlist(None, Some((plan, outcome, summary))).await
     }
 
     pub(crate) fn embedded_market(market: marketedge_swing_shadow::Market) -> Result<Self, ApiError> {
@@ -66,17 +147,13 @@ impl ApiClient {
         status(&self.post_response(route, &serde_json::json!({"jobId":id,"status":if error.is_none() {"succeeded"} else {"failed"},"errorCode":error})).await?, route)
     }
 
-    async fn post_watchlist(&self, proposal: Option<Uuid>, completed: Option<(Uuid, &str)>) -> Result<Value, ApiError> {
+    async fn post_watchlist(&self, proposal: Option<Uuid>, completed: Option<(Uuid, &str, Option<&RunSummary>)>) -> Result<Value, ApiError> {
         let action = "telegram/watchlist";
         if !self.is_chat_identity() {
             return Err(ApiError::Configuration("owner chat managed identity required"));
         }
         let request_id = Uuid::new_v4();
-        let mut body = serde_json::json!({"requestId":request_id,"proposalId":proposal});
-        if let Some((id, status)) = completed {
-            body["planId"] = serde_json::json!(id);
-            body["runStatus"] = serde_json::json!(status);
-        }
+        let body = watchlist_request(request_id, proposal, completed)?;
         let response = self.post_response(action, &body).await?;
         let result: Value = json_body(response, action, 2048).await?;
         if result["requestId"] != serde_json::json!(request_id) || result["portfolioId"] != serde_json::json!(self.portfolio) ||

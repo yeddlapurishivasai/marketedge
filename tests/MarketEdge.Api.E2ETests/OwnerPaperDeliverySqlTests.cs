@@ -146,7 +146,11 @@ public sealed class OwnerPaperDeliverySqlTests
         }
         Assert.Equal("[India Swing] Published watchlist for 2024-01-05. Added: CUPID. Retained: 0.", messages[0].GetProperty("text").GetString());
         Assert.Equal("[India Swing] Approved watchlist addition. Added: MANKIND. Other waiting setups retained.", messages[1].GetProperty("text").GetString());
-        Assert.Equal("[India Swing] Paper Swing run 2024-01-05: Entries: MANKIND.", messages[2].GetProperty("text").GetString());
+        var paperMessage = messages[2].GetProperty("text").GetString()!;
+        Assert.StartsWith("[India Swing] Paper Swing run 2024-01-05", paperMessage);
+        Assert.Contains("Entries (1):\nMANKIND:", paperMessage);
+        Assert.Contains("Current positions after run (1):", paperMessage);
+        Assert.Contains("Total defined open risk:", paperMessage);
         Assert.All(await db.Set<TelegramDelivery>().AsNoTracking().Where(d => d.PortfolioId == id).ToArrayAsync(ct),
             d => Assert.Equal("sent", d.Status));
         Assert.Equal(0, (await service.TelegramDeliverySummaryAsync(owner, id, ct)).Pending);

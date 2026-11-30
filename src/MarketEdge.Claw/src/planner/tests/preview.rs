@@ -4,14 +4,19 @@ const ACCEPTED: Uuid = Uuid::from_u128(77);
 
 #[tokio::test]
 async fn no_new_picks_is_not_a_skipped_delivery_or_a_reason_to_rerun_planning() {
-    let receipt = json!({"status":"no_new_picks","planId":ACCEPTED,"targetSession":DAY,"added":[]});
-    let result = with_delivery(receipt.clone(), |id, status| async move {
+    let receipt = json!({"status":"no_new_picks","planId":ACCEPTED,"targetSession":DAY,"added":[],
+        "runSummary":{"screenedCount":237,"shortlistedTickers":["A","B"],"selectedTickers":[]}});
+    let result = with_delivery(receipt.clone(), async |id, status, summary| {
         assert_eq!((id, status), (ACCEPTED, "no_new_picks"));
+        assert_eq!(json!(summary), receipt["runSummary"]);
         Ok(json!({"sent":true,"count":1}))
     }).await;
     assert_eq!(result["telegram"]["count"], 1);
     assert_eq!(result["added"], json!([]));
-    let failure = with_delivery(receipt, |_, _| async { Err(ApiError::Transport("telegram/watchlist")) }).await;
+    let failure = with_delivery(receipt, async |_, _, summary| {
+        assert!(summary.is_some());
+        Err(ApiError::Transport("telegram/watchlist"))
+    }).await;
     assert_eq!(failure["status"], "no_new_picks");
     assert_eq!(failure["telegram"]["status"], "unconfirmed");
     assert_eq!(failure["telegram"]["retry"], false);
@@ -19,16 +24,169 @@ async fn no_new_picks_is_not_a_skipped_delivery_or_a_reason_to_rerun_planning() 
 
 #[tokio::test]
 async fn explicit_update_adds_new_picks_without_replacing_the_accepted_watchlist() {
-    let m = Market::India;
-    let f = Fixture::new(m, preview_screen(m, &["MANKIND".into()]),
-        envelope(ranked("MANKIND")), envelope(selection(Some("MANKIND"))), "").await;
-    let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
-    let result = update_once(&api, m, || Ok(Provider::mock(f.foundry.base.clone()))).await.unwrap();
-    assert_eq!(result["status"], "updated");
-    assert_eq!(result["receipt"]["added"], json!(["MANKIND"]));
-    assert_eq!(result["receipt"]["alreadyWaiting"], json!(["CUPID"]));
-    assert_eq!(f.calls(), 2);
-    assert_eq!(f.submits(), 0);
+    for m in [Market::India, Market::Us] {
+        let mut first = ranked("MANKIND");
+        first["finalists"].as_array_mut().unwrap().push(json!({
+            "rank":2,"ticker":"B","comparison":PRIVATE,"verify":"Check prior resistance."
+        }));
+        let screened = preview_screen(m, &["MANKIND".into(), "B".into(), "C".into(), "D".into()]);
+        let f = Fixture::new(m, screened,
+            envelope(first), envelope(selection(Some("MANKIND"))), "trailing-too-large").await;
+        let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
+        let result = update_once(&api, m, || Ok(Provider::mock(f.foundry.base.clone()))).await.unwrap();
+        assert_eq!(result["status"], "updated");
+        assert_eq!(result["receipt"]["added"], json!(["MANKIND"]));
+        assert_eq!(result["receipt"]["alreadyWaiting"], json!(["CUPID"]));
+        let expected = json!({"screenedCount":4,"shortlistedTickers":["MANKIND","B"],"selectedTickers":["MANKIND"]});
+        assert_eq!(result["runSummary"], expected);
+        assert!(result["receipt"].get("runSummary").is_none());
+        let delivered = with_delivery(result, async |id, status, summary| {
+            assert_eq!((id, status), (ACCEPTED, "updated"));
+            assert_eq!(json!(summary), expected);
+            assert!(!json!(summary).to_string().contains(PRIVATE));
+            Ok(json!({"sent":true}))
+        }).await;
+        assert_eq!(delivered["telegram"]["sent"], true);
+        assert_eq!(f.calls(), 2);
+        assert_eq!(f.submits(), 0);
+        let requests = f.api.received.lock().unwrap();
+        let saved: Value = serde_json::from_str(&requests.iter()
+            .find(|r| r.line.contains("/preview/save ")).unwrap().body).unwrap();
+        assert_eq!(saved["tickers"], json!(["MANKIND"]));
+    }
+}
+
+#[tokio::test]
+async fn explicit_no_new_picks_keeps_screening_counts_and_shortlisted_rejections() {
+    let market = Market::India;
+    for screened in [true, false] {
+        let names = if screened { vec!["A".into(), "B".into()] } else { vec![] };
+        let mut first = ranked("A");
+        first["finalists"].as_array_mut().unwrap().push(json!({
+            "rank":2,"ticker":"B","comparison":PRIVATE,"verify":"Check prior resistance."
+        }));
+        let f = Fixture::new(market, preview_screen(market, &names),
+            envelope(first), envelope(selection(None)),
+            if screened { "trailing-too-large" } else { "" }).await;
+        let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
+        let result = update_once(&api, market, || Ok(Provider::mock(f.foundry.base.clone()))).await.unwrap();
+        assert_eq!(result["status"], "no_new_picks");
+        assert_eq!(result["added"], json!([]));
+        let expected = json!({"screenedCount":names.len(),"shortlistedTickers":names,"selectedTickers":[]});
+        assert_eq!(result["runSummary"], expected);
+        let delivered = with_delivery(result, async |id, status, summary| {
+            assert_eq!((id, status), (ACCEPTED, "no_new_picks"));
+            assert_eq!(json!(summary), expected);
+            Ok(json!({"sent":true}))
+        }).await;
+        assert_eq!(delivered["telegram"]["sent"], true);
+        assert_eq!(f.calls(), if screened { 2 } else { 0 });
+        assert_eq!(f.submits(), 0);
+    }
+}
+
+#[tokio::test]
+async fn explicit_publish_and_known_no_screen_replay_deliver_this_runs_summary() {
+    let market = Market::India;
+    for replay in [false, true] {
+        let f = Fixture::new(market, screen(market, &["A".into()]),
+            envelope(ranked("A")), envelope(selection(Some("A"))),
+            if replay { "replay-after-initial-screen" } else { "" }).await;
+        let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
+        let result = update_once(&api, market, || Ok(Provider::mock(f.foundry.base.clone()))).await.unwrap();
+        let expected = if replay {
+            json!({"screenedCount":0,"shortlistedTickers":[],"selectedTickers":[]})
+        } else {
+            json!({"screenedCount":1,"shortlistedTickers":["A"],"selectedTickers":["A"]})
+        };
+        assert_eq!(result["runSummary"], expected);
+        assert!(result["receipt"].get("runSummary").is_none());
+        let delivered = with_delivery(result, async |id, status, summary| {
+            assert_eq!(id, Uuid::from_u128(32));
+            assert_eq!(status, if replay { "already_published" } else { "published" });
+            assert_eq!(json!(summary), expected);
+            Ok(json!({"sent":true}))
+        }).await;
+        assert_eq!(delivered["telegram"]["sent"], true);
+        assert_eq!(f.calls(), if replay { 0 } else { 2 });
+    }
+}
+
+#[tokio::test]
+async fn explicit_concurrent_replay_delivers_measured_screening_without_claiming_another_runs_selection() {
+    let market = Market::India;
+    for failure in ["receipt-on-finalists", "replay-on-submit"] {
+        let mut first = ranked("A");
+        first["finalists"].as_array_mut().unwrap().push(json!({
+            "rank":2,"ticker":"B","comparison":PRIVATE,"verify":"Check prior resistance."
+        }));
+        let f = Fixture::new(market, screen(market, &["A".into(), "B".into(), "C".into(), "D".into()]),
+            envelope(first), envelope(selection(Some("A"))), failure).await;
+        let api = ApiClient::mock(f.api.base.clone(), ID, Access::Plan);
+        let result = update_once(&api, market, || Ok(Provider::mock(f.foundry.base.clone()))).await.unwrap();
+        let expected = json!({"screenedCount":4,"shortlistedTickers":["A","B"],"selectedTickers":[]});
+        assert_eq!(result["status"], "already_published");
+        assert_eq!(result["receipt"]["tickers"], json!(["WAITING"]));
+        assert_eq!(result["runSummary"], expected);
+        let delivered = with_delivery(result, async |id, status, summary| {
+            assert_eq!(id, Uuid::from_u128(32));
+            assert_eq!(status, "already_published");
+            assert_eq!(json!(summary), expected);
+            assert!(!json!(summary).to_string().contains(PRIVATE));
+            Ok(json!({"sent":true}))
+        }).await;
+        assert_eq!(delivered["telegram"]["sent"], true);
+        assert_eq!(f.calls(), if failure == "receipt-on-finalists" { 1 } else { 2 });
+    }
+}
+
+#[tokio::test]
+async fn delivery_rejects_invalid_metadata_explicitly_without_sending_or_retrying() {
+    let valid = json!({"screenedCount":237,"shortlistedTickers":["A","B"],"selectedTickers":["A"]});
+    let mut invalid = vec![json!(false), json!([]), json!({})];
+    let mut missing_count = valid.clone();
+    missing_count.as_object_mut().unwrap().remove("screenedCount");
+    invalid.push(missing_count);
+    for patch in [
+        json!({"screenedCount":-1}),
+        json!({"screenedCount":"237"}),
+        json!({"screenedCount":237.0}),
+        json!({"screenedCount":false}),
+        json!({"screenedCount":null}),
+        json!({"screenedCount":1}),
+        json!({"screenedCount":0}),
+        json!({"shortlistedTickers":["A","A"]}),
+        json!({"selectedTickers":["A","A"]}),
+        json!({"shortlistedTickers":[" A"]}),
+        json!({"shortlistedTickers":["a"]}),
+        json!({"selectedTickers":["C"]}),
+        json!({"selectedTickers":null}),
+        json!({"shortlistedTickers":[1]}),
+        json!({"shortlistedTickers":(0..11).map(|i|format!("S{i}")).collect::<Vec<_>>()}),
+        json!({"selectedTickers":(0..11).map(|i|format!("S{i}")).collect::<Vec<_>>()}),
+        json!({"rationale":PRIVATE}),
+    ] {
+        let mut summary = valid.clone();
+        summary.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        invalid.push(summary);
+    }
+    for summary in invalid {
+        let result = with_delivery(json!({"status":"published","receipt":{"planId":ACCEPTED},"runSummary":summary}),
+            async |_, _, _| { panic!("invalid metadata must never reach delivery") }).await;
+        assert_eq!(result["status"], "published");
+        assert_eq!(result["telegram"]["status"], "not_sent");
+        assert_eq!(result["telegram"]["retry"], false);
+        assert!(!result["telegram"].to_string().contains(PRIVATE));
+    }
+    for summary in [None, Some(Value::Null)] {
+        let mut result = json!({"status":"already_published","receipt":{"planId":ACCEPTED}});
+        if let Some(summary) = summary { result["runSummary"] = summary; }
+        let delivered = with_delivery(result, async |_, _, summary| {
+            assert!(summary.is_none());
+            Ok(json!({"sent":true}))
+        }).await;
+        assert_eq!(delivered["telegram"]["sent"], true);
+    }
 }
 
 fn preview_screen(m: Market, names: &[String]) -> Value {

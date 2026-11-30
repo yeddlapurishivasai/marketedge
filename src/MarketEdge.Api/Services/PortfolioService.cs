@@ -11,7 +11,8 @@ public sealed class PortfolioError(int status, string message) : Exception(messa
     public int Status { get; } = status;
 }
 
-public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId, Guid? ScheduleJobId = null, Guid? WatchlistRunId = null);
+public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId, Guid? ScheduleJobId = null,
+    Guid? WatchlistRunId = null, int? NativeScheduleVersion = null);
 
 public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvider clock, IConfiguration? config = null)
 {
@@ -268,6 +269,12 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         });
         if (!allowed)
             throw Missing();
+        if (actor.NativeScheduleVersion is { } nativeVersion)
+        {
+            if (capability != "manualPaperRun" || !await db.Set<SwingSchedule>().AsNoTracking()
+                .AnyAsync(s => s.PortfolioId == row.Id && s.Enabled && s.Version == nativeVersion, ct))
+                throw Conflict("Native paper schedule changed or was disabled.");
+        }
         if (actor.ScheduleJobId is { } jobId)
             await CheckScheduleFenceAsync(row, actor.PrincipalId, jobId, capability, clock.GetUtcNow(), ct);
     }

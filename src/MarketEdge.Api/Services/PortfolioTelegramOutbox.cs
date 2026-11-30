@@ -55,13 +55,21 @@ public sealed partial class PortfolioService
     private async Task EnqueueTelegramSwingAsync(PaperPortfolio row, SwingRunResult result, DateTimeOffset now, CancellationToken ct)
     {
         if (await TelegramDestinationAsync(row.Id, "swing", ct) is not { } route) return;
-        var changes = new[] { ("entry", "Entries"), ("exit", "Exits"), ("stop_move", "Stops raised"), ("watchlist", "Watchlist closed") }
-            .Select(k => (Label: k.Item2, Rows: result.Actions.Where(a => a.Kind == k.Item1 && a.Ticker != null)
-                .Select(a => a.Ticker!).ToArray())).Where(a => a.Rows.Length != 0)
-            .Select(a => $"{a.Label}: {Tickers(a.Rows)}").ToArray();
-        AddDelivery(row, route, "swing", result.RunId, now,
-            $"Paper Swing run {result.Session.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}: " +
-            (changes.Length == 0 ? "no action." : string.Join("; ", changes) + "."));
+        // New fills, cash entries and stop changes are still pending in this same transaction.
+        await db.SaveChangesAsync(ct);
+        var affected = result.Actions.Where(a => a.PositionId.HasValue).Select(a => a.PositionId!.Value).Distinct().ToArray();
+        var positions = await Positions(row).AsNoTracking().Where(p => p.Status == "open" || affected.Contains(p.Id)).ToArrayAsync(ct);
+        var text = TelegramPortfolioMessages.PaperRun(row, result, positions, await CashAsync(row, ct));
+        var prefix = $"[{(row.Market == "india" ? "India" : "US")} Swing] ";
+        var parts = TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.OutboxLimit - prefix.Length,
+            FormattableString.Invariant($"Paper Swing {result.Session:yyyy-MM-dd} | run {result.RunId:D}"));
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var receipt = i == 0 ? result.RunId :
+                new Guid(Convert.FromHexString(Digest(FormattableString.Invariant($"telegram-swing-part/v1:{result.RunId:D}:{i}")))[..16]);
+            var delivery = AddDelivery(row, route, "swing", receipt, now, parts[i]);
+            delivery.AvailableAt = now.AddMilliseconds(i);
+        }
     }
 
     private TelegramDelivery AddDelivery(PaperPortfolio row, OutboxDestination route, string kind, Guid receipt,

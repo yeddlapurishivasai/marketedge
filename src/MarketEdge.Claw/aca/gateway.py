@@ -58,7 +58,7 @@ wire_api = "responses"
 timeout_secs = 120
 ''', f'uri = "{FOUNDRY}"\nmodel = "{MODEL}"\n']
     if cron:
-        parts[0] = parts[0].replace("[scheduler]\nenabled = false", "[reliability]\nscheduler_retries = 0\n[scheduler]\nenabled = true")
+        parts[0] = parts[0].replace("[scheduler]\nenabled = false", "[reliability]\nscheduler_retries = 0\n[scheduler]\nenabled = true\ncatch_up_on_startup = false")
     for market, portfolio in PORTFOLIOS.items():
         bindings = [(f"telegram_{market}_{role}", f"telegram_{market}_{role}_paper", role, [])
                     for role in ("read", "preview")]
@@ -77,7 +77,7 @@ model_provider = "custom.telegram"
 risk_profile = "{alias}"
 mcp_bundles = ["{server}"]
 skill_bundles = {json.dumps(skills)}
-cron_jobs = {json.dumps([market + "_watchlist", market + "_paper"] if cron else [])}
+cron_jobs = {json.dumps([market + "_watchlist", market + "_paper_morning", market + "_paper_afternoon"] if cron else [])}
 delegate_same_risk_profile = false
 [risk_profiles.{alias}]
 level = "supervised"
@@ -96,10 +96,15 @@ tool_timeout_secs = 420
 env = {{ MARKETEDGE_PAPER_MARKET = "{market}", MARKETEDGE_PAPER_PORTFOLIO_ID = "{portfolio}" }}
 ''')
         if cron:
-            for lane, expr in [("watchlist","0 22 * * *" if market == "india" else "0 5 * * *"),("paper","*/5 * * * *")]:
-                parts.append(f'\n[cron.{market}_{lane}]\nname = "{market.upper()} {lane} (verified exchange calendar)"\n'
+            jobs = [("watchlist", "watchlist", "0 22 * * *" if market == "india" else "0 5 * * *", "Asia/Kolkata"),
+                    ("paper_morning", "paper", "45 9 * * 1-5" if market == "india" else "0 10 * * 1-5",
+                     "Asia/Kolkata" if market == "india" else "America/New_York"),
+                    ("paper_afternoon", "paper", "0 15 * * 1-5" if market == "india" else "30 15 * * 1-5",
+                     "Asia/Kolkata" if market == "india" else "America/New_York")]
+            for job, lane, expr, timezone in jobs:
+                parts.append(f'\n[cron.{market}_{job}]\nname = "{market.upper()} {job} (fixed market time)"\n'
                              f'job_type = "shell"\ncommand = "marketedge-cron {market} {lane}"\n'
-                             f'schedule = {{ kind = "cron", expr = "{expr}", tz = "Asia/Kolkata" }}\n')
+                             f'schedule = {{ kind = "cron", expr = "{expr}", tz = "{timezone}" }}\n')
     return "".join(parts)
 
 
@@ -167,7 +172,7 @@ def planner_env(market, model=False):
 
 def owner_run(market, action, *args):
     commands = {"watchlist": "paper-owner-update-once", "paper": "paper-owner-evaluate-once",
-                "status": "paper-claw-schedule-status", "apply": "paper-owner-apply-saved"}
+                "status": "paper-claw-schedule-status", "readiness": "paper-watchlist-readiness", "apply": "paper-owner-apply-saved"}
     if action not in commands or (action == "apply" and not 2 <= len(args) <= 11) or (action != "apply" and args):
         raise ValueError("Invalid manual paper command")
     os.execve(RUNNER, [RUNNER, commands[action], *args], planner_env(market, model=action == "watchlist"))
@@ -196,6 +201,14 @@ def init_state(root, *, require_existing=False):
         raise ValueError("Unexpected native cron configuration")
     for section in ("gateway", "scheduler", "tools"):
         for k, v in ref[section].items():
+            if section == "scheduler" and k == "enabled" and native_cron():
+                if not isinstance(cfg.get(section, {}).get(k), bool):
+                    raise ValueError("Invalid native scheduler enabled setting")
+                continue
+            if section == "scheduler" and k == "catch_up_on_startup" and native_cron():
+                if not isinstance(cfg.get(section, {}).get(k), bool):
+                    raise ValueError("Invalid native scheduler catch-up setting")
+                continue
             if cfg.get(section, {}).get(k) != v:
                 raise ValueError("Unexpected gateway/scheduler policy; refusing to start")
     if set(cfg.get("agents", {})) != set(ref["agents"]) or cfg.get("channels", {}).get("telegram"):
@@ -455,6 +468,8 @@ def serve_exclusive(*, require_existing):
             children.append(subprocess.Popen([RUNNER, "paper-owner-telegram-inbox"], env=planner_env("india", model=True),
                                              start_new_session=True))
         edge = {k: os.getenv(k, "") for k in ("MARKETEDGE_ACA_OWNER_OID", "MARKETEDGE_ACA_TENANT_ID")}
+        if native_cron():
+            edge["MARKETEDGE_OWNER_AUTOMATIONS"] = "1"
         if os.getenv("MARKETEDGE_ACA_STORAGE") == "replica-local":
             edge.update({k: os.environ[k] for k in ("IDENTITY_ENDPOINT", "IDENTITY_HEADER") if k in os.environ})
             edge["MARKETEDGE_OWNER_COMMANDS"] = "1"

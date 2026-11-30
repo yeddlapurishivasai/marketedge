@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace MarketEdge.Api.E2ETests;
 
+[Collection("Portfolio Telegram SQL")]
 public sealed class ManualChatRunTests
 {
     private static JsonElement Json(object value) =>
@@ -14,11 +15,14 @@ public sealed class ManualChatRunTests
     private sealed class FixtureQuotes : IManualYahooCandle, IKiteSwingCandleClient
     {
         public int Reads { get; private set; }
-        public Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
+        public decimal Price { get; set; } = 101m;
+        public Func<Task>? BeforeRead { get; set; }
+        public async Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
         {
             Assert.Equal(("india", "PAPERBUY"), (market, ticker));
             Reads++;
-            return Task.FromResult<decimal?>(101m);
+            if (BeforeRead != null) await BeforeRead();
+            return Price;
         }
         public Task<decimal?> ReadCloseAsync(string key, string token, string symbol, DateTimeOffset end, CancellationToken ct) =>
             throw new InvalidOperationException("The fixture has no broker connection.");
@@ -36,6 +40,7 @@ public sealed class ManualChatRunTests
         var book = await new PortfolioService(db, f.Clock).CreateAsync(owner,
             new("Manual test", "india", 1000m, "Fixture", "fixture"), default);
         var id = book.Id;
+        await TelegramOutboxSqlTests.EnableTestTopicAsync(db, owner, id);
         var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
             ["Portfolios:AllowYahooFills"]="true", ["Portfolios:AzureSwing:TenantId"]=owner.TenantId.ToString(),
             ["Portfolios:AzureSwing:OwnerId"]=owner.PrincipalId.ToString(), ["Portfolios:AzureSwing:india"]=id.ToString(),
@@ -81,6 +86,9 @@ public sealed class ManualChatRunTests
         // The initial publication already used this session's reservation. Separate explicit
         // invocations can still screen and save against it without issuing any test ticket.
         var snapshots=new HashSet<string>();
+        var telegramReceipt = Guid.NewGuid();
+        db.Add(new PortfolioActivity(telegramReceipt, id, chat.PrincipalId, "telegram_command", "fixture:watchlist", f.Clock.Now));
+        await db.SaveChangesAsync();
         foreach (var _ in Enumerable.Range(0,2))
         {
             var run=chat with {WatchlistRunId=Guid.NewGuid()};
@@ -92,6 +100,12 @@ public sealed class ManualChatRunTests
             var saved=await service.SaveWatchlistPreviewAsync(run,id,new(key,[],new(key,id,day,[])),evidence,default);
             Assert.Equal(plan.PlanId,saved.PlanId);
         }
+        var reused = chat with { WatchlistRunId = telegramReceipt };
+        var reusedScreen = Json(await service.PreviewScreenAsync(reused, id, evidence, default));
+        var reusedSnapshot = reusedScreen.GetProperty("snapshotId").GetString()!;
+        var reusedError = await Assert.ThrowsAsync<PortfolioError>(() =>
+            service.ReservePreviewBudgetAsync(reused, id, new(reusedSnapshot, day), evidence, default));
+        Assert.Contains("already admitted", reusedError.Message);
         Assert.False(await db.Set<PortfolioFill>().AnyAsync(x => x.PortfolioId == id));
         var morning = await Due("execute");
         var first = Json(await Paper(morning));
@@ -103,17 +117,62 @@ public sealed class ManualChatRunTests
         f.Clock.Now = f.Clock.Now.AddMinutes(10);
         var traded = Json(await Paper(chat));
         Assert.Contains(traded.GetProperty("actions").EnumerateArray(), a => a.GetProperty("kind").GetString()=="entry");
+        var entryNotice = await db.Set<TelegramDelivery>().AsNoTracking()
+            .SingleAsync(d => d.PortfolioId == id && d.Kind == "swing" && d.ReceiptId == traded.GetProperty("runId").GetGuid());
+        Assert.Contains("Current positions after run (1):", entryNotice.Message);
+        Assert.Contains("PAPERBUY: long 3; entry 101.00; mark 101.00; SL 95.00", entryNotice.Message);
+        Assert.Contains("Total defined open risk: INR 18.588", entryNotice.Message);
+        var noticeCount = await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == id && d.Kind == "swing");
         var reads = quotes.Reads;
-        var replay = Json(await Paper(chat));
-        Assert.Equal("already_processed", replay.GetProperty("status").GetString());
-        Assert.Equal(traded.GetProperty("runId").GetGuid(), replay.GetProperty("runId").GetGuid());
+        foreach (var _ in Enumerable.Range(0, 20))
+        {
+            var replay = Json(await Paper(chat));
+            Assert.Equal("already_processed", replay.GetProperty("status").GetString());
+            Assert.Equal(traded.GetProperty("runId").GetGuid(), replay.GetProperty("runId").GetGuid());
+        }
         Assert.Equal(reads, quotes.Reads);
+        Assert.Equal(noticeCount, await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == id && d.Kind == "swing"));
         Assert.Single(await db.Set<PortfolioFill>().Where(x => x.PortfolioId == id).ToListAsync());
+        f.Clock.Now = f.Clock.Now.AddMinutes(5);
+        var native = chat with { NativeScheduleVersion = schedule.Version };
+        var disabledVersion = 0;
+        var ticksBefore = await db.Set<PortfolioTick>().CountAsync(t => t.PortfolioId == id);
+        quotes.BeforeRead = async () =>
+            disabledVersion = (await service.SetSwingScheduleAsync(owner, id, new(false, 60, schedule.Version), default)).Version;
+        Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Paper(native))).Status);
+        Assert.True(disabledVersion > 0);
+        Assert.Equal(ticksBefore, await db.Set<PortfolioTick>().CountAsync(t => t.PortfolioId == id));
+        Assert.Equal(noticeCount, await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == id && d.Kind == "swing"));
+        quotes.BeforeRead = null;
+        schedule = await service.SetSwingScheduleAsync(owner, id, new(true, 60, disabledVersion), default);
+        Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Paper(native))).Status);
         f.Clock.Now = new DateTimeOffset(day.ToDateTime(new TimeOnly(9,31)), TimeSpan.Zero);
         var afternoon = await Due("execute");
         Assert.Equal("afternoon", Json(await Paper(afternoon)).GetProperty("slot").GetString());
         await service.SetSwingScheduleAsync(owner, id, new(false,60,schedule.Version), default);
         Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(()=>Paper(afternoon))).Status);
+        f.Clock.Now = f.Clock.Now.AddMinutes(5);
+        var unscheduled = Json(await Paper(chat));
+        Assert.Equal("processed", unscheduled.GetProperty("status").GetString());
+        Assert.Equal("intraday", unscheduled.GetProperty("slot").GetString());
+        f.Clock.Now = f.Clock.Now.AddMinutes(5);
+        quotes.Price = 120m;
+        var protectedRun = Json(await Paper(chat));
+        Assert.Contains(protectedRun.GetProperty("actions").EnumerateArray(), a => a.GetProperty("kind").GetString() == "stop_move");
+        var protectedNotice = await db.Set<TelegramDelivery>().AsNoTracking().SingleAsync(d =>
+            d.PortfolioId == id && d.Kind == "swing" && d.ReceiptId == protectedRun.GetProperty("runId").GetGuid());
+        Assert.Contains("PAPERBUY: SL 95.00 -> 101.00", protectedNotice.Message);
+        Assert.Contains("mark 120.00; SL 101.00", protectedNotice.Message);
+        Assert.Contains("Total defined open risk: INR 0.606", protectedNotice.Message);
+        f.Clock.Now = f.Clock.Now.AddMinutes(5);
+        quotes.Price = 99m;
+        var exitedRun = Json(await Paper(chat));
+        Assert.Contains(exitedRun.GetProperty("actions").EnumerateArray(), a => a.GetProperty("kind").GetString() == "exit");
+        var exitedNotice = await db.Set<TelegramDelivery>().AsNoTracking().SingleAsync(d =>
+            d.PortfolioId == id && d.Kind == "swing" && d.ReceiptId == exitedRun.GetProperty("runId").GetGuid());
+        Assert.Contains("Exits (1):\nPAPERBUY: 3 @ 99.00; SL was 101.00", exitedNotice.Message);
+        Assert.Contains("Current positions after run (0): none", exitedNotice.Message);
+        Assert.Contains("Total defined open risk: INR 0.00", exitedNotice.Message);
         f.Clock.Now = f.Clock.Now.AddHours(8);
         Assert.Equal("market_closed", Json(await Paper(chat)).GetProperty("status").GetString());
     }

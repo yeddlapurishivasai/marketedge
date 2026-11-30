@@ -1,14 +1,25 @@
 # Running the portfolio-bound paper scheduler
 
-MarketEdge SQL owns the opt-in, verified exchange calendar, paper portfolios and run history. The **native ZeroClaw daemon** is the only clock on `market-edge-claw-01` (`MARKETEDGE_NATIVE_CRON=1`). Config → Agents → the market agent → Cron lists its two real native jobs. The nightly trigger checks the exchange session; the paper trigger checks every five minutes and evaluates only a verified open+30/close−30 opportunity. A cron wake is not a trade. The former independent dispatcher is retired; do not install parallel workers.
+MarketEdge SQL owns the opt-in, verified exchange calendar, paper portfolios and run history. The **native ZeroClaw daemon** is the only clock on `market-edge-claw-01` (`MARKETEDGE_NATIVE_CRON=1`). Config → Agents → the market agent → Cron lists one watchlist job and two paper jobs. Paper jobs run at fixed regular-session times on weekdays, not every five minutes. The former independent dispatcher is retired; do not install parallel workers.
 
-| Workflow | Verified opportunity |
+The [paired owner dashboard](claw-container-access.md#owner-checks-after-deployment) also supports native job management in **Automations** without granting general configuration or admin access. Pausing/deleting a job or disabling the native scheduler can stop automatic wakes. Existing agent command/tool restrictions remain in force; the portfolio's SQL opt-in gates native paper jobs.
+
+| Workflow | Native trigger |
 |---|---|
 | India watchlist | 22:00 IST on each Indian trading day |
 | US watchlist | 05:00 IST the morning after each US trading session |
-| Both paper evaluations | 30 minutes after actual open and 30 minutes before actual close |
+| India paper morning / afternoon | 09:45 / 15:00 Asia/Kolkata, Monday–Friday |
+| US paper morning / afternoon | 10:00 / 15:30 America/New_York, Monday–Friday |
 
-Exchange holidays have no slot; early closes and US daylight saving follow the verified calendar. In either paired market chat, `Dry run schedule` **only reads** the upcoming windows: it does not claim, call Foundry, trade, or send Telegram. The signed-in owner's **Settings → Unattended Swing schedule** shows actual attempts separately. Disabling a book prevents new claims for it. No missed window is backfilled. The gateway uses its existing API managed identity and Foundry credential; pairing and Telegram are not scheduler credentials.
+**Watchlist triggers always execute:** a scheduled wake or the dashboard's **Run** action starts the same explicit owner watchlist workflow, with a fresh invocation ID. It is not admitted only during the five-minute nightly SQL slot. The enabled native job controls automatic watchlist wakes; the SQL paper schedule opt-in is not a manual watchlist gate. Non-trading-day wakes can screen the next verified session, and existing accepted plans can be screened for additions. Normal per-run model-budget, data, portfolio-binding and selection checks remain; this does not force trades or fabricate a trading session. Results and failures appear in native run history and SQL watchlist activity, not as SQL scheduled watchlist claims.
+
+These paper triggers are open+30 / close−30 for **regular sessions**. The US timezone follows daylight saving automatically. Fixed cron does not skip exchange holidays or move the afternoon trigger on an early-close day: a closed market returns `market_closed` without trading writes. There is no extra early-close wake, by design. Native catch-up is off by default; turning it on can dispatch overdue native jobs, but cannot fabricate historical fills.
+
+**Manual runs:** `Run paper trading now` in the paired gateway or linked owner Telegram, and **Run** on a native paper automation, can be requested repeatedly outside the two scheduled slots. The API has no manual run quota or open+30/close−30 admission gate. It selects the latest completed five-minute candle during a verified open session and retains authentication, portfolio binding, paper-only execution, fresh-data/risk checks and per-candle fill idempotency. Repeating the same candle returns `already_processed`; a later completed candle can produce another evaluation. Native paper jobs still honor the portfolio's schedule opt-in; direct owner chat/Telegram commands do not require that opt-in.
+
+Native paper calls carry the SQL schedule version read before dispatch. The API checks that the setting is still enabled at that exact version both before collecting candles and inside the locked fill transaction. Disabling or changing the schedule cannot turn a refused slot claim into an unfenced automatic evaluation. Direct owner chat/Telegram paper commands omit this native guard and remain usable when unattended scheduling is off.
+
+In either paired market chat, `Dry run schedule` **only reads** the upcoming verified SQL windows: it does not claim, call Foundry, trade, or send Telegram, and is not a preview of edited native cron expressions. The signed-in owner's **Settings → Unattended Swing schedule** shows claimed verified-window attempts separately. Native paper runs outside those windows are recorded in native run history and SQL paper receipts, not as scheduled slot claims. Disabling a book prevents native paper dispatches and new claims; it does not block direct manual commands. The gateway uses its existing API managed identity and Foundry credential; pairing and Telegram are not scheduler credentials.
 
 ## Alternative standalone worker deployment (not for the Azure gateway books)
 

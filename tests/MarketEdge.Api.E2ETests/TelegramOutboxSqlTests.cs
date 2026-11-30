@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace MarketEdge.Api.E2ETests;
 
+[Collection("Portfolio Telegram SQL")]
 public sealed partial class TelegramOutboxSqlTests
 {
     internal static async Task<Guid> EnableTestTopicAsync(MarketEdgeDbContext db, PortfolioActor owner, Guid id)

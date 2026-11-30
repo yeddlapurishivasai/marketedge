@@ -25,11 +25,22 @@ pub(super) struct Request {
 
 impl Request {
     pub(super) fn new(instructions: &str, input: &str, output: u64) -> Result<Self> {
+        Self::build(instructions, input, output, None)
+    }
+
+    pub(super) fn structured(instructions: &str, input: &str, output: u64, schema: Value) -> Result<Self> {
+        Self::build(instructions, input, output, Some(schema))
+    }
+
+    fn build(instructions: &str, input: &str, output: u64, schema: Option<Value>) -> Result<Self> {
         let mut envelope = json!({
             "model":MODEL, "instructions":"", "input":"",
             "store":false, "truncation":"disabled", "reasoning":{"effort":"low"},
             "max_output_tokens":output
         });
+        if let Some(schema) = schema {
+            envelope["text"] = json!({"format":{"type":"json_schema","name":"watchlist_shortlist","strict":true,"schema":schema}});
+        }
         // Tokenize both decoded message fields independently using the pinned
         // vocabulary embedded in the binary. JSON escaping is HTTP framing,
         // not extra input text. Bound ALL envelope fields by UTF-8 bytes plus
@@ -143,6 +154,7 @@ impl Provider {
             .await
             .map_err(|_| Error("uncertain inference outcome; reservation retained"))?;
         if !r.status().is_success() {
+            eprintln!("watchlist_inference refused run={run} pass={pass} http_status={}", r.status().as_u16());
             return Err(Error("inference refused; reservation retained"));
         }
         let mut bytes = Vec::new();
@@ -271,6 +283,20 @@ struct Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_schema_is_sent_and_included_in_the_uncached_cost_bound() {
+        let schema = json!({"type":"object","properties":{"finalists":{"type":"array","items":{"type":"string"}}},
+            "required":["finalists"],"additionalProperties":false});
+        let plain = Request::new("Only JSON.", "Candidate data.", 100).unwrap();
+        let structured = Request::structured("Only JSON.", "Candidate data.", 100, schema.clone()).unwrap();
+        let wire: Value = serde_json::from_slice(&structured.body).unwrap();
+        assert_eq!(wire["text"]["format"]["type"], "json_schema");
+        assert_eq!(wire["text"]["format"]["strict"], true);
+        assert_eq!(wire["text"]["format"]["schema"], schema);
+        assert!(structured.ceiling() > plain.ceiling());
+        assert_eq!(structured.output, plain.output);
+    }
 
     #[test]
     fn token_bound_covers_both_decoded_text_fields_and_wire_template() {
