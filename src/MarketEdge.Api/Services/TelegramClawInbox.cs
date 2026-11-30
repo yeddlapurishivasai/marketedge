@@ -14,6 +14,8 @@ internal sealed record InboxMessage(long Sender, long Chat, int Topic, string Ve
 
 public sealed partial class TelegramSettingsService
 {
+    private const string DirectRoute="dm";
+    internal const string DirectAsk="ask_private";
     private static readonly HttpClient InboxHttp = new(new SocketsHttpHandler {
         AllowAutoRedirect=false, UseProxy=false, UseCookies=false, ActivityHeadersPropagator=null
     }) { Timeout=TimeSpan.FromSeconds(9), MaxResponseContentBufferSize=256_000 };
@@ -44,14 +46,21 @@ public sealed partial class TelegramSettingsService
         if (sender<=0 || Field(from,"is_bot").ValueKind!=JsonValueKind.False || age is < -15 or > 300 ||
             text is not {Length: > 0 and <= 2000} || new[]{"forward_origin","forward_date","forward_from","sender_chat","via_bot","external_reply","is_automatic_forward"}
                 .Any(k=>Field(m,k).ValueKind!=JsonValueKind.Undefined)) return null;
-        var match=Regex.Match(text.Trim(),@"^/(link|ask|watchlist|paper|schedule)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]+))?$", RegexOptions.CultureInvariant);
+        var trimmed=text.Trim(); var type=Str(Field(chat,"type"));
+        var direct=type=="private" && group==sender && topic==0;
+        var forumTopic=type=="supergroup" && Field(chat,"is_forum").ValueKind==JsonValueKind.True &&
+            Field(m,"is_topic_message").ValueKind==JsonValueKind.True && group<0 && topic is >1 and <=int.MaxValue;
+        if(trimmed.Length==0) return null;
+        // Plain text is a read-only question, either directly to the bot or in a saved forum topic.
+        if(!trimmed.StartsWith('/'))
+            return direct ? new(sender,group,0,"ask",trimmed) : forumTopic ? new(sender,group,(int)topic,"ask",trimmed) : null;
+        var match=Regex.Match(trimmed,@"^/(link|ask|watchlist|paper|schedule)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]+))?$", RegexOptions.CultureInvariant);
         if(!match.Success || match.Groups[2].Success && !string.Equals(match.Groups[2].Value,username,StringComparison.OrdinalIgnoreCase)) return null;
         var verb=match.Groups[1].Value; var arg=match.Groups[3].Value.Trim();
-        if(verb=="link") return group==sender && Str(Field(chat,"type"))=="private" && topic==0 && arg.Length==40 && arg.All(char.IsAsciiHexDigit)
-            ? new(sender,group,0,verb,arg) : null;
-        if(Str(Field(chat,"type"))!="supergroup" || Field(chat,"is_forum").ValueKind!=JsonValueKind.True ||
-            Field(m,"is_topic_message").ValueKind!=JsonValueKind.True || group>=0 || topic is <=1 or >int.MaxValue ||
-            (verb=="ask" ? arg.Length==0 : arg.Length!=0)) return null;
+        if(verb=="link") return direct && arg.Length==40 && arg.All(char.IsAsciiHexDigit) ? new(sender,group,0,verb,arg) : null;
+        // A direct chat has no topic, so it cannot select a portfolio for a run.
+        if(direct) return verb=="ask" && arg.Length>0 ? new(sender,group,0,verb,arg) : null;
+        if(!forumTopic || (verb=="ask" ? arg.Length==0 : arg.Length!=0)) return null;
         return new(sender,group,(int)topic,verb,arg);
     }
 
@@ -113,6 +122,10 @@ public sealed partial class TelegramSettingsService
                     await Codes(owner).ExecuteDeleteAsync(ct);
                 }
             }
+        } else if(message is {Topic:0, Verb:"ask"} && message.Chat==message.Sender && current.LinkedSenderId==message.Sender) {
+            var receipt=Guid.NewGuid();
+            db.Add(new PortfolioActivity(receipt,anchor.Id,caller.PrincipalId,"telegram_command",$"{version}:{DirectRoute}:ask",clock.GetUtcNow()));
+            command=new(receipt,anchor.Id,anchor.Market,DirectAsk,message.Argument);
         } else if(message!=null && current.LinkedSenderId==message.Sender && current.GroupId==message.Chat) {
             var route=await Topics(owner).AsNoTracking().SingleOrDefaultAsync(t=>t.Enabled && t.ChatId==message.Chat && t.MessageThreadId==message.Topic,ct);
             var book=route==null ? null : await Owned(owner).SingleOrDefaultAsync(p=>p.Id==route.PortfolioId,ct);
@@ -133,12 +146,26 @@ public sealed partial class TelegramSettingsService
         if(request.Text is not {Length:>0 and <=3000}) throw Invalid("Invalid Telegram reply length.");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         var bot=await LockBotAsync(owner,ct) ?? throw Missing();
-        var route=await Topics(owner).SingleOrDefaultAsync(t=>t.PortfolioId==id && t.Enabled && t.ChatId==bot.GroupId,ct);
         var activity=db.Set<PortfolioActivity>();
         var receipt=await activity.SingleOrDefaultAsync(a=>a.Id==request.Receipt && a.PortfolioId==id && a.ActorId==caller.PrincipalId && a.Kind=="telegram_command",ct);
-        if(bot.LinkedSenderId==null || route?.ChatId is not <0 || route.MessageThreadId is not >1 || receipt==null ||
-            receipt.At<clock.GetUtcNow().AddMinutes(-10) || !receipt.Detail.StartsWith($"{bot.BotVersion}:{route.RouteVersion}:",StringComparison.Ordinal) ||
+        if(receipt==null || receipt.At<clock.GetUtcNow().AddMinutes(-10) ||
             await activity.AnyAsync(a=>a.PortfolioId==id && a.Kind=="telegram_reply_attempt" && a.Detail==request.Receipt.ToString(),ct)) throw Changed();
+        if(receipt.Detail.StartsWith($"{bot.BotVersion}:{DirectRoute}:",StringComparison.Ordinal)) {
+            // A direct question is answered only in the linked owner's private chat with the bot.
+            if(bot.LinkedSenderId is not >0) throw Changed();
+            db.Add(new PortfolioActivity(Guid.NewGuid(),id,caller.PrincipalId,"telegram_reply_attempt",request.Receipt.ToString(),clock.GetUtcNow()));
+            await SaveAsync(ct); await tx.CommitAsync(ct);
+            db.ChangeTracker.Clear();
+            await using var direct=await db.Database.BeginTransactionAsync(ct);
+            var current=await LockBotAsync(owner,ct) ?? throw Missing();
+            if(current.BotVersion!=bot.BotVersion || current.LinkedSenderId!=bot.LinkedSenderId) throw Changed();
+            await sender.SendPrivateAsync(cipher.Unprotect(current),current.LinkedSenderId.Value,request.Text,ct);
+            await direct.CommitAsync(ct);
+            return;
+        }
+        var route=await Topics(owner).SingleOrDefaultAsync(t=>t.PortfolioId==id && t.Enabled && t.ChatId==bot.GroupId,ct);
+        if(bot.LinkedSenderId==null || route?.ChatId is not <0 || route.MessageThreadId is not >1 ||
+            !receipt.Detail.StartsWith($"{bot.BotVersion}:{route.RouteVersion}:",StringComparison.Ordinal)) throw Changed();
         db.Add(new PortfolioActivity(Guid.NewGuid(),id,caller.PrincipalId,"telegram_reply_attempt",request.Receipt.ToString(),clock.GetUtcNow()));
         await SaveAsync(ct); await tx.CommitAsync(ct);
         db.ChangeTracker.Clear();

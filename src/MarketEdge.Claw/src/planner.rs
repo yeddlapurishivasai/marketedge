@@ -22,7 +22,7 @@ pub(crate) fn check_provider_configuration() -> std::result::Result<(), Box<dyn 
 }
 
 pub(crate) async fn answer_topic(question: &str, watchlist: Value) -> std::result::Result<String,String> {
-    let request = Request::new("Answer the owner's question concisely using the supplied MarketEdge watchlist status. This is a read-only question. Do not claim to have taken action. No other portfolio data or tools are available. For actions point to /watchlist or /paper.",
+    let request = Request::new("Answer the owner's question concisely using the supplied MarketEdge watchlist status. This is a read-only question. Do not claim to have taken action. No other portfolio data or tools are available. For actions point to /watchlist or /paper in that market's Telegram topic.",
         &json!({"question":question,"watchlist":watchlist}).to_string(),1024).map_err(|e|e.to_string())?;
     Provider::configured().map_err(|e|e.to_string())?.infer(Uuid::new_v4(),1,request).await.map_err(|e|e.to_string())
 }

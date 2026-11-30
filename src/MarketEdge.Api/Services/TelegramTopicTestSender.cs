@@ -8,6 +8,7 @@ public interface ITelegramTopicTestSender
 {
     Task TestAsync(string botToken, long chat, int thread, CancellationToken ct);
     Task SendWatchlistAsync(string botToken, long chat, int thread, string text, CancellationToken ct);
+    Task SendPrivateAsync(string botToken, long chat, string text, CancellationToken ct);
 }
 
 public sealed class TelegramTopicTestSender : ITelegramTopicTestSender
@@ -40,6 +41,32 @@ public sealed class TelegramTopicTestSender : ITelegramTopicTestSender
             throw new PortfolioError(502, "Delivery could not be confirmed. Check the topic before sending again.");
         }
     }
+
+    public async Task SendPrivateAsync(string botToken, long chat, string text, CancellationToken ct)
+    {
+        using var suppressed = SuppressInstrumentationScope.Begin();
+        try
+        {
+            using var response = await Client.PostAsJsonAsync($"https://api.telegram.org/bot{botToken}/sendMessage",
+                new { chat_id = chat, text }, ct);
+            if (!response.IsSuccessStatusCode)
+                throw new PortfolioError(422, "Telegram did not confirm delivery to the private chat.");
+            using var reply = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+            if (!CorrectPrivateDestination(reply.RootElement, chat))
+                throw new PortfolioError(422, "Telegram did not confirm the owner's private chat.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            throw new PortfolioError(502, "Delivery could not be confirmed. Check the private chat before asking again.");
+        }
+    }
+
+    internal static bool CorrectPrivateDestination(JsonElement root, long chat) =>
+        root.ValueKind == JsonValueKind.Object && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+        && root.TryGetProperty("result", out var m) && m.ValueKind == JsonValueKind.Object
+        && m.TryGetProperty("chat", out var c) && c.ValueKind == JsonValueKind.Object
+        && c.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var cid) && cid == chat
+        && c.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "private";
 
     internal static bool CorrectDestination(JsonElement root, long chat, int thread) =>
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True

@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Publishes the MarketEdge API (including the React UI) and the Python Worker to Azure.
+    Publishes the MarketEdge API (including the React UI), the Python Worker and the Claw gateway to Azure.
 
 .DESCRIPTION
     Deploys application code only (no database). The API publish builds the React
     frontend (clientapp) and bundles it into wwwroot, so this covers API + UI + Worker.
+    The Claw gateway image is built and rolled out via deploy-claw.ps1 (needs Docker).
     Defaults target the 'dr' environment in resource group market-edge-dr-rg-01.
 
     App settings / connection strings are NOT changed here. Use -Configure (and supply
@@ -29,6 +30,12 @@
 .PARAMETER SkipWorker
     Skip the Worker deployment.
 
+.PARAMETER SkipClaw
+    Skip the Claw gateway (Container App) deployment.
+
+.PARAMETER ClawAppName
+    Claw Container App name. Default: market-edge-claw-01
+
 .PARAMETER Configure
     Also (re)apply app settings via configure-apps.ps1 before deploying.
 
@@ -51,7 +58,11 @@
 
 .EXAMPLE
     # Publish only the worker
-    .\deploy-apps.ps1 -SkipApi
+    .\deploy-apps.ps1 -SkipApi -SkipClaw
+
+.EXAMPLE
+    # Publish API (UI) + Claw, skip the worker
+    .\deploy-apps.ps1 -SkipWorker
 
 .EXAMPLE
     # First-time deploy: apply settings, then publish both
@@ -66,6 +77,8 @@ param(
 
     [switch]$SkipApi,
     [switch]$SkipWorker,
+    [switch]$SkipClaw,
+    [string]$ClawAppName    = "market-edge-claw-01",
 
     [switch]$Configure,
     [string]$SqlServer          = "market-edge-dr-sql-server-01.database.windows.net",
@@ -77,7 +90,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = $PSScriptRoot
 
-Write-Host "=== MarketEdge App Deployment (API + UI + Worker) ===" -ForegroundColor Magenta
+Write-Host "=== MarketEdge App Deployment (API + UI + Worker + Claw) ===" -ForegroundColor Magenta
 Write-Host ""
 
 # Optional: (re)apply app settings first
@@ -116,6 +129,16 @@ if (-not $SkipWorker) {
     Write-Host ""
 }
 
+# Claw gateway (Container App)
+if (-not $SkipClaw) {
+    Write-Host "--- Deploy Claw gateway ---" -ForegroundColor Cyan
+    & "$ScriptDir\deploy-claw.ps1" `
+        -ResourceGroup $ResourceGroup `
+        -AppName $ClawAppName | Out-Null
+    Write-Host ""
+}
+
 Write-Host "=== App Deployment Complete ===" -ForegroundColor Magenta
 Write-Host "API/UI: https://$ApiAppName.azurewebsites.net" -ForegroundColor Green
 Write-Host "Worker: https://$WorkerAppName.azurewebsites.net" -ForegroundColor Green
+if (-not $SkipClaw) { Write-Host "Claw:   $ClawAppName (Container App)" -ForegroundColor Green }
