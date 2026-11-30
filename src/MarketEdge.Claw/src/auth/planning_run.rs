@@ -75,13 +75,27 @@ impl ApiClient {
     }
 
     pub(crate) async fn manual_paper_run(&self) -> Result<Value, ApiError> {
+        self.paper_run(None).await
+    }
+
+    pub(crate) async fn native_paper_run(&self, version: i32) -> Result<Value, ApiError> {
+        if version < 1 {
+            return Err(ApiError::Configuration("verified native schedule version required"));
+        }
+        self.paper_run(Some(version)).await
+    }
+
+    async fn paper_run(&self, native_version: Option<i32>) -> Result<Value, ApiError> {
         const ACTION: &str = "manual-paper-run";
         if !self.is_chat_identity() {
             return Err(ApiError::Configuration("owner chat managed identity required"));
         }
         let token = self.bearer(reqwest::Method::POST, ACTION).await?;
-        let response = self.schedule_guard(self.http.post(self.url(ACTION)).bearer_auth(token))
-            .timeout(Duration::from_secs(85)).send().await.map_err(|_| ApiError::Transport(ACTION))?;
+        let request = self.schedule_guard(self.http.post(self.url(ACTION)).bearer_auth(token));
+        let request = if let Some(version) = native_version {
+            request.header("X-MarketEdge-Native-Schedule-Version", version.to_string())
+        } else { request };
+        let response = request.timeout(Duration::from_secs(85)).send().await.map_err(|_| ApiError::Transport(ACTION))?;
         let result: Value = json_body(response, ACTION, 128 * 1024).await?;
         match result["status"].as_str() {
             Some("processed" | "already_processed") if result["runId"].as_str().and_then(parse_uuid).is_some()

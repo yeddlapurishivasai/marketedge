@@ -7,6 +7,8 @@ struct Calendar {
     portfolio_id: Uuid,
     market: Market,
     enabled: bool,
+    #[serde(default)]
+    version: i32,
     watchlist_clock_ist: String,
     next: Vec<Window>,
 }
@@ -49,8 +51,8 @@ pub(crate) async fn native_tick(market: Market, lane: &str) -> Result<(), Box<dy
         })
         .await;
     }
-    native_tick_with(&mut api, market, lane, async |api| {
-        api.manual_paper_run().await
+    native_tick_with(&mut api, market, lane, async |api, version| {
+        api.native_paper_run(version).await
     })
     .await
 }
@@ -78,7 +80,7 @@ async fn native_tick_with(
     api: &mut ApiClient,
     market: Market,
     lane: &str,
-    paper_run: impl AsyncFn(&ApiClient) -> Result<Value, crate::auth::ApiError>,
+    paper_run: impl AsyncFn(&ApiClient, i32) -> Result<Value, crate::auth::ApiError>,
 ) -> Result<(), Box<dyn Error>> {
     if lane != "paper" {
         return Err("unknown native schedule lane".into());
@@ -88,18 +90,21 @@ async fn native_tick_with(
         eprintln!("claw schedule: {market:?} paper disabled");
         return Ok(());
     }
+    if c.version < 1 {
+        return Err("verified native schedule version required".into());
+    }
     let now = Utc::now();
     let w = c
         .next
         .iter()
         .find(|w| w.expires_at > now && w.due_at <= now && w.slot != "watchlist");
     let Some(w) = w else {
-        println!("{}", serde_json::to_string(&paper_run(api).await?)?);
+        println!("{}", serde_json::to_string(&paper_run(api, c.version).await?)?);
         return Ok(());
     };
     let Response { job } = api.embedded_claim(false, market).await?;
     let Some(job) = job else {
-        println!("{}", serde_json::to_string(&paper_run(api).await?)?);
+        println!("{}", serde_json::to_string(&paper_run(api, c.version).await?)?);
         return Ok(());
     };
     if job.job_id.is_nil()
@@ -115,7 +120,7 @@ async fn native_tick_with(
     let remaining = (w.expires_at - Utc::now()).to_std().unwrap_or_default();
     api.guard_job(Some(job.job_id));
     let result = tokio::time::timeout(remaining, async {
-        let r = paper_run(api).await.map_err(|_| "swing_blocked")?;
+        let r = paper_run(api, c.version).await.map_err(|_| "swing_blocked")?;
         if matches!(
             r["status"].as_str(),
             Some("processed" | "already_processed")
@@ -220,7 +225,7 @@ mod tests {
                     200,
                     String::new(),
                     json!({"portfolioId":portfolio,"market":market,
-                    "enabled":true,"watchlistClockIst":clock,"next":[]})
+                    "enabled":true,"version":3,"watchlistClockIst":clock,"next":[]})
                     .to_string(),
                 )
             })
@@ -228,7 +233,8 @@ mod tests {
             let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
             let calls = Cell::new(0);
             for _ in 0..20 {
-                native_tick_with(&mut api, market, "paper", async |_| {
+                native_tick_with(&mut api, market, "paper", async |_, version| {
+                    assert_eq!(version, 3);
                     calls.set(calls.get() + 1);
                     Ok(json!({"status":"already_processed"}))
                 })
@@ -247,14 +253,14 @@ mod tests {
                 (
                     200,
                     String::new(),
-                    json!({"portfolioId":bound,"market":"india","enabled":enabled,
+                    json!({"portfolioId":bound,"market":"india","enabled":enabled,"version":1,
                     "watchlistClockIst":"22:00","next":[]})
                     .to_string(),
                 )
             })
             .await;
             let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
-            let result = native_tick_with(&mut api, Market::India, "paper", async |_| {
+            let result = native_tick_with(&mut api, Market::India, "paper", async |_, _| {
                 panic!("disabled or unbound schedule must not dispatch");
             })
             .await;
@@ -268,7 +274,7 @@ mod tests {
         let due = Utc::now() - TimeDelta::seconds(10);
         let http = mock::server(move |req| {
             let response = if req.line.contains("/claw-schedule ") {
-                json!({"portfolioId":portfolio,"market":"india","enabled":true,
+                json!({"portfolioId":portfolio,"market":"india","enabled":true,"version":7,
                     "watchlistClockIst":"22:00","next":[{"session":due.date_naive(),"slot":"morning",
                         "dueAt":due,"expiresAt":due+TimeDelta::minutes(5)}]})
             } else {
@@ -279,7 +285,8 @@ mod tests {
         }).await;
         let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
         let calls = Cell::new(0);
-        native_tick_with(&mut api, Market::India, "paper", async |_| {
+        native_tick_with(&mut api, Market::India, "paper", async |_, version| {
+            assert_eq!(version, 7);
             calls.set(calls.get() + 1);
             Ok(json!({"status":"already_processed"}))
         })
@@ -295,7 +302,7 @@ mod tests {
             (
                 200,
                 String::new(),
-                json!({"portfolioId":portfolio,"market":"india","enabled":true,
+                json!({"portfolioId":portfolio,"market":"india","enabled":true,"version":1,
                 "watchlistClockIst":"22:00","next":[]})
                 .to_string(),
             )
@@ -303,7 +310,7 @@ mod tests {
         .await;
         let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
         let calls = Cell::new(0);
-        let result = native_tick_with(&mut api, Market::India, "paper", async |_| {
+        let result = native_tick_with(&mut api, Market::India, "paper", async |_, _| {
             calls.set(calls.get() + 1);
             Err(crate::auth::ApiError::Configuration(
                 "fixture candle unavailable",

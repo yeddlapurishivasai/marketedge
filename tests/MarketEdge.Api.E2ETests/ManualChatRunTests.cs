@@ -16,11 +16,13 @@ public sealed class ManualChatRunTests
     {
         public int Reads { get; private set; }
         public decimal Price { get; set; } = 101m;
-        public Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
+        public Func<Task>? BeforeRead { get; set; }
+        public async Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
         {
             Assert.Equal(("india", "PAPERBUY"), (market, ticker));
             Reads++;
-            return Task.FromResult<decimal?>(Price);
+            if (BeforeRead != null) await BeforeRead();
+            return Price;
         }
         public Task<decimal?> ReadCloseAsync(string key, string token, string symbol, DateTimeOffset end, CancellationToken ct) =>
             throw new InvalidOperationException("The fixture has no broker connection.");
@@ -131,6 +133,19 @@ public sealed class ManualChatRunTests
         Assert.Equal(reads, quotes.Reads);
         Assert.Equal(noticeCount, await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == id && d.Kind == "swing"));
         Assert.Single(await db.Set<PortfolioFill>().Where(x => x.PortfolioId == id).ToListAsync());
+        f.Clock.Now = f.Clock.Now.AddMinutes(5);
+        var native = chat with { NativeScheduleVersion = schedule.Version };
+        var disabledVersion = 0;
+        var ticksBefore = await db.Set<PortfolioTick>().CountAsync(t => t.PortfolioId == id);
+        quotes.BeforeRead = async () =>
+            disabledVersion = (await service.SetSwingScheduleAsync(owner, id, new(false, 60, schedule.Version), default)).Version;
+        Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Paper(native))).Status);
+        Assert.True(disabledVersion > 0);
+        Assert.Equal(ticksBefore, await db.Set<PortfolioTick>().CountAsync(t => t.PortfolioId == id));
+        Assert.Equal(noticeCount, await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == id && d.Kind == "swing"));
+        quotes.BeforeRead = null;
+        schedule = await service.SetSwingScheduleAsync(owner, id, new(true, 60, disabledVersion), default);
+        Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Paper(native))).Status);
         f.Clock.Now = new DateTimeOffset(day.ToDateTime(new TimeOnly(9,31)), TimeSpan.Zero);
         var afternoon = await Due("execute");
         Assert.Equal("afternoon", Json(await Paper(afternoon)).GetProperty("slot").GetString());

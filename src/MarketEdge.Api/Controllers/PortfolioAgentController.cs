@@ -97,6 +97,15 @@ public sealed partial class PortfolioAgentController(PortfolioService service, S
         if (!auth.Enabled || User.Identity?.IsAuthenticated != true)
             throw new PortfolioError(401, "Entra application authentication is required.");
         var actor = PortfolioIdentity.Actor(User);
+        if (Request.Headers.TryGetValue("X-MarketEdge-Native-Schedule-Version", out var nativeVersion))
+        {
+            if (ControllerContext.ActionDescriptor.ActionName != "ManualPaperRun" || nativeVersion.Count != 1 ||
+                !int.TryParse(nativeVersion[0], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var version) || version < 1 ||
+                Request.Headers.ContainsKey("X-MarketEdge-Watchlist-Run"))
+                throw new PortfolioError(400, "Invalid native paper schedule guard.");
+            actor = actor with { NativeScheduleVersion = version };
+        }
         if (Request.Headers.TryGetValue("X-MarketEdge-Watchlist-Run", out var run))
         {
             if (run.Count != 1 || !Guid.TryParseExact(run[0], "D", out var id) || id == Guid.Empty ||
