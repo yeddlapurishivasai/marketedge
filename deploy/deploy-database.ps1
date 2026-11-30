@@ -14,8 +14,44 @@
 .PARAMETER SqlPassword
     SQL admin password (prompted securely if not provided).
 
+.PARAMETER UseEntra
+    Uses Microsoft Entra authentication for Azure SQL instead of SQL credentials. For a local
+    deployment, sign in with the authorized Azure CLI account first.
+
+.PARAMETER ReportPath
+    Writes a read-only deployment report before publishing.
+
+.PARAMETER ReportOnly
+    Generates the report, without publishing or running pre-deployment or seed scripts.
+
+.PARAMETER RequireAdditive
+    Publishes only when the deployment report contains no non-create operations or alerts.
+
+.PARAMETER PortfolioOnly
+    Uses the same SQL project to publish only portfolio and Swing evidence objects, leaving
+    existing catalog, options, constraints, and reference data untouched.
+
+.PARAMETER SwingContextOnly
+    Updates only the Swing Stage 2 source view and context capture and available-data procedures. The deployment
+    report must contain no other changes or alerts.
+
+.PARAMETER PaperPositionsOnly
+    Read-only preview of the legacy paper positions upgrade. Requires -ReportOnly and a
+    fresh -ReportPath. Writes and checks both the DAC report and complete generated SQL.
+
+.PARAMETER SwingThesesOnly
+    Read-only preview of the entry-thesis table and weekly Stage 2 context changes.
+    Requires -ReportOnly and a fresh -ReportPath. Rejects partial plans and unrelated DDL.
+
+.PARAMETER WatchlistLifecycleOnly
+    Read-only preview of the watch-item status check and reservation table.
+    Requires -ReportOnly and a fresh -ReportPath. Never publishes.
+
 .PARAMETER SeedData
     If specified, runs SeedData.sql after schema deployment.
+
+.PARAMETER PreviewTicketsOnly
+    Read-only preview targeting only the manual preview test ticket table.
 
 .PARAMETER Configuration
     Build configuration. Default: Release
@@ -33,6 +69,28 @@ param(
 
     [SecureString]$SqlPassword,
 
+    [switch]$UseEntra,
+
+    [string]$ReportPath,
+
+    [switch]$ReportOnly,
+
+    [switch]$RequireAdditive,
+
+    [switch]$PortfolioOnly,
+
+    [switch]$SwingContextOnly,
+
+    [switch]$PaperPositionsOnly,
+
+    [switch]$SwingThesesOnly,
+
+    [switch]$WatchlistLifecycleOnly,
+
+    [switch]$PreviewTicketsOnly,
+
+    [switch]$TelegramSwingOnly,
+
     [switch]$SeedData,
 
     # Optional SQL script run AGAINST THE TARGET *before* the dacpac publish.
@@ -49,19 +107,70 @@ $DbProject = Join-Path $RepoRoot "src\MarketEdge.Database"
 $DacpacPath = Join-Path $DbProject "bin\$Configuration\MarketEdge.Database.dacpac"
 $SeedScript = Join-Path $DbProject "Scripts\SeedData.sql"
 
-# Prompt for password if not provided
-if (-not $SqlPassword) {
-    $SqlPassword = Read-Host -Prompt "Enter SQL password for $SqlUser" -AsSecureString
+# Determine if target is Azure SQL (needs SqlAzureV12 provider)
+$isAzure = $SqlServer -match '\.database\.windows\.net$'
+if ($UseEntra -and (-not $isAzure -or $SqlPassword -or $SeedData -or $PreMigrationScript)) {
+    throw '-UseEntra requires Azure SQL, no SQL password, and no seed or pre-migration scripts.'
 }
-$passwordPointer = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($SqlPassword)
-try {
-    $PlainPassword = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
-} finally {
-    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+if (($ReportOnly -or $RequireAdditive) -and -not $ReportPath) {
+    throw '-ReportPath is required with -ReportOnly or -RequireAdditive.'
+}
+if ($ReportPath -and ($SeedData -or $PreMigrationScript)) {
+    throw 'Previewed deployments do not run seed or pre-migration scripts.'
+}
+if ($PortfolioOnly -and (-not $RequireAdditive -or -not $ReportPath)) {
+    throw '-PortfolioOnly requires -RequireAdditive and -ReportPath.'
+}
+if ($SwingContextOnly -and (-not $ReportPath -or $PortfolioOnly -or $RequireAdditive)) {
+    throw '-SwingContextOnly requires -ReportPath and cannot be combined with -PortfolioOnly or -RequireAdditive.'
+}
+$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly -or $TelegramSwingOnly
+if ($strictPreview) {
+    if (-not $ReportOnly -or -not $ReportPath -or $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
+        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly, $TelegramSwingOnly) | Where-Object { $_ }).Count -ne 1) {
+        throw 'Strict scopes are preview-only and require -ReportOnly -ReportPath without other scopes.'
+    }
+    $localPattern = if ($WatchlistLifecycleOnly) { '^ME_WatchlistRehearsal_[a-f0-9]{32}$' } elseif ($SwingThesesOnly) { '^ME_ThesisRehearsal_[a-f0-9]{32}$' } else { '^ME_PositionsRehearsal_[a-f0-9]{32}$' }
+    if ($PreviewTicketsOnly) { $localPattern = '^ME_TicketRehearsal_[a-f0-9]{32}$' }
+    if ($TelegramSwingOnly) { $localPattern = '^ME_TelegramRehearsal_[a-f0-9]{32}$' }
+    if (($isAzure -and -not $UseEntra) -or (-not $isAzure -and ($SqlServer -ne 'localhost' -or
+            $DatabaseName -cnotmatch $localPattern -or $SqlPassword))) {
+        throw 'Use -UseEntra on Azure, or the disposable localhost Windows-authenticated rehearsal.'
+    }
+    if ($DatabaseName -cnotmatch '^[A-Za-z0-9_]+$') { throw 'Unexpected target database name.' }
+    $ReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    if ([IO.Path]::GetExtension($ReportPath) -ne '.xml') { throw 'Provide a new .xml report path.' }
+    $scriptPath = [IO.Path]::ChangeExtension($ReportPath, '.sql')
+    $masterScript = [IO.Path]::ChangeExtension($ReportPath, $null).TrimEnd('.') + '_Master.sql'
+    foreach ($path in @($ReportPath, $scriptPath, $masterScript)) {
+        if (Test-Path -LiteralPath $path) { throw "Use fresh preview output paths: $path already exists." }
+    }
 }
 
-# Determine if target is Azure SQL (needs SqlAzureV12 provider)
-$isAzure = $SqlServer -match "\.database\.windows\.net"
+if ($UseEntra) {
+    $connection = [System.Data.Common.DbConnectionStringBuilder]::new()
+    $connection['Server'] = "tcp:$SqlServer,1433"
+    $connection['Database'] = $DatabaseName
+    $connection['Authentication'] = 'Active Directory Default'
+    $connection['Encrypt'] = $true
+    $connection['TrustServerCertificate'] = $false
+    $connection['Connect Timeout'] = 15
+    $target = @("/TargetConnectionString:$($connection.ConnectionString)")
+} elseif ($strictPreview) {
+    $target = @("/TargetConnectionString:Server=localhost;Initial Catalog=$DatabaseName;Integrated Security=True;TrustServerCertificate=True")
+} else {
+    if (-not $SqlPassword) {
+        $SqlPassword = Read-Host -Prompt "Enter SQL password for $SqlUser" -AsSecureString
+    }
+    $passwordPointer = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($SqlPassword)
+    try {
+        $PlainPassword = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+    } finally {
+        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+    }
+    $target = @("/TargetServerName:$SqlServer", "/TargetDatabaseName:$DatabaseName",
+        "/TargetUser:$SqlUser", "/TargetPassword:$PlainPassword", '/TargetTrustServerCertificate:True')
+}
 
 # Build dacpac
 Write-Host "Building database project..." -ForegroundColor Cyan
@@ -74,8 +183,36 @@ if ($isAzure) {
 }
 Push-Location $DbProject
 try {
-    dotnet build @buildArgs
-    if ($LASTEXITCODE -ne 0) { throw "Database project build failed" }
+    if ($PortfolioOnly -or $SwingContextOnly -or $strictPreview) {
+        $baselineName = if ($SwingContextOnly) { 'SwingContextBaseline' } else { 'PortfolioBaseline' }
+        $baselineScope = if ($SwingContextOnly) { 'SwingContextBaseline' } else { 'Baseline' }
+        $packageName = if ($SwingContextOnly) { 'SwingContextOnly' } else { 'PortfolioOnly' }
+        $packageScope = if ($SwingContextOnly) { 'SwingContextOnly' } else { 'Portfolio' }
+        if ($strictPreview) {
+            # Keep different target platforms out of each other's incremental build outputs.
+            $platform = if ($isAzure) { 'Azure' } else { 'Local' }
+            $baselineScope = if ($SwingThesesOnly) { 'SwingThesesBaseline' } else { 'PaperPositionsBaseline' }
+            $packageScope = if ($SwingThesesOnly) { 'SwingThesesOnly' } else { 'PaperPositionsOnly' }
+            if ($WatchlistLifecycleOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'WatchlistLifecycleOnly' }
+            if ($PreviewTicketsOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'PreviewTicketsOnly' }
+            if ($TelegramSwingOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'TelegramSwingOnly' }
+            $baselineName = $baselineScope + $platform
+            $packageName = $packageScope + $platform
+        }
+        $baselineDir = Join-Path $DbProject "bin\$Configuration\$baselineName"
+        $packageDir = Join-Path $DbProject "bin\$Configuration\$packageName"
+        $baseline = Join-Path $baselineDir "MarketEdge.$baselineName.dacpac"
+        dotnet build @buildArgs "/p:PortfolioSchemaScope=$baselineScope" "/p:IntermediateOutputPath=obj\$Configuration\$baselineName\" -o $baselineDir
+        if ($LASTEXITCODE -ne 0) { throw "Database baseline build failed: $baselineName." }
+        Copy-Item -LiteralPath (Join-Path $baselineDir 'MarketEdge.Database.dacpac') -Destination $baseline -Force
+        dotnet build @buildArgs "/p:PortfolioSchemaScope=$packageScope" "/p:PortfolioBaselineDacpac=$baseline" `
+            "/p:IntermediateOutputPath=obj\$Configuration\$packageName\" -o $packageDir
+        if ($LASTEXITCODE -ne 0) { throw "Scoped database build failed: $packageName." }
+        $DacpacPath = Join-Path $packageDir 'MarketEdge.Database.dacpac'
+    } else {
+        dotnet build @buildArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Database project build failed.' }
+    }
 } finally {
     Pop-Location
 }
@@ -87,6 +224,65 @@ if (-not $sqlpackage) {
     if (-not (Test-Path $sqlpackage)) {
         throw "sqlpackage not found. Install with: dotnet tool install -g microsoft.sqlpackage"
     }
+}
+
+$publishOptions = @('/p:BlockOnPossibleDataLoss=True', '/p:DropObjectsNotInSource=False')
+if ($RequireAdditive -or $SwingContextOnly -or $strictPreview) {
+    $publishOptions += @('/p:DropConstraintsNotInSource=False', '/p:DropIndexesNotInSource=False',
+        '/p:IncludeCompositeObjects=False', '/p:ScriptDatabaseOptions=False',
+        '/p:IgnorePreDeployScript=True', '/p:IgnorePostDeployScript=True')
+}
+
+if ($strictPreview) {
+    $publishOptions += @('/p:AllowTableRecreation=False', '/p:IgnoreColumnOrder=True', '/p:ScriptNewConstraintValidation=True',
+        '/p:GenerateSmartDefaults=False', '/p:IgnorePermissions=True', '/p:IgnoreRoleMembership=True')
+    & $sqlpackage /Action:DeployReport "/SourceFile:$DacpacPath" @target @publishOptions "/OutputPath:$ReportPath"
+    if ($LASTEXITCODE -ne 0) { throw 'Paper positions report failed. No publish.' }
+    # On Azure the combined /DeployScriptPath + /DeployReportPath form can omit the final
+    # WITH CHECK CHECK batches. Request the complete standalone Script; verify both outputs.
+    & $sqlpackage /Action:Script "/SourceFile:$DacpacPath" @target @publishOptions "/OutputPath:$scriptPath"
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $masterScript)) {
+        throw 'Paper positions preview failed or proposed a master database script. No publish.'
+    }
+    $guard = if ($WatchlistLifecycleOnly) { 'Test-WatchlistLifecyclePlan.ps1' } elseif ($SwingThesesOnly) { 'Test-SwingThesesPlan.ps1' } else { 'Test-PaperPositionsPlan.ps1' }
+    if ($PreviewTicketsOnly) { $guard = 'Test-PreviewTicketsPlan.ps1' }
+    if ($TelegramSwingOnly) { $guard = 'Test-TelegramSwingPlan.ps1' }
+    & (Join-Path $PSScriptRoot $guard) -ReportPath $ReportPath -ScriptPath $scriptPath -DatabaseName $DatabaseName
+    return
+}
+
+if ($ReportPath) {
+    Write-Host "`nPreviewing dacpac deployment to $SqlServer/$DatabaseName..." -ForegroundColor Cyan
+    & $sqlpackage /Action:DeployReport "/SourceFile:$DacpacPath" @target "/OutputPath:$ReportPath" `
+        @publishOptions
+    if ($LASTEXITCODE -ne 0) { throw 'dacpac deployment preview failed.' }
+    if ($RequireAdditive -or $SwingContextOnly) {
+        [xml]$report = Get-Content -LiteralPath $ReportPath -Raw
+        $operationList = $report.SelectSingleNode("/*[local-name()='DeploymentReport']/*[local-name()='Operations']")
+        if ($null -eq $operationList) {
+            throw "Deployment preview did not contain a DACPAC operations list. Review: $ReportPath"
+        }
+        $operations = $operationList.SelectNodes('*')
+        $alerts = $report.SelectNodes("//*[local-name()='Alert' or local-name()='Issue']")
+        if ($SwingContextOnly) {
+            $allowed = @('Alter SqlView [dbo].[SwingPortfolioContextStage2]', 'Alter SqlProcedure [dbo].[SwingPortfolioContextCapture]',
+                'Create SqlProcedure [dbo].[SwingPortfolioContextAvailable]', 'Alter SqlProcedure [dbo].[SwingPortfolioContextAvailable]')
+            $unexpected = @($operations | Where-Object {
+                $operation = $_
+                $operation.LocalName -ne 'Operation' -or $operation.ChildNodes.Count -eq 0 -or
+                @($operation.ChildNodes | Where-Object {
+                    $_.LocalName -ne 'Item' -or
+                    "$($operation.GetAttribute('Name')) $($_.GetAttribute('Type')) $($_.GetAttribute('Value'))" -cnotin $allowed
+                }).Count -gt 0
+            })
+            if ($unexpected.Count -gt 0 -or $alerts.Count -gt 0) {
+                throw "Deployment preview is not an isolated Swing context update or reports alerts. Review: $ReportPath"
+            }
+        } elseif (@($operations | Where-Object { $_.GetAttribute('Name') -ne 'Create' }).Count -gt 0 -or $alerts.Count -gt 0) {
+            throw "Deployment preview is not create-only or reports alerts. Review: $ReportPath"
+        }
+    }
+    if ($ReportOnly) { return }
 }
 
 # Run pre-deployment migration (data-preserving schema changes) if requested
@@ -113,12 +309,8 @@ if ($PreMigrationScript) {
 Write-Host "`nPublishing dacpac to $SqlServer/$DatabaseName..." -ForegroundColor Cyan
 & $sqlpackage /Action:Publish `
     /SourceFile:$DacpacPath `
-    /TargetServerName:$SqlServer `
-    /TargetDatabaseName:$DatabaseName `
-    /TargetUser:$SqlUser `
-    /TargetPassword:$PlainPassword `
-    /TargetTrustServerCertificate:True `
-    /p:BlockOnPossibleDataLoss=True
+    @target `
+    @publishOptions
 
 if ($LASTEXITCODE -ne 0) { throw "dacpac deployment failed" }
 Write-Host "Schema deployed successfully." -ForegroundColor Green

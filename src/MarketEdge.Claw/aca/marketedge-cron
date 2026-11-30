@@ -1,0 +1,11 @@
+#!/usr/local/bin/python -IB
+import os
+import sys
+
+sys.path.insert(0, "/opt/marketedge/aca")
+from gateway import RUNNER, planner_env
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("india", "us") or sys.argv[2] not in ("watchlist", "paper"):
+    sys.exit("Invalid MarketEdge cron trigger")
+market, lane = sys.argv[1:]
+os.execve(RUNNER, [RUNNER, "paper-native-cron", market, lane], planner_env(market, model=lane == "watchlist"))

@@ -1,0 +1,25 @@
+# Dedicated Python 3.12 environment. Install only at setup time, never in the runner.
+beautifulsoup4==4.13.5
+certifi==2026.1.4
+cffi==2.0.0
+charset-normalizer==3.4.4
+curl-cffi==0.13.0
+frozendict==2.4.6
+idna==3.11
+multitasking==0.0.12
+numpy==2.2.6
+pandas==2.2.3
+peewee==3.18.3
+platformdirs==4.5.1
+protobuf==6.33.5
+pycparser==2.23
+python-dateutil==2.9.0.post0
+pytz==2025.2
+requests==2.32.5
+six==1.17.0
+soupsieve==2.8.1
+typing-extensions==4.15.0
+tzdata==2025.2
+urllib3==2.6.3
+websockets==15.0.1
+yfinance==0.2.66

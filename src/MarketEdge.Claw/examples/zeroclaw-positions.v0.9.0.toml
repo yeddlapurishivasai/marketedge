@@ -1,0 +1,32 @@
+# Example only: use INSTEAD of the planner-only example, not alongside it.
+# One local/staging portfolio, one server, one agent. Never use live credentials here.
+schema_version = 4
+
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "marketedge_paper"
+transport = "stdio"
+command = 'C:\MarketEdge\marketedge-swing-shadow.exe'
+args = ["paper-mcp"]
+tool_timeout_secs = 60
+
+[mcp.servers.env]
+MARKETEDGE_PAPER_PORTFOLIO_ID = "00000000-0000-4000-8000-000000000001"
+MARKETEDGE_PAPER_MARKET = "india"
+# No position writes in this example. Add entry/update/close independently
+# only where authorized, and inject the matching identity through a secret store.
+MARKETEDGE_PAPER_POSITION_ACTIONS = "list"
+
+[mcp_bundles.marketedge_paper]
+servers = ["marketedge_paper"]
+
+[agents.paper_swing]
+mcp_bundles = ["marketedge_paper"]
+risk_profile = "paper_swing"
+
+[risk_profiles.paper_swing]
+level = "supervised"
+allowed_tools = ["marketedge_paper__paper_get_context", "marketedge_paper__paper_position"]
+auto_approve = ["marketedge_paper__paper_get_context"]

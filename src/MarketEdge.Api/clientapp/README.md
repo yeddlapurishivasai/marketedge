@@ -1,5 +1,62 @@
 # React + TypeScript + Vite
 
+## Telegram and unattended Swing runs
+
+Open a Long Swing portfolio's **Settings** tab. Telegram starts disabled:
+configure the shared bot in the masked token field, link your account in a
+private bot chat, and verify that portfolio's forum topic. Use distinct India
+and US topics. Other group members may be able to read topic posts. A queued
+test is not a delivery confirmation. **Check test status** reuses the same
+request without sending a second message; the last successful delivery can be
+from any notification, not just the test.
+
+The unattended schedule is a separate opt-in. It requires a running Claw host,
+the appropriate grants, and verified market data. Settings shows the next
+verified window, the latest missed opportunity (if applicable), and up to 20
+claimed attempts, including while the schedule is disabled. A window is not a
+promise of execution; check the listed blockers. Watchlist previews are
+unpublished; the active watchlist and Activity reflect committed publication
+and additions, not chat output.
+
+Run the frontend mocks with `node --test tests\portfolioOperations.test.mjs`.
+
+## Claw Portfolios
+
+Choose **India** or **United States** on the home page, then open **Claw Portfolios**
+from that market's menu (`/india/portfolios` or `/us/portfolios`). Lists and new
+portfolios are scoped to the selected market. These simulations use
+INR for India and USD for the US. Claw controls when scheduled watchlists run.
+For an on-demand run, ask the bound Claw agent to run its watchlist skill. The Watchlist tab shows the accepted plan and its publication time; opening or refreshing it does not start planning.
+A watchlist run does not open positions. A granted Long Swing executor can open simulated positions at a scheduled tick when the execution checks pass.
+
+The portfolio name in the header is the switcher; **New portfolio** stays beside it.
+Choose a strategy when creating a portfolio. Long Swing has a built-in watchlist planner; the other strategy names do not install new agents or grant tools.
+The balance strip shows capital, equity, P&L and available cash. Open position rows
+show the current stop and how far it is above or below the last marked price. P&L
+is shown in currency and as a percentage of entry price × quantity (before fees for
+open positions; recorded realized P&L for closed positions). A stop is a monitored
+exit threshold, not a guaranteed fill price. **Risk** is the estimated loss of
+entry capital if the trade exits at its current stop: entry cost (including the
+paid fee) minus net stop proceeds after the estimated exit fee, floored at zero.
+Moving the stop to entry leaves fees at risk. **Total open risk** sums these
+amounts across open Swing positions, including pending closes; it excludes
+closed/voided trades and unfilled watchlist setups. Gaps can cause a larger loss.
+Expand a row to compare original and current risk, inspect the mark source or
+setup notes, and access actions.
+Expand a Swing setup to see its entry thesis and why it outranks the alternative. A named replacement is conditional, not a pending sale. Expand a filled Swing position to read the thesis at its original entry; legacy fills without a recorded thesis remain visible.
+**Positions** includes close requests, **Watchlist** lists next-session
+setups, and **Activity** includes the capital ledger. **Request close** queues a
+simulated close; **Void** reverses an open entry and cancels any pending close.
+For agent-managed positions, the table shows instrument type, long/short direction, and contract multiplier rather than assuming every quantity is a share count. A price update changes the displayed mark, valuation and unrealized P&L without changing the original fill or cash. Agent collateral is separate from Swing stop risk. **Record simulated close** takes an explicit price and observation time to close an agent-managed position; it never sends a broker order.
+With no open positions, the pencil icon next to **Initial capital** opens a popup
+to record a ledger adjustment. While a position is open, initial capital is locked
+and the **Deposit / Withdraw** icon next to **Total contributed** opens a popup to choose the action and confirm
+the amount. Neither action rewrites trading P&L or existing positions.
+Close or void open positions before archiving; archived detail links remain
+read-only.
+
+Run the focused checks with `node --test tests\portfolios.test.mjs`.
+
 ## Stage 2 stock filters
 
 On the Stage 2 page for either market, All Stocks and F&O Stocks include separate

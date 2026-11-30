@@ -100,6 +100,63 @@ prompts for confirmation (type the database name); pass `-Force` to skip the pro
 
 ### 2. Publish the dacpac — `deploy-database.ps1`
 
+**Telegram, Swing schedules, and watchlist promotion (2026-11-29).** Use
+`-UseEntra -TelegramSwingOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
+preview. The only approved change to an existing object was the unique nonclustered
+`portfolio.Portfolios (TenantId, OwnerId, Id)` index required by two owner-scoped FKs.
+At 17:35:05 UTC production committed 41 create operations: nine empty feature tables,
+five explicit indexes (including that owner index), 12 FKs and 15 checks. All constraints
+were trusted. The existing two-row `Portfolios` table used 32 KiB (144 KiB reserved);
+there were no duplicate keys. The timed interval covering table locks, validation and commit
+was 4.204 seconds, not a measurement of client downtime. Rehearsal exercised rollback
+and commit; the post-cutover live scoped report and generated script were exact no-ops.
+All 17 original table digests and existing constraint/index metadata matched. No Telegram
+credentials, subscriptions, schedules, grants or seed records were introduced.
+
+**Manual India force-preview tickets (2026-11-29, 16:02:51 UTC).** Use
+`-UseEntra -PreviewTicketsOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
+read-only comparison. Production created only `portfolio.WatchlistPreviewTestTickets`,
+with its PK, unique `(PortfolioId, TargetSession, Slot)` key, trusted composite plan FK,
+and three trusted checks. The production second preview returned zero operations/alerts.
+The reviewed SQL SHA-256 was `6530B95AC52B188EE3236EE68047ACA9DD9E55EEBB59AE3F9DBE8394CE424A36`.
+
+The one-off `Issue-IndiaPreviewTickets-20261130.sql` operator action is **not** a seed or
+general budget override. It requires a caller-owned serializable transaction and the
+verified owner, original reservation, exact active India plan and target session. It
+issued slots 1 and 2, records issuer/time on each receipt, rejects a partial issuance,
+and never resets consumed slots. Local rollback, repeat-issue and spent-slot tests passed.
+All 16 original portfolio table digests matched at cutover. No US tickets, new grants,
+changes to holdings or original budget rows, model calls, or API deployment.
+
+The subsequent owner authorization is **USD 0.20 per extra ticket (200,000 microUSD),
+USD 0.40 incremental total**, only for the two original India receipts and accepted plan.
+The original reservation remains **150,000 microUSD**; it is not reset or included in
+that incremental amount. The ticket table stores identity/consumption, not price.
+The sealed operator check verifies the exact issued IDs and reports authorization, not
+spend. Increasing the cap does not issue tickets or authorize scheduled or US previews.
+
+**Watchlist lifecycle release (2026-11-29): verified in production at 14:26 UTC.**
+Use `-UseEntra -WatchlistLifecycleOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
+preview. Its primary package contains only `WatchlistItems` and `WatchlistBudgetReservations`.
+The first seven-operation plan was rejected. Expressing the confidence bounds and allowed
+statuses the way SQL Server stores them produced a clean five-operation plan and a zero
+second diff without modifying the trusted values check or active unique index. No SQL was
+hand-pruned. `Test-WatchlistLifecyclePlan.ps1` checks both the exact report and complete SQL.
+
+After rehearsing rollback and commit on populated synthetic watchlists, the separate
+identity-checked, lock-held production transaction (SQL SHA-256
+`BF6860713EE49E96C72A663586873F7817A9922ECD51816642DF73565C87D9CF`) dropped the old
+status check, created the empty reservations table with its composite PK, added its portfolio
+FK, recreated the status check to allow `invalidated`, and added the `MaxMicroUsd = 150000`
+check. All three added constraints were validated and trusted before commit. All 15 original
+table digests, both active plans and all three item IDs matched. A fresh live scoped report
+and complete script were exact no-ops. No API, permission, seed or business-row changes.
+
+The independent read-only full-model report was **not** a release plan: it reported 47
+unrelated check replacements and one missing named `DF_Portfolios_Enabled` default.
+At least some drift is syntactic (`IN` vs. the stored equivalent `OR` predicates on
+`CK_PortfolioExchangeSessions_Market`); do not infer that every difference is harmless.
+
 Builds the SQL project (auto-selects the Azure SQL provider) and publishes the schema via
 `sqlpackage`. Add `-SeedData` to also run `Scripts/SeedData.sql`. Prompts for the SQL password.
 
@@ -110,6 +167,126 @@ Builds the SQL project (auto-selects the Azure SQL provider) and publishes the s
 # Schema + seed data
 .\deploy\deploy-database.ps1 -SeedData
 ```
+
+For an existing Azure SQL database that needs only the new AI portfolio schema, use the
+portfolio-scoped DACPAC. It references the existing schema for compilation but does not publish
+catalog or options objects or run seed scripts. Sign in with an authorized Azure CLI account and
+allowlist only the deployment workstation IP before running:
+
+```powershell
+$report = Join-Path $env:TEMP 'marketedge-portfolio-deploy-report.xml'
+.\deploy\deploy-database.ps1 -UseEntra -PortfolioOnly -RequireAdditive -ReportOnly -ReportPath $report
+# Review the report before applying the same verified scope
+.\deploy\deploy-database.ps1 -UseEntra -PortfolioOnly -RequireAdditive -ReportPath $report
+.\deploy\deploy-api.ps1
+```
+
+The apply command generates a fresh report and blocks any non-create operation or alert. These
+commands leave app settings and the worker unchanged. Azure SQL may normalize `IN` and `BETWEEN`
+when storing check constraint definitions, so a later report can propose dropping and recreating
+equivalent checks. Verify those constraints are present, enabled, and trusted in
+`sys.check_constraints`; do not bypass the create-only guard or republish just to reconcile text.
+
+For an update to the Swing context data projection only:
+
+```powershell
+$report = Join-Path $env:TEMP 'marketedge-swing-context-report.xml'
+.\deploy\deploy-database.ps1 -UseEntra -SwingContextOnly -ReportOnly -ReportPath $report
+.\deploy\deploy-database.ps1 -UseEntra -SwingContextOnly -ReportPath $report
+```
+
+This mode permits only an `Alter` of the `dbo.SwingPortfolioContextStage2` source view, an `Alter`
+of `dbo.SwingPortfolioContextCapture`, and a `Create` or `Alter` of `dbo.SwingPortfolioContextAvailable`.
+It does not run seed scripts, change other database objects, or deploy the API. Publish the data projection before
+deploying the API that calls them.
+
+#### Existing Swing portfolios → generic paper positions and Swing replay receipts
+
+For the **subsequent entry-thesis and weekly evidence upgrade** on an existing portfolio
+deployment, use its separate preview-only scope:
+
+```powershell
+$report = Join-Path (New-Item -ItemType Directory -Force .\artifacts\positions-previews).FullName ("theses-" + [guid]::NewGuid() + ".xml")
+.\deploy\deploy-database.ps1 -UseEntra -SwingThesesOnly -ReportOnly -ReportPath $report
+```
+
+`Test-SwingThesesPlan.ps1` verifies both the exact report items and the complete generated
+SQL (including constraint validation and both module bodies). It accepts the entire ten-item
+legacy upgrade or the exact no-op. On November 29, 2026 at 08:46:22 UTC, production created the
+empty `portfolio.SwingEntryTheses` table (PK, filtered unique fill index, four FKs and two
+checks) and altered only `dbo.SwingPortfolioContextStage2` and `dbo.SwingPortfolioContextCapture`.
+`Quadrant`, `ADClassification` and `ADRatio` are available in weekly planning evidence; the
+certified v1 digest keeps its original projection. All 14 post-retirement portfolio table
+digests matched and the next live report had zero operations and alerts.
+
+Use **`-PaperPositionsOnly`**, not a full publish or the create-only `-PortfolioOnly`.
+This mode **only previews**. From the repository root with an already authorized Azure login
+and network path, run:
+
+```powershell
+$out = New-Item -ItemType Directory -Force .\artifacts\positions-previews
+$report = Join-Path $out.FullName ("MarketEdge-" + [guid]::NewGuid().ToString('N') + ".xml")
+.\deploy\deploy-database.ps1 -SqlServer market-edge-dr-sql-server-01.database.windows.net `
+    -DatabaseName MarketEdge -UseEntra -PaperPositionsOnly -ReportOnly -ReportPath $report
+```
+
+Inspect the XML **and its sibling `.sql`**. Both must pass the guard. It accepts the complete
+reviewed legacy upgrade or an exact no-op, never a partial rollout. No seed/pre/post scripts,
+app settings, role memberships, SQL permissions or grant-row updates. Only `PaperPositions.sql`
+and `Ticks.sql` are in the primary package. Other portfolio objects are compile-time references; even the
+unrelated `Portfolios.Enabled` default is outside this rollout.
+
+| Table (`portfolio`) | Intended changes |
+|---|---|
+| `Grants` | Four `NOT NULL BIT` permissions for read/open/close/update, all default `0`. Existing plan/execute grants keep their values. |
+| `Positions` | Widen ticker from 30 to 80 and realized P&L from `decimal(19,6)` to `(28,6)`; add `swing`/`stock`/`long`/`1` defaults. Replace the position values check and open-ticker index (unique for open Swing rows). |
+| `Fills` | Nullable request hash (old fills stay NULL) and unique filtered request index. SQL admits price zero only with `Source='simulated'` and a non-NULL hash; the API additionally requires the direct close operation on an option position. The SQL check alone cannot verify the parent position's instrument. |
+| `CashLedger` | Widen amount from `decimal(19,6)` to `(28,6)`; revise amount check for a zero settlement on a simulated close. |
+| `PositionMarks` | New, empty receipt table keyed by portfolio and request ID, with nonnegative price and a foreign key to the position in the same portfolio. An option update may record a zero mark; that update is not a fill or a cash-ledger event. No legacy marks are manufactured. |
+| `Ticks` | Add nullable `WindowStart` and `ResultJson`, a unique filtered `(PortfolioId, Session, WindowStart)` index for non-NULL windows, and a check for NULL or valid JSON. Preserve historical slot rows and the scheduled-slot index. |
+
+Expected report: **4 Drop** (three named checks and one filtered index), **5 Alter Table**,
+**10 Create** (three replacement checks, three indexes, the marks table with PK, its FK and its price check, and the tick JSON check), zero alerts. No table or column drops.
+`AllowTableRecreation=False` and data-loss blocking remain on. Table names alone can't prove
+the operation is safe: `Test-PaperPositionsPlan.ps1` also compares the complete generated
+SQL with `paper-positions-plan.sql.txt`, including all six `WITH CHECK CHECK` statements.
+Use standalone `DeployReport` and `Script` actions; on Azure, SqlPackage 170.4.83.3's combined
+report/script output omitted the final trust checks. If either check fails, **stop**; do not
+publish the full DACPAC, execute a partial script, or regenerate the allowlist automatically.
+
+**Local rehearsal.** Use a trusted archived *pre-feature* DACPAC containing the complete
+portfolio schema, `sqlcmd`, `sqlpackage` and a localhost SQL Server with Windows authentication.
+The directory passed for evidence must be new. For example, with the archived package from
+the November 28 rehearsal baseline:
+
+```powershell
+.\deploy\tests\Test-PaperPositionsUpgrade.ps1 `
+    -LegacyDacpac .\artifacts\positions-upgrade\legacy.dacpac `
+    -EvidenceDirectory (Join-Path '.\artifacts' ('positions-rehearsal-' + [guid]::NewGuid().ToString('N')))
+```
+
+The harness creates a unique disposable database, inserts fixed representative data (no
+production data), hashes every original column of every portfolio table plus an unrelated
+canary, and executes the checked script in one local transaction. It verifies the hashes,
+linked plan/watch item, open/closed position and fill history, denied new grants, trusted
+constraints and an empty second preview. It drops only the database it created in `finally`.
+
+Rehearsed November 29, 2026 with SqlPackage `170.4.83.3` against the mark- and replay-enabled
+package, including populated morning and afternoon legacy tick slots: all 14 original table digests
+matched, and the second local report had no operations or alerts. The authorized **read-only**
+Azure `MarketEdge` report was byte-identical to the local pre-upgrade report (SHA-256
+`EAF0C21E6A441425B15167008308F1A81540DD05EC357CADE2310802A00E4012`). The corresponding
+production `.sql` passed the same complete-script check. The separately authorized production
+release committed at **2026-11-29 06:32:58 UTC** after verification and cleanup of a same-server
+PITR copy. All 13 original portfolio table projections matched under transaction-held locks;
+the post-commit live preview contained zero operations and zero alerts. No grant values changed.
+
+**Production boundary:** previewing is not approval to apply. Index replacement, decimal
+widening and validating checks may scan/lock populated tables. Re-preview the frozen release
+against the live target before any separately authorized maintenance window. Confirm a tested
+restore/PITR path, control concurrent writes, and require atomic application and post-checks;
+do not grant position rights, deploy the API against a legacy schema, or attempt a destructive
+down-migration as part of this preview.
 
 Typical "fresh database" flow:
 

@@ -49,11 +49,26 @@ builder.Services.AddHttpClient<IAzureAiFoundryClient, AzureAiFoundryClient>(clie
 builder.Services.AddScoped<IAiInvestmentAnalysisRunner, AiInvestmentAnalysisRunner>();
 builder.Services.AddScoped<IBreakoutsService, BreakoutsService>();
 builder.Services.AddScoped<IMarketRegimeService, MarketRegimeService>();
+builder.Services.AddScoped<SwingShadowReadinessService>();
+builder.Services.AddScoped<SwingPortfolioContextService>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<PortfolioService>();
+builder.Services.AddScoped<TelegramSettingsService>();
+builder.Services.AddSingleton<TelegramTokenCipher>();
+builder.Services.AddSingleton<ITelegramTopicTestSender, TelegramTopicTestSender>();
+builder.Services.AddScoped<PortfolioExceptionFilter>();
 builder.Services.AddSingleton(OptionsSettings.Read(builder.Configuration));
 builder.Services.AddDataProtection().SetApplicationName("MarketEdge.Options");
 builder.Services.AddSingleton<OptionsTokenCipher>();
 builder.Services.AddSingleton<OptionsLoginCorrelation>();
 builder.Services.AddHttpClient<OptionsBrokerService>(client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddKiteSwingCandleClient();
+builder.Services.AddHttpClient<IManualYahooCandle, ManualYahooCandle>(c => {
+    c.Timeout = TimeSpan.FromSeconds(8);
+    c.MaxResponseContentBufferSize = 128 * 1024;
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("MarketEdge-Paper/1.0");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
+    .RemoveAllLoggers();
 builder.Services.AddScoped<OptionsWorkspaceService>();
 builder.Services.AddScoped<StrangleService>();
 builder.Services.AddScoped<StrangleAiSelector>();

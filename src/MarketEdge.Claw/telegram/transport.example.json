@@ -1,0 +1,26 @@
+{
+  "enabled": false,
+  "apiBase": "http://127.0.0.1:5062",
+  "stateDirectory": "/var/lib/marketedge-telegram",
+  "settingsBinary": "/opt/marketedge/marketedge-swing-shadow",
+  "transport": {
+    "tenantId": "00000000-0000-4000-8000-000000000001",
+    "apiAppId": "00000000-0000-4000-8000-000000000002",
+    "clientId": "00000000-0000-4000-8000-000000000003",
+    "clientSecret": "replace-in-protected-file-only"
+  },
+  "markets": {
+    "india": {
+      "portfolioId": "00000000-0000-4000-8000-000000000004",
+      "apiAppId": "00000000-0000-4000-8000-000000000002",
+      "auth": "managed-identity",
+      "clientId": "00000000-0000-4000-8000-000000000005"
+    },
+    "us": {
+      "portfolioId": "00000000-0000-4000-8000-000000000006",
+      "apiAppId": "00000000-0000-4000-8000-000000000002",
+      "auth": "managed-identity",
+      "clientId": "00000000-0000-4000-8000-000000000007"
+    }
+  }
+}

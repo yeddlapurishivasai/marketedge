@@ -1,0 +1,212 @@
+import { authFetch } from './api';
+import type { Market } from './api';
+import type { PortfolioStrategy } from './portfolioDisplay';
+
+export type PortfolioId = string | number;
+
+export interface PortfolioSummary {
+  id: PortfolioId;
+  name: string;
+  market: string;
+  currency: string;
+  strategy: string;
+  archived: boolean;
+  revision: number;
+  instructions: string;
+  modelAlias: string;
+  cash: number;
+  contributedCapital: number;
+  initialCapital: number;
+  equity: number | null;
+  realizedPnl: number;
+  totalOpenRiskAmount: number;
+  agentReservedCapital: number;
+  hasUnboundedOpenRisk: boolean;
+  lastRunAt: string | null;
+}
+
+export interface PortfolioPosition {
+  id: PortfolioId;
+  ticker: string;
+  origin: 'swing' | 'agent';
+  instrumentType: 'stock' | 'option' | 'future';
+  direction: 'long' | 'short';
+  contractMultiplier: number;
+  quantity: number;
+  entry: number;
+  entryCost: number;
+  unrealizedPnl: number | null;
+  initialStop: number;
+  currentStop: number;
+  initialRiskAmount: number | null;
+  openRiskAmount: number | null;
+  status: string;
+  lastPrice: number | null;
+  markAt: string | null;
+  source: string;
+  realizedPnl: number | null;
+}
+
+export interface PortfolioWatchItem {
+  id: PortfolioId;
+  ticker: string;
+  rank: number;
+  confidence: number;
+  reason: string;
+  targetSession: string;
+  firstSession: string;
+  lastSession: string;
+  status: string;
+  trigger: number;
+  maxEntry: number;
+  stop: number;
+  maxQuantity: number;
+  entryThesis?: SwingEntryThesis | null;
+  replacement?: { positionId: string; reason: string } | null;
+}
+
+export interface SwingEntryThesis {
+  setup: string;
+  confirmation: string;
+  invalidation: string;
+  priorityRationale: string;
+}
+
+export interface PortfolioLedgerEntry {
+  id: PortfolioId;
+  kind: string;
+  amount: number;
+  at: string;
+  note: string | null;
+}
+
+export interface PortfolioActivity {
+  id: PortfolioId;
+  kind: string;
+  at: string;
+  detail: string;
+}
+
+export interface PortfolioCommand {
+  id: PortfolioId;
+  positionId: PortfolioId;
+  status: string;
+  at: string;
+}
+
+export interface PortfolioDetail {
+  portfolio: PortfolioSummary;
+  watchlistPlan: { targetSession: string; publishedAt: string } | null;
+  positions: PortfolioPosition[];
+  positionTheses?: Record<string, { entryThesis: SwingEntryThesis; replacement?: PortfolioWatchItem['replacement'] }>;
+  watchlist: PortfolioWatchItem[];
+  activity: PortfolioActivity[];
+  ledger: PortfolioLedgerEntry[];
+  commands: PortfolioCommand[];
+}
+
+type SettingsFields = Pick<PortfolioSummary, 'name' | 'instructions' | 'modelAlias'>;
+
+export type CreatePortfolioRequest = SettingsFields & { market: Market; capital: number; strategy?: PortfolioStrategy };
+export type PortfolioSettingsRequest = SettingsFields & Pick<PortfolioSummary, 'revision'>;
+export interface PortfolioCapitalRequest {
+  amount: number;
+  requestId: string;
+  note: string;
+  expectedRevision?: number;
+  adjustInitial?: boolean;
+}
+
+export class PortfolioApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'PortfolioApiError';
+    this.status = status;
+  }
+}
+
+const BASE = '/api/portfolios';
+const segment = (id: PortfolioId) => encodeURIComponent(id);
+const portfolioPath = (id: PortfolioId) => `${BASE}/${segment(id)}`;
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const response = await authFetch(path, init);
+  if (response.ok) return response;
+
+  let message: string | undefined;
+  const type = response.headers.get('content-type') ?? '';
+  if (type.includes('json')) {
+    try {
+      const problem = await response.json();
+      const errors = problem?.errors && Object.values(problem.errors).flat();
+      const validation = Array.isArray(errors) && errors.filter(value => typeof value === 'string').join(' ');
+      message = [problem?.detail, problem?.message, validation, problem?.title, problem]
+        .find(value => typeof value === 'string' && value.trim());
+    } catch { /* Fall back to the HTTP status when the error body is invalid. */ }
+  } else if (!type.includes('html')) {
+    message = (await response.text()).trim();
+  }
+
+  const fallback = response.status === 401 ? 'Sign in to access Claw Portfolios.'
+    : response.status === 403 ? 'You do not have permission for this portfolio request.'
+    : response.status === 404 ? 'Portfolio or item not found.'
+    : `Portfolio request failed (${response.status}).`;
+  throw new PortfolioApiError(response.status, message || fallback);
+}
+
+function jsonBody(method: 'POST' | 'PUT', data: unknown): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
+}
+
+export async function fetchPortfolios(signal?: AbortSignal): Promise<PortfolioSummary[]> {
+  return (await request(BASE, { signal })).json();
+}
+
+export async function createPortfolio(data: CreatePortfolioRequest): Promise<PortfolioSummary> {
+  return (await request(BASE, jsonBody('POST', data))).json();
+}
+
+export async function fetchPortfolio(id: PortfolioId, signal?: AbortSignal): Promise<PortfolioDetail> {
+  return (await request(portfolioPath(id), { signal })).json();
+}
+
+export async function savePortfolioSettings(id: PortfolioId, data: PortfolioSettingsRequest): Promise<void> {
+  await request(`${portfolioPath(id)}/settings`, jsonBody('PUT', data));
+}
+
+export async function adjustPortfolioCapital(id: PortfolioId, data: PortfolioCapitalRequest): Promise<void> {
+  await request(`${portfolioPath(id)}/capital`, jsonBody('POST', data));
+}
+
+export async function removePortfolioWatchItem(id: PortfolioId, itemId: PortfolioId): Promise<void> {
+  await request(`${portfolioPath(id)}/watchlist/${segment(itemId)}`, { method: 'DELETE' });
+}
+
+export async function voidPortfolioPosition(id: PortfolioId, positionId: PortfolioId): Promise<void> {
+  await request(`${portfolioPath(id)}/positions/${segment(positionId)}`, { method: 'DELETE' });
+}
+
+export async function closePortfolioPosition(id: PortfolioId, positionId: PortfolioId, requestId: string): Promise<void> {
+  await request(`${portfolioPath(id)}/positions/${segment(positionId)}/close`, jsonBody('POST', { requestId }));
+}
+
+export interface PaperCloseObservation {
+  requestId: string;
+  price: number;
+  observedAt: string;
+  source: 'simulated';
+}
+
+export async function recordPortfolioClose(id: PortfolioId, positionId: PortfolioId, observation: PaperCloseObservation): Promise<void> {
+  await request(`${portfolioPath(id)}/positions/${segment(positionId)}/close-simulated`, jsonBody('POST', observation));
+}
+
+export async function cancelPortfolioCommand(id: PortfolioId, commandId: PortfolioId): Promise<void> {
+  await request(`${portfolioPath(id)}/commands/${segment(commandId)}`, { method: 'DELETE' });
+}
+
+export async function archivePortfolio(id: PortfolioId): Promise<void> {
+  await request(portfolioPath(id), { method: 'DELETE' });
+}

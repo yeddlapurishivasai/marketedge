@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Identity.Web;
+using MarketEdge.Api.Controllers;
 
 namespace MarketEdge.Api.Authentication;
 
@@ -73,6 +74,13 @@ public static class AuthenticationExtensions
                     .Build();
 
                 options.AddPolicy(ApiAccessPolicy, policy);
+                foreach (var role in new[] { PortfolioIdentity.Planning, PortfolioIdentity.Execution, PortfolioIdentity.TelegramTransport })
+                    options.AddPolicy(role, p => p.RequireAuthenticatedUser()
+                        .RequireAssertion(context => PortfolioIdentity.HasAppRole(context.User, role) &&
+                            (role == PortfolioIdentity.TelegramTransport
+                                ? !PortfolioIdentity.HasAppRole(context.User, PortfolioIdentity.Planning)
+                                    && !PortfolioIdentity.HasAppRole(context.User, PortfolioIdentity.Execution)
+                                : !PortfolioIdentity.HasAppRole(context.User, PortfolioIdentity.TelegramTransport))));
                 // Protect every endpoint by default; opt out with [AllowAnonymous].
                 options.FallbackPolicy = policy;
             });
@@ -82,7 +90,12 @@ public static class AuthenticationExtensions
             // Register core authentication services (with no schemes) so that
             // app.UseAuthentication() is a safe no-op, and leave authorization open.
             builder.Services.AddAuthentication();
-            builder.Services.AddAuthorization();
+            builder.Services.AddAuthorization(options =>
+            {
+                // Endpoints return 401 themselves when the JWT scheme is disabled.
+                foreach (var role in new[] { PortfolioIdentity.Planning, PortfolioIdentity.Execution, PortfolioIdentity.TelegramTransport })
+                    options.AddPolicy(role, p => p.RequireAssertion(_ => true));
+            });
         }
 
         return builder;

@@ -1,0 +1,64 @@
+.portfolio-operations .portfolio-ops-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px 16px;
+}
+
+.portfolio-ops-section {
+  min-width: 0;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.portfolio-ops-section h3 {
+  font-size: 1rem;
+  margin-bottom: 4px;
+}
+
+.portfolio-ops-section .portfolio-actions,
+.portfolio-operations .error-box {
+  margin-top: 10px;
+}
+
+.portfolio-ops-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 8px 16px;
+  margin: 10px 0;
+}
+
+.portfolio-ops-facts dt {
+  color: var(--text-secondary);
+  font-size: .82rem;
+}
+
+.portfolio-ops-help {
+  padding: 8px 12px;
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.portfolio-ops-help code,
+.portfolio-operations .table td {
+  overflow-wrap: anywhere;
+}
+
+.portfolio-ops-options {
+  display: grid;
+  gap: 6px;
+}
+
+.portfolio-ops-options .portfolio-checkbox {
+  align-items: baseline;
+}
+
+.portfolio-ops-blockers {
+  margin-left: 1.25rem;
+  color: var(--text-secondary);
+}
