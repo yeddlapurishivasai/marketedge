@@ -1,7 +1,7 @@
 use crate::{auth::ApiClient, mcp::planning, planner, schedule};
 use marketedge_swing_shadow::Market;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json,Value};
 use std::{error::Error,time::Duration};
 use uuid::Uuid;
 
@@ -45,6 +45,19 @@ async fn handle(cmd: Command) -> Result<(),Box<dyn Error>> {
             "ask" if !cmd.question.trim().is_empty() => {
                 let context=planning::status(&api.screen(None).await?,api.portfolio(),Some(cmd.market),None)?;
                 Some(planner::answer_topic(&cmd.question,context).await?)
+            }
+            // A direct message to the bot has no topic, so answer from both bound portfolios.
+            "ask_private" if !cmd.question.trim().is_empty() && cmd.market==Market::India => {
+                let mut markets=serde_json::Map::new();
+                for (name,market) in [("india",Market::India),("us",Market::Us)] {
+                    let bound=ApiClient::embedded_market(market)?;
+                    let status=match bound.screen(None).await {
+                        Ok(screen)=>planning::status(&screen,bound.portfolio(),Some(market),None).ok(),
+                        Err(_)=>None,
+                    };
+                    markets.insert(name.into(),status.unwrap_or_else(||json!({"unavailable":true})));
+                }
+                Some(planner::answer_topic(&cmd.question,Value::Object(markets)).await?)
             }
             _=>return Err("unsupported Telegram action".into())
         })

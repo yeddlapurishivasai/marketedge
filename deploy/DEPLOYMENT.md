@@ -52,7 +52,7 @@ az sql db create --resource-group market-edge-dr-rg-01 `
 # 3. Publish the dacpac + seed data
 .\deploy\deploy-database.ps1 -SeedData
 
-# 4. Publish API + UI + Worker
+# 4. Publish API + UI + Worker + Claw
 .\deploy\deploy-apps.ps1
 ```
 
@@ -298,18 +298,25 @@ Typical "fresh database" flow:
 > The Azure SQL **database resource** must exist for `sqlpackage` to publish into it. If you
 > deleted it, recreate the empty DB first (see *Infrastructure setup*) before publishing.
 
-### 3. Publish API + UI + Worker — `deploy-apps.ps1`
+### 3. Publish API + UI + Worker + Claw — `deploy-apps.ps1`
 
 Publishes application code only (no database). The API publish builds the React frontend and
-bundles it into `wwwroot`, so this single script covers **API + UI + Worker**.
+bundles it into `wwwroot`, so this single script covers **API + UI + Worker**. It then runs
+`deploy-claw.ps1` to build the Claw gateway image (Docker Desktop, Linux containers), push it to
+`marketedgeclawacr01` and roll `market-edge-claw-01` to the new digest.
 
 ```powershell
-# Publish API (with UI) and Worker
+# Publish API (with UI), Worker and Claw gateway
 .\deploy\deploy-apps.ps1
 
-# Only the worker / only the API
-.\deploy\deploy-apps.ps1 -SkipApi
-.\deploy\deploy-apps.ps1 -SkipWorker
+# Only the worker / only the API / skip the Claw image build
+.\deploy\deploy-apps.ps1 -SkipApi -SkipClaw
+.\deploy\deploy-apps.ps1 -SkipWorker -SkipClaw
+.\deploy\deploy-apps.ps1 -SkipClaw
+
+# Only the Claw gateway (or redeploy/roll back an already-pushed digest)
+.\deploy\deploy-claw.ps1
+.\deploy\deploy-claw.ps1 -ImageDigest sha256:<64 hex>
 
 # First-time deploy: also (re)apply app settings, then publish
 .\deploy\deploy-apps.ps1 -Configure -SqlUser sqladmin
@@ -342,6 +349,7 @@ does not invent rates or yields. See the [options guide](../src/MarketEdge.Api/O
 |--------|---------|
 | `deploy-api.ps1` | Build + publish only the .NET API (incl. React UI). |
 | `deploy-worker.ps1` | Package + publish only the Python worker. |
+| `deploy-claw.ps1` | Build the replica-local Claw gateway image, push to ACR, roll `market-edge-claw-01` to the digest. Only the image changes; re-pair the owner dashboard afterwards. |
 | `configure-apps.ps1` | Set connection strings + app settings for API and Worker. |
 | `deploy-all.ps1` | End-to-end: database → settings → API → Worker (use `-Skip*` flags). |
 

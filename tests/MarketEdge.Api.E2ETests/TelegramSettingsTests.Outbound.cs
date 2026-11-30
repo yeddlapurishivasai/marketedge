@@ -66,6 +66,23 @@ public sealed partial class TelegramSettingsTests
             Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(()=>Respond(s.Us))).Status);
             Assert.Equal((group,8,"Fixture receipt"),Assert.Single(fake.Posts));
         }
+        var plain=(await Receive(Message(1234,8,"what is waiting?"))).GetProperty("command");
+        Assert.Equal(("ask","what is waiting?",s.Us),(plain.GetProperty("action").GetString(),plain.GetProperty("question").GetString(),plain.GetProperty("portfolioId").GetGuid()));
+        object Direct(long sender,string text) => new {from=new{id=sender,is_bot=false},chat=new{id=sender,type="private"},date,text};
+        foreach(var ignored in new[]{Direct(4321,"how are my portfolios?"),Direct(1234,"/paper")})
+            Assert.Equal(JsonValueKind.Null,(await Receive(ignored)).GetProperty("command").ValueKind);
+        var direct=(await Receive(Direct(1234,"how are my portfolios?"))).GetProperty("command");
+        Assert.Equal(TelegramSettingsService.DirectAsk,direct.GetProperty("action").GetString());
+        Assert.Equal(s.India,direct.GetProperty("portfolioId").GetGuid());
+        var dm=new FixtureTopicSender(); var answer=new ClawInboxReply(direct.GetProperty("receipt").GetGuid(),"Fixture answer");
+        async Task Answer(Guid id) {
+            await using var db=s.Fixture.Open(); var svc=new TelegramSettingsService(db,s.Fixture.Clock,s.Cipher);
+            await svc.ReplyToClawInboxAsync(app,id,answer,cfg,dm,default);
+        }
+        Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(()=>Answer(s.Us))).Status);
+        await Answer(s.India);
+        Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(()=>Answer(s.India))).Status);
+        Assert.Equal((1234L,0,"Fixture answer"),Assert.Single(dm.Posts));
     }
     private sealed class FixtureTopicSender : ITelegramTopicTestSender
     {
@@ -76,6 +93,13 @@ public sealed partial class TelegramSettingsTests
             Assert.EndsWith(new string('A', 40), botToken);
             Posts.Add((chat, thread, text));
             if (FailAfterSend) throw new PortfolioError(502, "Fixture: response lost.");
+            return Task.CompletedTask;
+        }
+        public Task SendPrivateAsync(string botToken, long chat, string text, CancellationToken ct)
+        {
+            Assert.EndsWith(new string('A', 40), botToken);
+            Assert.True(chat > 0);
+            Posts.Add((chat, 0, text));
             return Task.CompletedTask;
         }
         public Task TestAsync(string botToken, long chat, int thread, CancellationToken ct)
