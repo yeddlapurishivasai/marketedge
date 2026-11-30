@@ -36,93 +36,100 @@ internal static class TelegramPortfolioMessages
         return TimeZoneInfo.ConvertTime(at, zone).ToString("yyyy-MM-dd HH:mm zzz", CultureInfo.InvariantCulture);
     }
 
+    internal static string RankedSymbols(IReadOnlyList<string> tickers) => tickers.Count == 0 ? "None." :
+        string.Join("\n", tickers.Select((ticker, i) => FormattableString.Invariant($"{i + 1}. {ticker}")));
+
+    internal static string Watchlist(string market, DateOnly session, IReadOnlyList<string> tickers, bool preview) =>
+        FormattableString.Invariant($"**[{(market == "india" ? "India" : "US")} Swing] {(preview ? "Unpublished watchlist preview" : "Current watchlist")}**")
+        + FormattableString.Invariant($"\nSession: {session:yyyy-MM-dd}\n\n**Stocks ({tickers.Count})**\n")
+        + RankedSymbols(tickers);
+
     internal static string WatchlistPlans(IReadOnlyList<TelegramWatchlistPlan> plans, string currency)
     {
-        if (plans.Count == 0) return "Saved stock plans: none.";
-        var text = new StringBuilder(FormattableString.Invariant($"Saved stock plans ({plans.Count}; prices in {currency}; not orders):"));
+        if (plans.Count == 0) return "**Saved stock plans (0)**\nNone.";
+        var text = new StringBuilder(FormattableString.Invariant($"**Saved stock plans ({plans.Count})**\nPrices in {currency}; not orders."));
         foreach (var plan in plans)
         {
             var costCeiling = plan.MaxQuantity * (plan.MaxEntry + PortfolioStopRisk.FeePerShare(plan.MaxEntry));
             var riskCeiling = PortfolioStopRisk.Amount(costCeiling, plan.MaxQuantity, plan.Stop);
-            text.Append('\n').Append(plan.Ticker).Append(": entry ").Append(Number(plan.Trigger)).Append('-')
-                .Append(Number(plan.MaxEntry)).Append("; SL ").Append(Number(plan.Stop))
-                .Append("; qty <= ").Append(plan.MaxQuantity.ToString(CultureInfo.InvariantCulture))
-                .Append("; risk at cap ").Append(Money(riskCeiling, currency))
-                .Append("; valid ").Append(plan.FirstSession.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+            text.Append("\n\n**").Append(plan.Ticker).Append("**\nEntry band: ").Append(Number(plan.Trigger)).Append(" - ")
+                .Append(Number(plan.MaxEntry)).Append("\nInitial SL: ").Append(Number(plan.Stop))
+                .Append("\nQuantity cap: ").Append(plan.MaxQuantity.ToString(CultureInfo.InvariantCulture))
+                .Append("\nRisk at cap: ").Append(Money(riskCeiling, currency))
+                .Append("\nValid: ").Append(plan.FirstSession.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
                 .Append(" to ").Append(plan.LastSession.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
-                .Append("; status ").Append(plan.Status).Append('.');
+                .Append("\nStatus: ").Append(plan.Status);
         }
-        text.Append("\nEntry requires an in-band completed candle. Actual size is capped by cash and risk rules; SL risk is estimated, not a guaranteed loss cap.");
+        text.Append("\n\nEntry requires an in-band completed candle. Actual size is capped by cash and risk rules; SL risk is estimated, not a guaranteed loss cap.");
         return text.ToString();
     }
 
     internal static string PaperRun(PaperPortfolio book, SwingRunResult run, IReadOnlyList<PortfolioPosition> positions,
         decimal cash)
     {
-        var text = new StringBuilder(FormattableString.Invariant($"Paper Swing run {run.Session:yyyy-MM-dd} | {run.Slot}"));
+        var text = new StringBuilder(FormattableString.Invariant($"**Paper Swing run**\nSession: {run.Session:yyyy-MM-dd}\nSlot: {run.Slot}"));
         text.Append("\nRun: ").Append(run.RunId.ToString("D"));
         if (run.WindowStart is { } candle) text.Append("\nCompleted candle ending: ").Append(Time(candle, book.Market));
         var byId = positions.ToDictionary(p => p.Id);
         foreach (var (kind, label) in new[] { ("entry", "Entries"), ("exit", "Exits"), ("stop_move", "SL updates") })
         {
             var actions = run.Actions.Where(a => a.Kind == kind).ToArray();
-            text.Append('\n').Append(label).Append(" (").Append(actions.Length.ToString(CultureInfo.InvariantCulture)).Append("):");
-            if (actions.Length == 0) text.Append(" none");
+            text.Append("\n\n**").Append(label).Append(" (").Append(actions.Length.ToString(CultureInfo.InvariantCulture)).Append(")**");
+            if (actions.Length == 0) text.Append("\nNone.");
             foreach (var action in actions)
             {
                 var position = action.PositionId is { } id ? byId.GetValueOrDefault(id) : null;
-                text.Append('\n').Append(action.Ticker ?? "ticker unavailable").Append(": ");
+                text.Append("\n\n**").Append(action.Ticker ?? "ticker unavailable").Append("**\n");
                 if (kind == "stop_move")
                     text.Append("SL ").Append(Optional(action.PreviousStop)).Append(" -> ").Append(Optional(action.Stop))
-                        .Append("; mark ").Append(Optional(action.Price));
+                        .Append("\nMark: ").Append(Optional(action.Price));
                 else
                 {
-                    text.Append(action.Quantity?.ToString(CultureInfo.InvariantCulture) ?? "qty unavailable")
-                        .Append(" @ ").Append(Optional(action.Price));
-                    if (kind == "entry") text.Append("; initial SL ").Append(Optional(action.Stop));
+                    text.Append("Quantity: ").Append(action.Quantity?.ToString(CultureInfo.InvariantCulture) ?? "unavailable")
+                        .Append("\nPrice: ").Append(Optional(action.Price));
+                    if (kind == "entry") text.Append("\nInitial SL: ").Append(Optional(action.Stop));
                     else
                     {
-                        text.Append("; SL was ").Append(Optional(position?.CurrentStop))
-                            .Append("; realized P&L ").Append(Optional(action.RealizedPnl));
+                        text.Append("\nPrevious SL: ").Append(Optional(position?.CurrentStop))
+                            .Append("\nRealized P&L: ").Append(Optional(action.RealizedPnl)).Append(" (").Append(book.Currency).Append(')');
                     }
                 }
-                text.Append("; ").Append(Reason(action.Reason)).Append('.');
+                text.Append("\nReason: ").Append(Reason(action.Reason));
             }
         }
         var closed = run.Actions.Where(a => a.Kind == "watchlist").ToArray();
         if (closed.Length != 0)
         {
-            text.Append("\nWatchlist changes:");
+            text.Append("\n\n**Watchlist changes**");
             foreach (var action in closed)
-                text.Append('\n').Append(action.Ticker ?? "ticker unavailable").Append(": ").Append(Reason(action.Reason)).Append('.');
+                text.Append("\n\n**").Append(action.Ticker ?? "ticker unavailable").Append("**\n").Append(Reason(action.Reason));
         }
         var skipped = run.Actions.Where(a => a.Kind == "skip" && a.Reason != "hold").ToArray();
         if (skipped.Length != 0)
         {
-            text.Append("\nSkipped/blocked:");
+            text.Append("\n\n**Skipped / blocked**");
             foreach (var action in skipped)
-                text.Append('\n').Append(action.Ticker ?? "Portfolio").Append(": ").Append(Reason(action.Reason)).Append('.');
+                text.Append("\n\n**").Append(action.Ticker ?? "Portfolio").Append("**\n").Append(Reason(action.Reason));
         }
         var open = positions.Where(p => p.Status == "open").OrderBy(p => p.Ticker, StringComparer.Ordinal).ToArray();
-        text.Append("\nCurrent positions after run (").Append(open.Length.ToString(CultureInfo.InvariantCulture)).Append("):");
-        if (open.Length == 0) text.Append(" none");
+        text.Append("\n\n**Current positions after run (").Append(open.Length.ToString(CultureInfo.InvariantCulture)).Append(")**");
+        if (open.Length == 0) text.Append("\nNone.");
         foreach (var position in open)
         {
-            text.Append('\n').Append(position.Ticker).Append(": ").Append(position.Direction)
+            text.Append("\n\n**").Append(position.Ticker).Append("**\n").Append(position.Direction)
                 .Append(' ').Append(position.Quantity.ToString(CultureInfo.InvariantCulture))
-                .Append("; entry ").Append(Number(position.Entry)).Append("; mark ").Append(Optional(position.LastPrice))
-                .Append("; SL ").Append(position.Origin == "swing" ? Number(position.CurrentStop) : "not Swing-managed")
-                .Append("; unrealized P&L ").Append(Optional(position.UnrealizedPnl))
-                .Append("; risk ").Append(position.OpenRiskAmount is { } risk ? Money(risk, book.Currency) : "unbounded/undefined");
+                .Append("\nEntry: ").Append(Number(position.Entry)).Append("\nMark: ").Append(Optional(position.LastPrice))
+                .Append("\nSL: ").Append(position.Origin == "swing" ? Number(position.CurrentStop) : "not Swing-managed")
+                .Append("\nUnrealized P&L: ").Append(Optional(position.UnrealizedPnl)).Append(" (").Append(book.Currency).Append(')')
+                .Append("\nRisk: ").Append(position.OpenRiskAmount is { } risk ? Money(risk, book.Currency) : "unbounded/undefined");
             if (position.ContractMultiplier != 1)
-                text.Append("; multiplier ").Append(position.ContractMultiplier.ToString(CultureInfo.InvariantCulture));
+                text.Append("\nMultiplier: ").Append(position.ContractMultiplier.ToString(CultureInfo.InvariantCulture));
             if (position.MarkAt is { } mark)
             {
-                text.Append("; mark at ").Append(Time(mark, book.Market));
+                text.Append("\nMark at: ").Append(Time(mark, book.Market));
                 if (run.WindowStart is { } window && mark != window) text.Append(" (not refreshed this run)");
             }
-            else text.Append("; mark timestamp unavailable");
-            text.Append('.');
+            else text.Append("\nMark timestamp unavailable");
         }
         decimal? equity = open.Any(p => p.MarketValue is null) ? null : cash + open.Sum(p => p.MarketValue!.Value);
         var definedRisk = open.Sum(p => p.OpenRiskAmount ?? 0m);
@@ -130,17 +137,17 @@ internal static class TelegramPortfolioMessages
         decimal? unrealized = open.Any(p => p.UnrealizedPnl is null) ? null : open.Sum(p => p.UnrealizedPnl);
         var exits = run.Actions.Where(a => a.Kind == "exit").ToArray();
         decimal? realized = exits.Any(a => a.RealizedPnl is null) ? null : exits.Sum(a => a.RealizedPnl) ?? 0m;
-        text.Append("\nCash: ").Append(Money(cash, book.Currency)).Append("; equity at last recorded marks: ")
+        text.Append("\n\n**Portfolio totals**\nCash: ").Append(Money(cash, book.Currency)).Append("\nEquity at last recorded marks: ")
             .Append(equity is { } total ? Money(total, book.Currency) : "unavailable");
         text.Append("\nUnrealized P&L: ").Append(Optional(unrealized))
-            .Append("; realized P&L this run: ").Append(Optional(realized)).Append(" (").Append(book.Currency).Append(')');
+            .Append(" (").Append(book.Currency).Append(")\nRealized P&L this run: ").Append(Optional(realized)).Append(" (").Append(book.Currency).Append(')');
         text.Append("\nTotal defined open risk: ").Append(Money(definedRisk, book.Currency));
         if (undefined == 0 && equity is > 0)
             text.Append(" (").Append(Number(100m * definedRisk / equity.Value)).Append("% of marked equity)");
-        else text.Append("; total risk % unavailable");
+        else text.Append("\nTotal risk % unavailable");
         if (undefined != 0)
-            text.Append("; plus ").Append(undefined.ToString(CultureInfo.InvariantCulture)).Append(" unbounded/undefined-risk position(s)");
-        text.Append("\nRisk = loss from entry cost to estimated SL proceeds, including fees; non-Swing long positions use reserved capital. Gaps/slippage can exceed estimates. PAPER only.");
+            text.Append("\nPlus ").Append(undefined.ToString(CultureInfo.InvariantCulture)).Append(" unbounded/undefined-risk position(s)");
+        text.Append("\n\n**PAPER only**\nRisk = loss from entry cost to estimated SL proceeds, including fees; non-Swing long positions use reserved capital. Gaps/slippage can exceed estimates.");
         return text.ToString();
     }
 
@@ -158,7 +165,24 @@ internal static class TelegramPortfolioMessages
             {
                 var newline = text.LastIndexOf('\n', start + length - 1, length);
                 if (newline >= start + length / 2) length = newline - start + 1;
-                if (char.IsHighSurrogate(text[start + length - 1]) && char.IsLowSurrogate(text[start + length])) length--;
+                var boundary = start + length;
+                var bold = false;
+                var openedAt = -1;
+                for (var i = start; i < boundary; i++)
+                {
+                    if (i + 1 >= text.Length || text[i] != '*' || text[i + 1] != '*') continue;
+                    bold = !bold;
+                    if (bold) openedAt = i;
+                    else if (i + 2 > boundary) length = i + 2 - start;
+                    i++;
+                }
+                if (bold)
+                {
+                    if (openedAt == start) throw new ArgumentException("A bold heading exceeds the Telegram part capacity.", nameof(text));
+                    length = openedAt - start;
+                }
+                if (start + length < text.Length && char.IsHighSurrogate(text[start + length - 1])
+                    && char.IsLowSurrogate(text[start + length])) length--;
             }
             chunks.Add(text.Substring(start, length));
             start += length;

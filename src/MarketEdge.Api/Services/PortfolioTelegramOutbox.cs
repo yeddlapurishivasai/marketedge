@@ -12,10 +12,10 @@ internal sealed record TelegramOutboxLease(TelegramSettingsService Settings, Por
 
 public sealed partial class PortfolioService
 {
-    private sealed record OutboxDestination(Guid IntegrationId, int BotVersion, int BindingVersion, long ChatId, int ThreadId);
+    internal sealed record OutboxDestination(Guid IntegrationId, int BotVersion, int BindingVersion, long ChatId, int ThreadId);
     private const int DeliveryAttemptLimit = 8;
 
-    private Task<OutboxDestination?> TelegramDestinationAsync(Guid portfolioId, string kind, CancellationToken ct) =>
+    internal Task<OutboxDestination?> TelegramDestinationAsync(Guid portfolioId, string kind, CancellationToken ct) =>
         (from t in db.Set<TelegramPortfolioTopic>().AsNoTracking()
          join b in db.Set<TelegramOwnerBot>() on new { t.TenantId, t.OwnerId } equals new { b.TenantId, b.OwnerId }
          join p in db.Set<PaperPortfolio>() on new { t.TenantId, t.OwnerId, Id = t.PortfolioId } equals new { p.TenantId, p.OwnerId, p.Id }
@@ -52,24 +52,28 @@ public sealed partial class PortfolioService
             AddDelivery(row, route, "addition", requestId, now, $"Approved watchlist addition. Added: {Tickers(tickers)}. Other waiting setups retained.");
     }
 
-    private async Task EnqueueTelegramSwingAsync(PaperPortfolio row, SwingRunResult result, DateTimeOffset now, CancellationToken ct)
+    private async Task<TelegramPaperNotification> EnqueueTelegramSwingAsync(PaperPortfolio row, SwingRunResult result,
+        DateTimeOffset now, CancellationToken ct)
     {
-        if (await TelegramDestinationAsync(row.Id, "swing", ct) is not { } route) return;
+        if (await TelegramDestinationAsync(row.Id, "swing", ct) is not { } route) return new("disabled", false, []);
         // New fills, cash entries and stop changes are still pending in this same transaction.
         await db.SaveChangesAsync(ct);
         var affected = result.Actions.Where(a => a.PositionId.HasValue).Select(a => a.PositionId!.Value).Distinct().ToArray();
         var positions = await Positions(row).AsNoTracking().Where(p => p.Status == "open" || affected.Contains(p.Id)).ToArrayAsync(ct);
         var text = TelegramPortfolioMessages.PaperRun(row, result, positions, await CashAsync(row, ct));
-        var prefix = $"[{(row.Market == "india" ? "India" : "US")} Swing] ";
+        var prefix = $"**[{(row.Market == "india" ? "India" : "US")} Swing]**\n\n";
         var parts = TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.OutboxLimit - prefix.Length,
-            FormattableString.Invariant($"Paper Swing {result.Session:yyyy-MM-dd} | run {result.RunId:D}"));
+            FormattableString.Invariant($"**Paper Swing {result.Session:yyyy-MM-dd}** | run {result.RunId:D}"));
+        var deliveries = new List<Guid>();
         for (var i = 0; i < parts.Count; i++)
         {
             var receipt = i == 0 ? result.RunId :
                 new Guid(Convert.FromHexString(Digest(FormattableString.Invariant($"telegram-swing-part/v1:{result.RunId:D}:{i}")))[..16]);
             var delivery = AddDelivery(row, route, "swing", receipt, now, parts[i]);
             delivery.AvailableAt = now.AddMilliseconds(i);
+            deliveries.Add(delivery.Id);
         }
+        return new("pending", false, deliveries);
     }
 
     private TelegramDelivery AddDelivery(PaperPortfolio row, OutboxDestination route, string kind, Guid receipt,
@@ -80,7 +84,9 @@ public sealed partial class PortfolioService
         {
             Id = Guid.NewGuid(), PortfolioId = row.Id, IntegrationId = route.IntegrationId, Kind = kind, ReceiptId = receipt,
             BotVersion = route.BotVersion, BindingVersion = route.BindingVersion, ChatId = route.ChatId, ThreadId = route.ThreadId,
-            CreatedAt = now, AvailableAt = now, Message = $"[{(row.Market == "india" ? "India" : "US")} Swing] {message}"
+            CreatedAt = now, AvailableAt = now, Message = kind == "swing"
+                ? $"**[{(row.Market == "india" ? "India" : "US")} Swing]**\n\n{message}"
+                : $"[{(row.Market == "india" ? "India" : "US")} Swing] {message}"
         };
         db.Add(delivery);
         return delivery;
@@ -137,7 +143,7 @@ public sealed partial class PortfolioService
         return result;
     }
 
-    private async Task<TelegramDelivery> LockDeliveryAsync(Guid integrationId, Guid id, Guid lease, CancellationToken ct)
+    internal async Task<TelegramDelivery> LockDeliveryAsync(Guid integrationId, Guid id, Guid lease, CancellationToken ct)
     {
         var delivery = await db.Set<TelegramDelivery>().FromSqlInterpolated($"""
             SELECT * FROM [portfolio].[TelegramOutbox] WITH (UPDLOCK, ROWLOCK)
@@ -167,7 +173,8 @@ public sealed partial class PortfolioService
             d.Status = "sending";
             d.Attempts++;
             d.LeaseUntil = now.AddMinutes(2);
-            send = new(d.ChatId, d.ThreadId, d.Message, d.BotVersion, d.PortfolioId, d.BindingVersion);
+            var formatted = TelegramMessageFormatting.Render(d.Message);
+            send = new(d.ChatId, d.ThreadId, formatted.Text, d.BotVersion, d.PortfolioId, d.BindingVersion, formatted.Entities);
         }
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

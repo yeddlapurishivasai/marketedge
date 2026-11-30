@@ -200,7 +200,10 @@ async def deliver(bot, bindings):
                 await bindings.ack(claim, "failed", None)
                 return True
             try:
-                await bot.send(delivery.chat_id, delivery.message_thread_id, delivery.text)
+                if delivery.entities:
+                    await bot.send(delivery.chat_id, delivery.message_thread_id, delivery.text, entities=delivery.entities)
+                else:
+                    await bot.send(delivery.chat_id, delivery.message_thread_id, delivery.text)
                 outcome = "sent"
             except BotFailure as error:
                 if error.kind == "rate limited":

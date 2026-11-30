@@ -35,19 +35,19 @@ public sealed class TelegramPortfolioMessageTests
             new("stop_move", "protect_profit", "HOLD", held.Id, Price: 110, PreviousStop: 98, Stop: 102),
             new("skip", "outside_entry_band", "WAITING")
         ]);
-        var text = TelegramPortfolioMessages.PaperRun(Book(), run, [entered, held, exited], 1000m);
+        var text = TelegramMessageFormatting.Render(TelegramPortfolioMessages.PaperRun(Book(), run, [entered, held, exited], 1000m)).Text;
         Assert.Contains("Completed candle ending: 2026-11-30 10:00 -05:00", text);
-        Assert.Contains("Entries (1):\nENTRY: 3 @ 101.00; initial SL 95.00; entry band met.", text);
-        Assert.Contains("EXIT: 5 @ 99.00; SL was 97.00; realized P&L -6.00; SL hit.", text);
-        Assert.Contains("HOLD: SL 98.00 -> 102.00; mark 110.00; profit protection.", text);
-        Assert.Contains("Current positions after run (2):", text);
+        Assert.Contains("Entries (1)\n\nENTRY\nQuantity: 3\nPrice: 101.00\nInitial SL: 95.00\nReason: entry band met", text);
+        Assert.Contains("EXIT\nQuantity: 5\nPrice: 99.00\nPrevious SL: 97.00\nRealized P&L: -6.00 (USD)\nReason: SL hit", text);
+        Assert.Contains("HOLD\nSL 98.00 -> 102.00\nMark: 110.00\nReason: profit protection", text);
+        Assert.Contains("Current positions after run (2)", text);
         var after = text[(text.IndexOf("Current positions after run", StringComparison.Ordinal))..];
-        Assert.DoesNotContain("EXIT:", after);
-        Assert.Contains("HOLD: long 2; entry 100.00; mark 110.00; SL 102.00", after);
+        Assert.DoesNotContain("EXIT\n", after);
+        Assert.Contains("HOLD\nlong 2\nEntry: 100.00\nMark: 110.00\nSL: 102.00", after);
         Assert.Contains("Total defined open risk: USD 18.588", text);
-        Assert.Contains("equity at last recorded marks: USD 1523.00", text);
-        Assert.Contains("realized P&L this run: -6.00", text);
-        Assert.Contains("WAITING: outside planned entry band.", text);
+        Assert.Contains("Equity at last recorded marks: USD 1523.00", text);
+        Assert.Contains("Realized P&L this run: -6.00", text);
+        Assert.Contains("WAITING\noutside planned entry band", text);
     }
 
     [Fact]
@@ -60,15 +60,15 @@ public sealed class TelegramPortfolioMessageTests
         shortPosition.InstrumentType = "option";
         shortPosition.ContractMultiplier = 100;
         var run = new SwingRunResult("processed", Guid.NewGuid(), new(2026, 11, 30), Candle, "intraday", 2, []);
-        var text = TelegramPortfolioMessages.PaperRun(Book(), run, [missing, shortPosition], 1000);
-        Assert.Contains("Entries (0): none", text);
-        Assert.Contains("Exits (0): none", text);
-        Assert.Contains("SL updates (0): none", text);
-        Assert.Contains("mark unavailable", text);
-        Assert.Contains("equity at last recorded marks: unavailable", text);
-        Assert.Contains("total risk % unavailable", text);
+        var text = TelegramMessageFormatting.Render(TelegramPortfolioMessages.PaperRun(Book(), run, [missing, shortPosition], 1000)).Text;
+        Assert.Contains("Entries (0)\nNone.", text);
+        Assert.Contains("Exits (0)\nNone.", text);
+        Assert.Contains("SL updates (0)\nNone.", text);
+        Assert.Contains("Mark: unavailable", text);
+        Assert.Contains("Equity at last recorded marks: unavailable", text);
+        Assert.Contains("Total risk % unavailable", text);
         Assert.Contains("unbounded/undefined-risk position", text);
-        Assert.Contains("SL not Swing-managed", text);
+        Assert.Contains("SL: not Swing-managed", text);
         Assert.DoesNotContain("Total defined open risk: USD 0.00", text);
     }
 
@@ -77,9 +77,9 @@ public sealed class TelegramPortfolioMessageTests
     {
         var summer = new DateTimeOffset(2026, 7, 6, 14, 0, 0, TimeSpan.Zero);
         var run = new SwingRunResult("processed", Guid.NewGuid(), new(2026, 7, 6), summer, "morning", 2, []);
-        var text = TelegramPortfolioMessages.PaperRun(Book(), run, [], 1000);
+        var text = TelegramMessageFormatting.Render(TelegramPortfolioMessages.PaperRun(Book(), run, [], 1000)).Text;
         Assert.Contains("Completed candle ending: 2026-07-06 10:00 -04:00", text);
-        Assert.Contains("Current positions after run (0): none", text);
+        Assert.Contains("Current positions after run (0)\nNone.", text);
         Assert.Contains("Total defined open risk: USD 0.00 (0.00% of marked equity)", text);
         var india = TelegramPortfolioMessages.PaperRun(Book("india"), run, [], 1000);
         Assert.Contains("Completed candle ending: 2026-07-06 19:30 +05:30", india);
@@ -90,10 +90,10 @@ public sealed class TelegramPortfolioMessageTests
     public void PlansShowEntryBandSlSizingValidityAndConservativeRiskCeiling()
     {
         var plan = new TelegramWatchlistPlan("PICKED", 100, 102, 95, 10, new(2026, 12, 1), new(2026, 12, 14), "active");
-        var text = TelegramPortfolioMessages.WatchlistPlans([plan], "INR");
-        Assert.Contains("prices in INR; not orders", text);
-        Assert.Contains("PICKED: entry 100.00-102.00; SL 95.00; qty <= 10; risk at cap INR 71.97", text);
-        Assert.Contains("valid 2026-12-01 to 2026-12-14; status active", text);
+        var text = TelegramMessageFormatting.Render(TelegramPortfolioMessages.WatchlistPlans([plan], "INR")).Text;
+        Assert.Contains("Prices in INR; not orders", text);
+        Assert.Contains("PICKED\nEntry band: 100.00 - 102.00\nInitial SL: 95.00\nQuantity cap: 10\nRisk at cap: INR 71.97", text);
+        Assert.Contains("Valid: 2026-12-01 to 2026-12-14\nStatus: active", text);
         Assert.Contains("Actual size is capped by cash and risk rules", text);
     }
 
@@ -107,6 +107,7 @@ public sealed class TelegramPortfolioMessageTests
         var parts = TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.OutboxLimit - prefix.Length, "PAPER run");
         Assert.True(parts.Count > 1);
         Assert.All(parts, part => Assert.InRange((prefix + part).Length, 1, 1600));
+        Assert.All(parts, part => Assert.DoesNotContain("**", TelegramMessageFormatting.Render(part).Text));
         Assert.Equal(text, string.Concat(parts.Select(part => part[(part.IndexOf('\n') + 1)..])));
         var unicode = new string('A', 257) + "\uD83D\uDE00" + new string('B', 600);
         var unicodeParts = TelegramPortfolioMessages.Split(unicode, 300, "PAPER run");

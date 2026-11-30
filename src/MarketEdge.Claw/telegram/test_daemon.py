@@ -60,7 +60,8 @@ class ControlToListener(unittest.IsolatedAsyncioTestCase):
     async def test_send_rechecks_immutable_begin_binding_even_if_topic_is_reused(self):
         bound = Binding(PORTFOLIO, "india", GROUP, TOPIC, 5)
         before = AdapterHeartbeat(BOT, 3, 21, OWNER, (bound,))
-        valid = Delivery(GROUP, TOPIC, "fixture", 3, PORTFOLIO, 5)
+        valid = Delivery(GROUP, TOPIC, "fixture", 3, PORTFOLIO, 5,
+                         ({"type": "bold", "offset": 0, "length": 7},))
         other = "17100000-0000-4000-8000-000000000002"
         for label, outgoing, latest, expected in [
                 ("match", valid, before, "sent"),
@@ -80,7 +81,7 @@ class ControlToListener(unittest.IsolatedAsyncioTestCase):
                     api.ack_outbox.assert_called_once_with(api.claim_outbox.return_value, expected,
                                                            retry_after_seconds=None)
                     if expected == "sent":
-                        bot.send.assert_awaited_once_with(GROUP, TOPIC, valid.text)
+                        bot.send.assert_awaited_once_with(GROUP, TOPIC, valid.text, entities=valid.entities)
                         mcp.matches.assert_awaited_once()
                     else:
                         bot.send.assert_not_awaited()

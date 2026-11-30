@@ -139,6 +139,7 @@ function loadUi(file, { state, challenge = null, calls = [], allowConfirm = true
       case '../portfolioOperationsApi': return {
         saveTelegramSettings: (id, body) => calls.push(['telegram', id, body]),
         saveSwingSchedule: (id, body) => calls.push(['schedule', id, body]),
+        extendPortfolioCalendar: (id, through) => calls.push(['calendar', id, through]),
         issueTelegramChallenge: (id, kind, body) => calls.push(['challenge', id, kind, body]),
         queueTelegramTest: async (id, requestId) => { calls.push(['test', id, requestId]); return testResult; },
       };
@@ -164,6 +165,51 @@ function loadUi(file, { state, challenge = null, calls = [], allowConfirm = true
   });
 }
 
+test('calendar extension sends only the end date to the owning portfolio and never invokes workflows', async () => {
+    const calls = [];
+    const calendar = { portfolioId: 'india-swing', market: 'india', today: '2026-11-30', maxThrough: '2027-05-29',
+      verifiedThrough: '2026-12-11', futureSessions: 9, requiredSessions: 10, watchlistReady: false };
+    const api = loadApi(async (path, init) => {
+      calls.push([path, init.method ?? 'GET', init.body, init.cache]);
+      return Response.json(init.method ? { calendar, added: 13 } : calendar);
+    });
+    assert.deepEqual(await api.fetchPortfolioCalendar('india-swing'), calendar);
+    assert.equal((await api.extendPortfolioCalendar('india-swing', '2026-12-31')).added, 13);
+    assert.deepEqual(calls, [
+      ['/api/portfolios/india-swing/calendar', 'GET', undefined, 'no-store'],
+      ['/api/portfolios/india-swing/calendar/extend', 'POST', JSON.stringify({ through: '2026-12-31' }), 'no-store'],
+    ]);
+    for (const status of [400, 409, 503]) {
+      const failed = loadApi(async () => Response.json({ title: 'private upstream response' }, { status }));
+      await assert.rejects(failed.extendPortfolioCalendar('india-swing', '2026-12-31'),
+        error => error.status === status && !error.message.includes('private upstream response'));
+    }
+  });
+
+test('calendar settings show coverage warnings and an official-date extension without a trading action', () => {
+    const calls = [];
+    const calendar = { portfolioId: 'india-swing', market: 'india', today: '2026-11-30', maxThrough: '2027-05-29',
+      verifiedThrough: '2026-12-11', futureSessions: 9, requiredSessions: 10, watchlistReady: false };
+    const { PortfolioCalendarSettings } = loadUi('PortfolioCalendarSettings', { state: { data: calendar }, calls });
+    const props = { id: 'india-swing', market: 'india', disabled: false };
+    const element = PortfolioCalendarSettings(props);
+    const html = renderToStaticMarkup(element);
+    assert.match(html, /Exchange calendar/);
+    assert.match(html, /Verified through<\/dt><dd>2026-12-11/);
+    assert.match(html, /9 \/ 10 required/);
+    assert.match(html, /at least 10 future verified sessions/);
+    assert.match(html, /NSE/);
+    assert.match(html, /<input(?=[^>]*type="date")(?=[^>]*name="through")(?=[^>]*value="2026-12-31")/);
+    assert.match(html, /does not run a watchlist/);
+    getForms(element)[0]({ preventDefault() {}, currentTarget: { values: { through: '2026-12-31' } } });
+    assert.deepEqual(calls, [['calendar', 'india-swing', '2026-12-31']]);
+    for (const state of [{ loading: true }, { pending: true }, { readError: 'Only the owner can manage this setting.' }]) {
+      const ui = loadUi('PortfolioCalendarSettings', { state: { data: calendar, ...state } });
+      const markup = renderToStaticMarkup(ui.PortfolioCalendarSettings(props));
+      if (state.readError) assert.match(markup, /Only the owner/);
+      else assert.match(markup, /<button[^>]*disabled=""[^>]*>(?:Verifying official dates\.\.\.|Extend from official calendar)<\/button>/);
+    }
+  });
 function getForms(element) {
   if (Array.isArray(element)) return element.flatMap(getForms);
   if (!element?.props) return [];

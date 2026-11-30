@@ -27,7 +27,9 @@ public sealed record TelegramOutboxBeginRequest(Guid ListenerId, int BotVersion,
 public sealed record TelegramOutboxAckRequest(Guid ListenerId, int BotVersion, Guid LeaseId, string? Outcome, int? RetryAfterSeconds = null);
 public sealed record TelegramDeliveryBegin(Guid LeaseId);
 public sealed record TelegramDeliverySend(long ChatId, int MessageThreadId, string Text, int BotVersion,
-    Guid PortfolioId, int RouteVersion);
+    Guid PortfolioId, int RouteVersion, IReadOnlyList<TelegramTextEntity>? Entities = null);
+public sealed record TelegramTextEntity(string Type, int Offset, int Length);
+public sealed record TelegramFormattedMessage(string Text, IReadOnlyList<TelegramTextEntity> Entities);
 public sealed record TelegramDeliveryAck(Guid LeaseId, string? Outcome, int? RetryAfterSeconds = null);
 public sealed record TelegramTestRequest(Guid RequestId);
 public sealed record TelegramTestReceipt(Guid DeliveryId, string Status);

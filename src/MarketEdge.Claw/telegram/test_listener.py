@@ -197,6 +197,7 @@ class OutboxTests(unittest.IsolatedAsyncioTestCase):
             claim = api.claim.return_value
             send = api.begin.return_value
             send.chat_id, send.message_thread_id, send.text, send.bot_version = GROUP, TOPIC, "watchlist", 2
+            send.entities = ()
             bot.send.side_effect = failure
             await deliver(bot, api)
             bot.send.assert_awaited_once_with(GROUP, TOPIC, "watchlist")
@@ -205,6 +206,16 @@ class OutboxTests(unittest.IsolatedAsyncioTestCase):
         bot.send.reset_mock()
         await deliver(bot, api)
         bot.send.assert_not_awaited()
+
+    async def test_formatted_delivery_preserves_entities(self):
+        bot, api = AsyncMock(), AsyncMock()
+        api.bot_version = 2
+        send = api.begin.return_value
+        send.chat_id, send.message_thread_id, send.text, send.bot_version = GROUP, TOPIC, "Paper\n\nNone.", 2
+        send.entities = ({"type": "bold", "offset": 0, "length": 5},)
+        await deliver(bot, api)
+        bot.send.assert_awaited_once_with(GROUP, TOPIC, send.text, entities=send.entities)
+        api.ack.assert_awaited_once_with(api.claim.return_value, "sent", None)
 
 
 class LocalBotContract(unittest.IsolatedAsyncioTestCase):
@@ -246,6 +257,24 @@ class LocalBotContract(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(TOKEN, Fake.posts[-1][1]["text"])
                 self.assertEqual(Fake.posts[-1][1]["message_thread_id"], TOPIC)
             self.assertEqual(len(Fake.posts), 4)
+            text = "\U0001f600\nPaper\n\n" + "A" * 2000
+            entities = [{"type": "bold", "offset": 3, "length": 5}]
+            Fake.cases.append((200, {"ok": True, "result": {
+                "chat": {"id": GROUP}, "message_thread_id": TOPIC, "message_id": 55}}))
+            await bot.send(GROUP, TOPIC, text, entities=entities)
+            self.assertEqual(Fake.posts[-1][1]["text"], text)
+            self.assertEqual(Fake.posts[-1][1]["entities"], entities)
+            self.assertNotIn("parse_mode", Fake.posts[-1][1])
+            count = len(Fake.posts)
+            for invalid in [
+                [{"type": "bold", "offset": 1, "length": 1}],
+                [{"type": "bold", "offset": 3, "length": 9999}],
+                [{"type": "text_link", "offset": 3, "length": 5}],
+                [{"type": "bold", "offset": True, "length": 5}],
+            ]:
+                with self.assertRaises(BotFailure):
+                    await bot.send(GROUP, TOPIC, text, entities=invalid)
+            self.assertEqual(len(Fake.posts), count)
         finally:
             await asyncio.to_thread(server.shutdown)
             server.server_close()

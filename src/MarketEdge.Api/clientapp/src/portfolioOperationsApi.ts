@@ -76,6 +76,35 @@ export const fetchSwingSchedule = (id: PortfolioId, signal?: AbortSignal) =>
 export const saveSwingSchedule = (id: PortfolioId, data: SwingScheduleUpdate) =>
   ownerOperationsRequest<SwingSchedule>(`${portfolioOperationsPath(id)}/schedule`, ownerOperationsJson('PUT', data));
 
+export interface PortfolioCalendar {
+  portfolioId: string;
+  market: string;
+  today: string;
+  maxThrough: string;
+  verifiedThrough: string | null;
+  futureSessions: number;
+  requiredSessions: number;
+  watchlistReady: boolean;
+}
+
+export const fetchPortfolioCalendar = (id: PortfolioId, signal?: AbortSignal) =>
+  ownerOperationsRequest<PortfolioCalendar>(`${portfolioOperationsPath(id)}/calendar`, { signal });
+
+export async function extendPortfolioCalendar(id: PortfolioId, through: string) {
+  try {
+    return await ownerOperationsRequest<{ calendar: PortfolioCalendar; added: number }>(
+      `${portfolioOperationsPath(id)}/calendar/extend`, ownerOperationsJson('POST', { through }));
+  } catch (error) {
+    if (error instanceof PortfolioOperationsError && error.status === 503)
+      throw new PortfolioOperationsError(503, 'Official exchange dates could not be verified. No unverified dates were added. Try again later or request an administrator review.');
+    if (error instanceof PortfolioOperationsError && error.status === 409)
+      throw new PortfolioOperationsError(409, 'Official dates differ from saved sessions. No dates were changed. Ask an administrator to review the calendar.');
+    if (error instanceof PortfolioOperationsError && error.status === 400)
+      throw new PortfolioOperationsError(400, 'Choose a supported end date. The exchange must have published its holiday calendar for every requested year.');
+    throw error;
+  }
+}
+
 export interface TelegramDeliverySummary {
   pending: number;
   failed: number;

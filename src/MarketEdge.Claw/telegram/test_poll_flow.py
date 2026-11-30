@@ -85,6 +85,7 @@ class PollFlowTest(unittest.IsolatedAsyncioTestCase):
             notification = bindings.begin.return_value
             notification.bot_version, notification.chat_id = ROUTE.bot_version, GROUP
             notification.message_thread_id, notification.text = TOPIC, "[India Swing] Approved addition: MANKIND."
+            notification.entities = ()
             await deliver(bot, bindings)
             bindings.ack.assert_awaited_once_with(claim, "sent", None)
             self.assertEqual(s.sent[-1]["text"], notification.text)

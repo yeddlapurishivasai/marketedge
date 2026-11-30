@@ -7,6 +7,15 @@ namespace MarketEdge.Api.Controllers;
 
 public sealed partial class PortfoliosController
 {
+    [HttpGet("{id:guid}/calendar"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<PortfolioCalendarStatus> CalendarSettings(Guid id, CancellationToken ct) =>
+        service.ReadCalendarSettingsAsync(ScheduleOwner(), id, ct);
+
+    [HttpPost("{id:guid}/calendar/extend"), RequestSizeLimit(256)]
+    public Task<PortfolioCalendarExtension> ExtendCalendar(Guid id, ExtendPortfolioCalendar request,
+        [FromServices] IOfficialExchangeCalendar official, CancellationToken ct) =>
+        service.ExtendCalendarAsync(ScheduleOwner(), id, request, official, ct);
+
     [HttpGet("{id:guid}/schedule")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public Task<SwingScheduleView> Schedule(Guid id, CancellationToken ct) => service.GetSwingScheduleAsync(ScheduleOwner(), id, null, ct);

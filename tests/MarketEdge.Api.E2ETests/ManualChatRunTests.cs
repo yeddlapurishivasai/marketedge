@@ -119,8 +119,8 @@ public sealed class ManualChatRunTests
         Assert.Contains(traded.GetProperty("actions").EnumerateArray(), a => a.GetProperty("kind").GetString()=="entry");
         var entryNotice = await db.Set<TelegramDelivery>().AsNoTracking()
             .SingleAsync(d => d.PortfolioId == id && d.Kind == "swing" && d.ReceiptId == traded.GetProperty("runId").GetGuid());
-        Assert.Contains("Current positions after run (1):", entryNotice.Message);
-        Assert.Contains("PAPERBUY: long 3; entry 101.00; mark 101.00; SL 95.00", entryNotice.Message);
+        Assert.Contains("**Current positions after run (1)**", entryNotice.Message);
+        Assert.Contains("**PAPERBUY**\nlong 3\nEntry: 101.00\nMark: 101.00\nSL: 95.00", entryNotice.Message);
         Assert.Contains("Total defined open risk: INR 18.588", entryNotice.Message);
         var noticeCount = await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == id && d.Kind == "swing");
         var reads = quotes.Reads;
@@ -161,8 +161,8 @@ public sealed class ManualChatRunTests
         Assert.Contains(protectedRun.GetProperty("actions").EnumerateArray(), a => a.GetProperty("kind").GetString() == "stop_move");
         var protectedNotice = await db.Set<TelegramDelivery>().AsNoTracking().SingleAsync(d =>
             d.PortfolioId == id && d.Kind == "swing" && d.ReceiptId == protectedRun.GetProperty("runId").GetGuid());
-        Assert.Contains("PAPERBUY: SL 95.00 -> 101.00", protectedNotice.Message);
-        Assert.Contains("mark 120.00; SL 101.00", protectedNotice.Message);
+        Assert.Contains("**PAPERBUY**\nSL 95.00 -> 101.00", protectedNotice.Message);
+        Assert.Contains("Mark: 120.00\nSL: 101.00", protectedNotice.Message);
         Assert.Contains("Total defined open risk: INR 0.606", protectedNotice.Message);
         f.Clock.Now = f.Clock.Now.AddMinutes(5);
         quotes.Price = 99m;
@@ -170,8 +170,8 @@ public sealed class ManualChatRunTests
         Assert.Contains(exitedRun.GetProperty("actions").EnumerateArray(), a => a.GetProperty("kind").GetString() == "exit");
         var exitedNotice = await db.Set<TelegramDelivery>().AsNoTracking().SingleAsync(d =>
             d.PortfolioId == id && d.Kind == "swing" && d.ReceiptId == exitedRun.GetProperty("runId").GetGuid());
-        Assert.Contains("Exits (1):\nPAPERBUY: 3 @ 99.00; SL was 101.00", exitedNotice.Message);
-        Assert.Contains("Current positions after run (0): none", exitedNotice.Message);
+        Assert.Contains("**Exits (1)**\n\n**PAPERBUY**\nQuantity: 3\nPrice: 99.00\nPrevious SL: 101.00", exitedNotice.Message);
+        Assert.Contains("**Current positions after run (0)**\nNone.", exitedNotice.Message);
         Assert.Contains("Total defined open risk: INR 0.00", exitedNotice.Message);
         f.Clock.Now = f.Clock.Now.AddHours(8);
         Assert.Equal("market_closed", Json(await Paper(chat)).GetProperty("status").GetString());

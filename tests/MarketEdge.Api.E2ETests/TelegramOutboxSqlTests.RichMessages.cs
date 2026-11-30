@@ -60,15 +60,27 @@ public sealed partial class TelegramOutboxSqlTests
             Assert.Equal("pending", d.Status);
             Assert.Contains(request.RequestId.ToString("D"), d.Message);
         });
-        var combined = string.Join("\n", messages.Select(d => d.Message));
-        Assert.Contains("Current positions after run (80):", combined);
-        Assert.Contains("HOLD000: long 1", combined);
-        Assert.Contains("HOLD079: long 1", combined);
+        var combined = string.Join("\n", messages.Select(d => TelegramMessageFormatting.Render(d.Message).Text));
+        Assert.Contains("Current positions after run (80)", combined);
+        Assert.Contains("HOLD000\nlong 1", combined);
+        Assert.Contains("HOLD079\nlong 1", combined);
         Assert.Contains("Total defined open risk: INR 415.60", combined);
-        Assert.Contains("equity at last recorded marks: INR 19992.00", combined);
+        Assert.Contains("Equity at last recorded marks: INR 19992.00", combined);
         var replay = Assert.IsType<SwingRunResult>(await service.ExecuteTickAsync(executor, book.Id, request, false,
             new SwingPortfolioContextService(db), default));
         Assert.Equal("already_processed", replay.Status);
         Assert.Equal(messages.Length, await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == book.Id && d.Kind == "swing"));
+        var native = executor with { NativeScheduleVersion = 1 };
+        var config = NativePaperDeliveryTests.Configuration(owner, native, book.Id, "india");
+        var cipher = new TelegramTokenCipher(config);
+        var bot = await db.Set<TelegramOwnerBot>().SingleAsync(b => b.OwnerId == owner.PrincipalId);
+        bot.Ciphertext = cipher.Protect(bot, $"{bot.BotUserId}:{new string('F', 35)}");
+        await db.SaveChangesAsync();
+        var telegram = new TelegramSettingsService(db, fixture.Clock, cipher);
+        var sender = new NativePaperDeliveryTests.Sender();
+        Assert.True((await telegram.DeliverNativePaperAsync(native, book.Id, replay, config, service, sender, default)).Sent);
+        Assert.True((await telegram.DeliverNativePaperAsync(native, book.Id, replay, config, service, sender, default)).Sent);
+        Assert.Equal(messages.Select(d => TelegramMessageFormatting.Render(d.Message).Text), sender.Messages.Select(m => m.Text));
+        Assert.Equal(messages.Length, await db.Set<TelegramDelivery>().CountAsync(d => d.PortfolioId == book.Id && d.Status == "sent"));
     }
 }

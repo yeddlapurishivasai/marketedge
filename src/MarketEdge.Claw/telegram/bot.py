@@ -20,6 +20,28 @@ def integer(n, low, high=2**52 - 1):
     return type(n) is int and low <= n <= high
 
 
+def message_entities(text, entities):
+    if not isinstance(entities, (list, tuple)) or len(entities) > 100:
+        raise ValueError("invalid message entities")
+    boundaries = {0}
+    units = 0
+    for char in text:
+        units += len(char.encode("utf-16-le")) // 2
+        boundaries.add(units)
+    end = 0
+    result = []
+    for entity in entities:
+        if (not isinstance(entity, dict) or set(entity) != {"type", "offset", "length"}
+                or entity["type"] != "bold" or not integer(entity["offset"], end, units)
+                or not integer(entity["length"], 1, units)
+                or entity["offset"] not in boundaries
+                or entity["offset"] + entity["length"] not in boundaries):
+            raise ValueError("invalid message entity range")
+        end = entity["offset"] + entity["length"]
+        result.append(dict(entity))
+    return tuple(result)
+
+
 class Bot:
     def __init__(self, token: str, *, fixture_origin=None):
         if not isinstance(token, str) or not re.fullmatch(r"[1-9][0-9]{0,15}:[A-Za-z0-9_-]{20,128}", token):
@@ -82,15 +104,24 @@ class Bot:
             raise BotFailure("invalid update batch")
         return result
 
-    async def send(self, group, topic, text, buttons=None):
+    async def send(self, group, topic, text, buttons=None, *, entities=None):
         if not integer(group, -(2**52 - 1), -1) or not integer(topic, 2):
             raise BotFailure("invalid destination")
         if not isinstance(text, str) or not text.strip():
             raise BotFailure("invalid text")
-        # Plain text, under Telegram's 4096 UTF-16-unit limit, and no link previews.
-        text = text.replace(self._token, "[redacted]")[:1800]
+        if entities is not None:
+            try:
+                entities = message_entities(text, entities)
+                if self._token in text or len(text.encode("utf-16-le")) // 2 > 4096:
+                    raise ValueError("invalid formatted text")
+            except ValueError:
+                raise BotFailure("invalid formatting") from None
+        else:
+            text = text.replace(self._token, "[redacted]")[:1800]
         fields = {"chat_id": group, "message_thread_id": topic, "text": text,
                   "link_preview_options": {"is_disabled": True}}
+        if entities:
+            fields["entities"] = list(entities)
         if buttons:
             fields["reply_markup"] = {"inline_keyboard": [buttons]}
         result = await asyncio.to_thread(self._post, "sendMessage", fields, 8)

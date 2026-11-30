@@ -51,9 +51,13 @@ pub(crate) async fn native_tick(market: Market, lane: &str) -> Result<(), Box<dy
         })
         .await;
     }
-    native_tick_with(&mut api, market, lane, async |api, version| {
-        api.native_paper_run(version).await
-    })
+    native_tick_with(
+        &mut api,
+        market,
+        lane,
+        async |api, version| api.native_paper_run(version).await,
+        &mut std::io::stdout(),
+    )
     .await
 }
 
@@ -81,6 +85,7 @@ async fn native_tick_with(
     market: Market,
     lane: &str,
     paper_run: impl AsyncFn(&ApiClient, i32) -> Result<Value, crate::auth::ApiError>,
+    output: &mut impl std::io::Write,
 ) -> Result<(), Box<dyn Error>> {
     if lane != "paper" {
         return Err("unknown native schedule lane".into());
@@ -99,13 +104,11 @@ async fn native_tick_with(
         .iter()
         .find(|w| w.expires_at > now && w.due_at <= now && w.slot != "watchlist");
     let Some(w) = w else {
-        println!("{}", serde_json::to_string(&paper_run(api, c.version).await?)?);
-        return Ok(());
+        return report_paper(&paper_run(api, c.version).await?, output);
     };
     let Response { job } = api.embedded_claim(false, market).await?;
     let Some(job) = job else {
-        println!("{}", serde_json::to_string(&paper_run(api, c.version).await?)?);
-        return Ok(());
+        return report_paper(&paper_run(api, c.version).await?, output);
     };
     if job.job_id.is_nil()
         || job.market != market
@@ -120,7 +123,9 @@ async fn native_tick_with(
     let remaining = (w.expires_at - Utc::now()).to_std().unwrap_or_default();
     api.guard_job(Some(job.job_id));
     let result = tokio::time::timeout(remaining, async {
-        let r = paper_run(api, c.version).await.map_err(|_| "swing_blocked")?;
+        let r = paper_run(api, c.version)
+            .await
+            .map_err(|_| "swing_blocked")?;
         if matches!(
             r["status"].as_str(),
             Some("processed" | "already_processed")
@@ -145,7 +150,7 @@ async fn native_tick_with(
             }) {
                 Err("market_data_unavailable")
             } else {
-                Ok(())
+                Ok(r)
             }
         } else {
             Err("invalid_receipt")
@@ -153,7 +158,8 @@ async fn native_tick_with(
     })
     .await;
     api.guard_job(None);
-    let error = result.unwrap_or(Err("window_elapsed")).err();
+    let result = result.unwrap_or(Err("window_elapsed"));
+    let error = result.as_ref().err().copied();
     api.embedded_finish(false, job.job_id, error).await?;
     eprintln!(
         "claw schedule: {market:?} {} {}",
@@ -161,9 +167,26 @@ async fn native_tick_with(
         error.unwrap_or("succeeded")
     );
     match error {
-        None => Ok(()),
+        None => report_paper(&result?, output),
         Some(e) => Err(e.into()),
     }
+}
+
+fn report_paper(result: &Value, output: &mut impl std::io::Write) -> Result<(), Box<dyn Error>> {
+    writeln!(output, "{}", serde_json::to_string(result)?)?;
+    if result["status"] == "market_closed" {
+        return Ok(());
+    }
+    if result.pointer("/telegram/sent").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    if result.pointer("/telegram/status").and_then(Value::as_str) == Some("disabled") {
+        eprintln!(
+            "claw schedule: paper completed; Telegram notifications disabled or no enabled verified topic"
+        );
+        return Ok(());
+    }
+    Err("Paper run completed, but Telegram delivery is unconfirmed. Check Activity and Telegram deliveries; do not automatically rerun the paper evaluation.".into())
 }
 
 #[cfg(test)]
@@ -236,8 +259,8 @@ mod tests {
                 native_tick_with(&mut api, market, "paper", async |_, version| {
                     assert_eq!(version, 3);
                     calls.set(calls.get() + 1);
-                    Ok(json!({"status":"already_processed"}))
-                })
+                    Ok(json!({"status":"already_processed","telegram":{"status":"sent","sent":true}}))
+                }, &mut Vec::new())
                 .await
                 .unwrap();
             }
@@ -260,9 +283,15 @@ mod tests {
             })
             .await;
             let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
-            let result = native_tick_with(&mut api, Market::India, "paper", async |_, _| {
-                panic!("disabled or unbound schedule must not dispatch");
-            })
+            let result = native_tick_with(
+                &mut api,
+                Market::India,
+                "paper",
+                async |_, _| {
+                    panic!("disabled or unbound schedule must not dispatch");
+                },
+                &mut Vec::new(),
+            )
             .await;
             assert_eq!(result.is_ok(), !enabled);
         }
@@ -285,11 +314,17 @@ mod tests {
         }).await;
         let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
         let calls = Cell::new(0);
-        native_tick_with(&mut api, Market::India, "paper", async |_, version| {
-            assert_eq!(version, 7);
-            calls.set(calls.get() + 1);
-            Ok(json!({"status":"already_processed"}))
-        })
+        native_tick_with(
+            &mut api,
+            Market::India,
+            "paper",
+            async |_, version| {
+                assert_eq!(version, 7);
+                calls.set(calls.get() + 1);
+                Ok(json!({"status":"already_processed","telegram":{"status":"sent","sent":true}}))
+            },
+            &mut Vec::new(),
+        )
         .await
         .unwrap();
         assert_eq!(calls.get(), 1);
@@ -310,14 +345,107 @@ mod tests {
         .await;
         let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
         let calls = Cell::new(0);
-        let result = native_tick_with(&mut api, Market::India, "paper", async |_, _| {
-            calls.set(calls.get() + 1);
-            Err(crate::auth::ApiError::Configuration(
-                "fixture candle unavailable",
-            ))
-        })
+        let result = native_tick_with(
+            &mut api,
+            Market::India,
+            "paper",
+            async |_, _| {
+                calls.set(calls.get() + 1);
+                Err(crate::auth::ApiError::Configuration(
+                    "fixture candle unavailable",
+                ))
+            },
+            &mut Vec::new(),
+        )
         .await;
         assert!(result.is_err());
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn paper_receipt_output_distinguishes_delivery_from_execution() {
+        for status in ["processed", "already_processed"] {
+            for telegram in [
+                json!({"status":"sent","sent":true}),
+                json!({"status":"disabled","sent":false}),
+                json!({"status":"pending","sent":false}),
+                json!({"status":"uncertain","sent":false}),
+                Value::Null,
+            ] {
+                let confirmed = telegram["sent"] == true || telegram["status"] == "disabled";
+                let receipt = json!({"status":status,"runId":Uuid::from_u128(1),"actions":[],
+                    "telegram":telegram});
+                let mut output = Vec::new();
+                let result = report_paper(&receipt, &mut output);
+                assert_eq!(result.is_ok(), confirmed);
+                assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), receipt);
+                if let Err(error) = result {
+                    assert!(error.to_string().contains("do not automatically rerun"));
+                }
+            }
+        }
+        let mut output = Vec::new();
+        assert!(
+            report_paper(
+                &json!({"status":"market_closed","tradingWrites":0}),
+                &mut output
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn claimed_us_morning_prints_receipt_and_finishes_trades_even_if_delivery_is_unconfirmed()
+    {
+        for sent in [true, false] {
+            let portfolio = Uuid::from_u128(42);
+            let job_id = Uuid::from_u128(43);
+            let due = Utc::now() - TimeDelta::seconds(10);
+            let window = json!({"session":due.date_naive(),"slot":"morning",
+                "dueAt":due,"expiresAt":due+TimeDelta::minutes(5)});
+            let http = mock::server(move |req| {
+                let response = if req.line.contains("/claw-schedule ") {
+                    json!({"portfolioId":portfolio,"market":"us","enabled":true,"version":7,
+                        "watchlistClockIst":"05:00","next":[window.clone()]})
+                } else if req.line.contains("/claw-schedule/paper/claim ") {
+                    json!({"job":{"jobId":job_id,"portfolioId":portfolio,"market":"us","window":window}})
+                } else {
+                    assert!(req.line.contains("/claw-schedule/paper/finish "));
+                    assert_eq!(                    serde_json::from_str::<Value>(&req.body).unwrap(), json!({"jobId":job_id,"status":"succeeded","errorCode":null}));
+                    json!({})
+                };
+                (200, String::new(), response.to_string())
+            }).await;
+            let mut api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
+            let calls = Cell::new(0);
+            let receipt = json!({"status":"processed","runId":Uuid::from_u128(1),
+                "session":due.date_naive(),"windowStart":due,"slot":"morning","actions":[],
+                "telegram":{"sent":sent,"status":if sent {"sent"} else {"uncertain"}}});
+            let mut output = Vec::new();
+            let result = native_tick_with(
+                &mut api,
+                Market::Us,
+                "paper",
+                async |_, version| {
+                    assert_eq!(version, 7);
+                    calls.set(calls.get() + 1);
+                    Ok(receipt.clone())
+                },
+                &mut output,
+            )
+            .await;
+            assert_eq!(result.is_ok(), sent);
+            assert_eq!(calls.get(), 1);
+            assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), receipt);
+            assert_eq!(
+                http.received
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r.line.contains("/claw-schedule"))
+                    .count(),
+                3
+            );
+        }
     }
 }

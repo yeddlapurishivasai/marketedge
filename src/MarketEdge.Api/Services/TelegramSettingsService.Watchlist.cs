@@ -89,10 +89,8 @@ public sealed partial class TelegramSettingsService
         if (tickers.Length > 100 || tickers.Any(t => t.Length is 0 or > 30 || t.Any(c =>
             !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '&' or '_'))))
             throw new PortfolioError(409, "Invalid watchlist symbols.");
-        var label = request.ProposalId.HasValue ? "Unpublished watchlist preview" : "Current watchlist";
-        var text = FormattableString.Invariant($"[{(book.Market == "india" ? "India" : "US")} Swing] {label} for {plan.TargetSession:yyyy-MM-dd} ({tickers.Length}): ")
-            + (tickers.Length == 0 ? "none" : string.Join(", ", tickers));
-        if (runSummaryText != null) text += "\n" + runSummaryText;
+        var text = TelegramPortfolioMessages.Watchlist(book.Market, plan.TargetSession, tickers, request.ProposalId.HasValue);
+        if (runSummaryText != null) text += "\n\n" + runSummaryText;
         if (request.RunStatus != null)
         {
             var selected = request.RunSummary?.SelectedTickers ?? Array.Empty<string>();
@@ -103,19 +101,20 @@ public sealed partial class TelegramSettingsService
                 .OrderBy(w => w.Rank).ThenBy(w => w.Ticker)
                 .Select(w => new TelegramWatchlistPlan(w.Ticker, w.Trigger, w.MaxEntry, w.Stop, w.MaxQuantity,
                     w.FirstSession, w.LastSession, w.Status)).ToArrayAsync(ct);
-            text += "\n" + TelegramPortfolioMessages.WatchlistPlans(plans, book.Currency);
+            text += "\n\n" + TelegramPortfolioMessages.WatchlistPlans(plans, book.Currency);
         }
         if (request.RunStatus is { } outcome)
             text += outcome switch {
-                "no_new_picks" => "\nWatchlist run complete: no new picks.",
-                "updated" => "\nWatchlist run complete: new picks added.",
-                "published" => "\nWatchlist run complete: plan published.",
-                _ => "\nWatchlist run complete: existing plan retained."
+                "no_new_picks" => "\n\n**Watchlist run complete**\nNo new picks.",
+                "updated" => "\n\n**Watchlist run complete**\nNew picks added.",
+                "published" => "\n\n**Watchlist run complete**\nPlan published.",
+                _ => "\n\n**Watchlist run complete**\nExisting plan retained."
             };
         var token = cipher.Unprotect(bot);
-        var header = FormattableString.Invariant($"[{(book.Market == "india" ? "India" : "US")} Swing] Watchlist {plan.TargetSession:yyyy-MM-dd}");
+        var header = FormattableString.Invariant($"**[{(book.Market == "india" ? "India" : "US")} Swing] Watchlist {plan.TargetSession:yyyy-MM-dd}**");
         foreach (var part in TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.TelegramLimit, header))
-            await sender.SendWatchlistAsync(token, topic.ChatId!.Value, topic.MessageThreadId!.Value, part, ct);
+            await sender.SendFormattedAsync(token, topic.ChatId!.Value, topic.MessageThreadId!.Value,
+                TelegramMessageFormatting.Render(part), ct);
         db.Add(new PortfolioActivity(Guid.NewGuid(), id, actor.PrincipalId, "telegram_watchlist_sent", key, clock.GetUtcNow()));
         await db.SaveChangesAsync(ct);
         await sendTx.CommitAsync(ct);
@@ -125,14 +124,14 @@ public sealed partial class TelegramSettingsService
     internal static string FormatWatchlistRunSummary(TelegramWatchlistRunSummary? summary)
     {
         if (summary is null)
-            return "Run summary: counts unavailable for this run.\nAI-shortlisted finalists: unavailable.\nSelected for watchlist: see current watchlist above.";
+            return "**Run summary**\nCounts unavailable for this run.\n\n**AI-shortlisted finalists**\nUnavailable."
+                + "\n\n**Selected for watchlist**\nSee current watchlist above.";
         var shortlisted = PortfolioService.ValidateFinalistTickers(summary.ShortlistedTickers);
         var selected = PortfolioService.ValidateFinalistTickers(summary.SelectedTickers);
         if (summary.ScreenedCount is not { } screened || screened < shortlisted.Count || !selected.IsSubsetOf(shortlisted))
             throw Invalid("Invalid watchlist run counts or selection.");
-        static string Symbols(IReadOnlyList<string> tickers) => tickers.Count == 0 ? "none" : string.Join(", ", tickers);
-        return FormattableString.Invariant($"Run summary: looked at {screened}; shortlisted {shortlisted.Count}; selected {selected.Count}.")
-            + "\nAI-shortlisted finalists: " + Symbols(summary.ShortlistedTickers)
-            + "\nSelected for watchlist this run: " + Symbols(summary.SelectedTickers);
+        return FormattableString.Invariant($"**Run summary**\nLooked at: {screened}\nShortlisted: {shortlisted.Count}\nSelected: {selected.Count}")
+            + "\n\n**AI-shortlisted finalists**\n" + TelegramPortfolioMessages.RankedSymbols(summary.ShortlistedTickers)
+            + "\n\n**Selected for watchlist this run**\n" + TelegramPortfolioMessages.RankedSymbols(summary.SelectedTickers);
     }
 }

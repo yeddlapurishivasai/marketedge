@@ -53,6 +53,11 @@ builder.Services.AddScoped<SwingShadowReadinessService>();
 builder.Services.AddScoped<SwingPortfolioContextService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<PortfolioService>();
+builder.Services.AddHttpClient<IOfficialExchangeCalendar, OfficialExchangeCalendar>(client => {
+    client.Timeout = TimeSpan.FromSeconds(30);
+    client.MaxResponseContentBufferSize = 2 * 1024 * 1024;
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("MarketEdge-Calendar/1.0");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<TelegramSettingsService>();
 builder.Services.AddSingleton<TelegramTokenCipher>();
 builder.Services.AddSingleton<ITelegramTopicTestSender, TelegramTopicTestSender>();

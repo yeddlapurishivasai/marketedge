@@ -44,7 +44,8 @@ public sealed record SwingRunAction(string Kind, string Reason, string? Ticker =
     int? Quantity = null, decimal? Price = null, decimal? PreviousStop = null, decimal? Stop = null,
     Guid? RelatedPositionId = null, decimal? RealizedPnl = null, string? ReplacementReason = null);
 public sealed record SwingRunResult(string Status, Guid RunId, DateOnly Session, DateTimeOffset? WindowStart,
-    string Slot, int Revision, IReadOnlyList<SwingRunAction> Actions);
+    string Slot, int Revision, IReadOnlyList<SwingRunAction> Actions, TelegramPaperNotification? Telegram = null);
+public sealed record TelegramPaperNotification(string Status, bool Sent, IReadOnlyList<Guid> DeliveryIds);
 public sealed record PortfolioPlanSelection(Guid PortfolioId, Guid PlanId, string Ticker, int Rank, decimal Confidence,
     string Reason, string StopEvidenceId, decimal Stop, decimal Trigger, decimal MaxEntry, int MaxQuantity);
 public sealed record SwingEntryThesis(Guid PortfolioId, Guid PlanId, string Ticker, Guid WatchItemId, string Setup,

@@ -29,6 +29,7 @@ class CheckedSend:
     message_thread_id: int
     text: str
     original: Route | None
+    entities: tuple[dict, ...] = ()
 
 
 def configuration(path):
@@ -125,7 +126,7 @@ class ActiveBindings:
             msg.portfolio_id, msg.route_version, msg.bot_version
         ):
             route = None
-        return CheckedSend(msg.bot_version, msg.chat_id, msg.message_thread_id, msg.text, route)
+        return CheckedSend(msg.bot_version, msg.chat_id, msg.message_thread_id, msg.text, route, msg.entities)
 
     async def destination_current(self, delivery):
         if delivery.original is None:

@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from bot import message_entities
 
 _MARKETS = frozenset({"india", "us"})
 _BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
@@ -213,6 +214,7 @@ class Delivery:
     bot_version: int
     portfolio_id: str
     route_version: int
+    entities: tuple[dict, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -435,6 +437,7 @@ class ControlApi:
                 _chat_id(value["chatId"]), _thread_id(value["messageThreadId"]), text,
                 _version(value["botVersion"]), _uuid(value["portfolioId"]),
                 _version(value["routeVersion"]),
+                message_entities(text, value.get("entities") or []),
             )
         except (KeyError, ValueError):
             raise ControlApiError("outbox begin", "invalid delivery response", ambiguous=True) from None

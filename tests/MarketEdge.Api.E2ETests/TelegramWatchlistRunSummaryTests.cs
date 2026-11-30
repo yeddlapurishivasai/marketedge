@@ -11,9 +11,18 @@ public sealed class TelegramWatchlistRunSummaryTests
     {
         var summary = new TelegramWatchlistRunSummary(237, ["TCS", "RELIANCE", "INFY"], ["RELIANCE"]);
         Assert.Equal("""
-            Run summary: looked at 237; shortlisted 3; selected 1.
-            AI-shortlisted finalists: TCS, RELIANCE, INFY
-            Selected for watchlist this run: RELIANCE
+            **Run summary**
+            Looked at: 237
+            Shortlisted: 3
+            Selected: 1
+
+            **AI-shortlisted finalists**
+            1. TCS
+            2. RELIANCE
+            3. INFY
+
+            **Selected for watchlist this run**
+            1. RELIANCE
             """.ReplaceLineEndings("\n"), TelegramSettingsService.FormatWatchlistRunSummary(summary));
     }
 
@@ -21,14 +30,14 @@ public sealed class TelegramWatchlistRunSummaryTests
     public void EmptySelectionKeepsActualShortlistAndKnownNoScreeningHasZeroCounts()
     {
         var none = TelegramSettingsService.FormatWatchlistRunSummary(new(12, ["TCS", "INFY"], []));
-        Assert.Contains("looked at 12; shortlisted 2; selected 0.", none);
-        Assert.Contains("AI-shortlisted finalists: TCS, INFY", none);
-        Assert.EndsWith("Selected for watchlist this run: none", none);
+        Assert.Contains("Looked at: 12\nShortlisted: 2\nSelected: 0", none);
+        Assert.Contains("**AI-shortlisted finalists**\n1. TCS\n2. INFY", none);
+        Assert.EndsWith("**Selected for watchlist this run**\nNone.", none);
         var replay = TelegramSettingsService.FormatWatchlistRunSummary(new(0, [], []));
-        Assert.Contains("looked at 0; shortlisted 0; selected 0.", replay);
+        Assert.Contains("Looked at: 0\nShortlisted: 0\nSelected: 0", replay);
         var missing = TelegramSettingsService.FormatWatchlistRunSummary(null);
-        Assert.Contains("counts unavailable", missing);
-        Assert.DoesNotContain("looked at 0", missing);
+        Assert.Contains("Counts unavailable", missing);
+        Assert.DoesNotContain("Looked at: 0", missing);
     }
 
     [Fact]
@@ -67,17 +76,17 @@ public sealed class TelegramWatchlistRunSummaryTests
             RunStatus: "already_published", RunSummary: summary);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(request, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.InRange(bytes.Length, 513, 2048);
-        var message = "[India Swing] Current watchlist for 2026-11-30 (100): " + string.Join(", ", current)
-            + "\n" + TelegramSettingsService.FormatWatchlistRunSummary(summary)
-            + "\nWatchlist run complete: existing plan retained.";
-        Assert.InRange(message.Length, 1, 4096);
+        var message = TelegramPortfolioMessages.Watchlist("india", new(2026, 11, 30), current, false)
+            + "\n\n" + TelegramSettingsService.FormatWatchlistRunSummary(summary)
+            + "\n\n**Watchlist run complete**\nExisting plan retained.";
         Assert.Contains(current[9], message);
         var plans = current.Select(t => new TelegramWatchlistPlan(t, 100, 102, 95, 10,
             new(2026, 12, 1), new(2026, 12, 14), "active")).ToArray();
-        var complete = message + "\n" + TelegramPortfolioMessages.WatchlistPlans(plans, "INR");
+        var complete = message + "\n\n" + TelegramPortfolioMessages.WatchlistPlans(plans, "INR");
         var parts = TelegramPortfolioMessages.Split(complete, 4096, "[India Swing] Watchlist");
         Assert.True(parts.Count > 1);
         Assert.All(parts, part => Assert.InRange(part.Length, 1, 4096));
+        Assert.All(parts, part => Assert.InRange(TelegramMessageFormatting.Render(part).Text.Length, 1, 4096));
         Assert.Equal(complete, string.Concat(parts.Select(part => part[(part.IndexOf('\n') + 1)..])));
     }
 }

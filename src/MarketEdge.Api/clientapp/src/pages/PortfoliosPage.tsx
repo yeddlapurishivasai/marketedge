@@ -13,6 +13,7 @@ import { capitalEdit, displayMarket, displayTime, isActiveWatchItem, isOpenPosit
   isPortfolioStrategy, portfolioStrategies, portfolioLink, portfolioMoneyLimit, moneyFormatter } from '../portfolioDisplay';
 import { PortfolioHistory, PortfolioMetrics } from './PortfolioHistory';
 import { PortfolioScheduleSettings } from './PortfolioScheduleSettings';
+import { PortfolioCalendarSettings } from './PortfolioCalendarSettings';
 import { PortfolioTelegramSettings } from './PortfolioTelegramSettings';
 import './PortfoliosPage.css';
 import './PortfolioOperations.css';
@@ -450,6 +451,7 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
   const working = useRef(false);
   const closeRequests = useRef(new Map<PortfolioId, string>());
   const [settingsConflict, setSettingsConflict] = useState(false);
+  const [calendarVersion, setCalendarVersion] = useState(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<string>(() => location.state?.notice ?? '');
 
@@ -562,7 +564,9 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
           <SettingsForm key={JSON.stringify([portfolio.name, portfolio.instructions, portfolio.modelAlias])}
             portfolio={portfolio} disabled={disabled || settingsConflict}
             submit={data => { void mutate(() => savePortfolioSettings(id, data), 'Settings saved.', { settings: true }); }} />
-        {portfolio.strategy === 'long_swing' && <PortfolioScheduleSettings key={id} id={id} market={portfolio.market} disabled={disabled} />}
+        {portfolio.strategy === 'long_swing' && <PortfolioCalendarSettings key={id} id={id} market={portfolio.market}
+          disabled={disabled} onExtended={() => setCalendarVersion(value => value + 1)} />}
+        {portfolio.strategy === 'long_swing' && <PortfolioScheduleSettings key={`${id}:${calendarVersion}`} id={id} market={portfolio.market} disabled={disabled} />}
         {portfolio.strategy === 'long_swing' && <PortfolioTelegramSettings key={id} id={id} market={portfolio.market} disabled={disabled} />}
         <section className="card portfolio-panel portfolio-archive" aria-labelledby="portfolio-archive">
           <div>

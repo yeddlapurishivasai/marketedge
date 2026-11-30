@@ -88,6 +88,7 @@ public sealed partial class TelegramSettingsTests
     private sealed class FixtureTopicSender : ITelegramTopicTestSender
     {
         public List<(long Chat, int Thread, string Text)> Posts { get; } = [];
+        public List<TelegramFormattedMessage> FormattedPosts { get; } = [];
         public bool FailAfterSend { get; set; }
         public Task SendWatchlistAsync(string botToken, long chat, int thread, string text, CancellationToken ct)
         {
@@ -95,6 +96,11 @@ public sealed partial class TelegramSettingsTests
             Posts.Add((chat, thread, text));
             if (FailAfterSend) throw new PortfolioError(502, "Fixture: response lost.");
             return Task.CompletedTask;
+        }
+        public Task SendFormattedAsync(string botToken, long chat, int thread, TelegramFormattedMessage message, CancellationToken ct)
+        {
+            FormattedPosts.Add(message);
+            return SendWatchlistAsync(botToken, chat, thread, message.Text, ct);
         }
         public Task SendPrivateAsync(string botToken, long chat, string text, CancellationToken ct)
         {
@@ -174,23 +180,27 @@ public sealed partial class TelegramSettingsTests
                 Assert.Equal(2, (await Send(selected, outcome)).Count);
                 var post = fake.Posts[^1];
                 Assert.Equal((long.Parse(s.Chat, CultureInfo.InvariantCulture), thread), (post.Chat, post.Thread));
-                Assert.StartsWith($"[{label} Swing] Current watchlist for {day:yyyy-MM-dd} (2): PICKED, WAITING", post.Text);
-                Assert.Contains("looked at 237; shortlisted 2; selected 1.", post.Text);
-                Assert.Contains("AI-shortlisted finalists: OTHER, PICKED", post.Text);
-                Assert.Contains("Selected for watchlist this run: PICKED\n", post.Text);
-                Assert.DoesNotContain("Selected for watchlist this run: PICKED, WAITING", post.Text);
-                Assert.Contains("Saved stock plans (2;", post.Text);
-                Assert.Contains("PICKED: entry 2.00-3.00; SL 1.00; qty <= 1;", post.Text);
-                Assert.Contains("WAITING: entry 2.00-3.00; SL 1.00; qty <= 1;", post.Text);
+                Assert.StartsWith($"[{label} Swing] Current watchlist\nSession: {day:yyyy-MM-dd}\n\nStocks (2)\n1. PICKED\n2. WAITING", post.Text);
+                Assert.Contains("Looked at: 237\nShortlisted: 2\nSelected: 1", post.Text);
+                Assert.Contains("AI-shortlisted finalists\n1. OTHER\n2. PICKED", post.Text);
+                Assert.Contains("Selected for watchlist this run\n1. PICKED\n", post.Text);
+                Assert.DoesNotContain("Selected for watchlist this run\n1. PICKED\n2. WAITING", post.Text);
+                Assert.Contains("Saved stock plans (2)", post.Text);
+                Assert.Contains("PICKED\nEntry band: 2.00 - 3.00\nInitial SL: 1.00\nQuantity cap: 1", post.Text);
+                Assert.Contains("WAITING\nEntry band: 2.00 - 3.00\nInitial SL: 1.00\nQuantity cap: 1", post.Text);
+                var formatted = fake.FormattedPosts[^1];
+                foreach (var heading in new[] { "Run summary", "AI-shortlisted finalists", "Saved stock plans (2)", "PICKED" })
+                    Assert.Contains(formatted.Entities, e => e.Type == "bold" &&
+                        formatted.Text.Substring(e.Offset, e.Length) == heading);
             }
             await Send(new(237, ["OTHER", "PICKED"], []), "no_new_picks");
-            Assert.Contains("looked at 237; shortlisted 2; selected 0.", fake.Posts[^1].Text);
-            Assert.EndsWith("Watchlist run complete: no new picks.", fake.Posts[^1].Text);
+            Assert.Contains("Looked at: 237\nShortlisted: 2\nSelected: 0", fake.Posts[^1].Text);
+            Assert.EndsWith("Watchlist run complete\nNo new picks.", fake.Posts[^1].Text);
             await Send(new(0, [], []), "already_published");
-            Assert.Contains("looked at 0; shortlisted 0; selected 0.", fake.Posts[^1].Text);
-            Assert.EndsWith("Watchlist run complete: existing plan retained.", fake.Posts[^1].Text);
+            Assert.Contains("Looked at: 0\nShortlisted: 0\nSelected: 0", fake.Posts[^1].Text);
+            Assert.EndsWith("Watchlist run complete\nExisting plan retained.", fake.Posts[^1].Text);
             await Send(null, "already_published");
-            Assert.Contains("counts unavailable for this run", fake.Posts[^1].Text);
+            Assert.Contains("Counts unavailable for this run", fake.Posts[^1].Text);
             var count = fake.Posts.Count;
             Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() =>
                 Send(new(1, ["UNSAVED"], ["UNSAVED"])))).Status);
@@ -253,11 +263,11 @@ public sealed partial class TelegramSettingsTests
             Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(() => Send(request, portfolio: s.Us))).Status);
             Assert.Empty(fake.Posts);
             Assert.Equal(1,(await Send(request)).Count);
-            Assert.Equal((long.Parse(s.Chat,CultureInfo.InvariantCulture),7,$"[India Swing] Current watchlist for {day:yyyy-MM-dd} (1): CURRENT"),Assert.Single(fake.Posts));
+            Assert.Equal((long.Parse(s.Chat,CultureInfo.InvariantCulture),7,$"[India Swing] Current watchlist\nSession: {day:yyyy-MM-dd}\n\nStocks (1)\n1. CURRENT"),Assert.Single(fake.Posts));
             Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(() => Send(request))).Status);
             clock.Now = now.AddSeconds(6);
             Assert.Equal("preview",(await Send(Guid.NewGuid(),proposalId)).Source);
-            Assert.EndsWith("(1): PREVIEW",fake.Posts[1].Text);
+            Assert.EndsWith("Stocks (1)\n1. PREVIEW",fake.Posts[1].Text);
             clock.Now = now.AddSeconds(12);
             fake.FailAfterSend = true;
             var uncertain = Guid.NewGuid();
@@ -267,8 +277,8 @@ public sealed partial class TelegramSettingsTests
             fake.FailAfterSend = false;
             clock.Now = now.AddSeconds(18);
             Assert.Equal(1, (await Send(Guid.NewGuid(),expected:planId,outcome:"no_new_picks")).Count);
-            Assert.Contains("(1): CURRENT",fake.Posts[^1].Text);
-            Assert.EndsWith("no new picks.",fake.Posts[^1].Text);
+            Assert.Contains("Stocks (1)\n1. CURRENT",fake.Posts[^1].Text);
+            Assert.EndsWith("No new picks.",fake.Posts[^1].Text);
             clock.Now = now.AddSeconds(24);
             Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(()=>Send(Guid.NewGuid(),expected:Guid.NewGuid(),outcome:"updated"))).Status);
             Assert.Equal(4,fake.Posts.Count);

@@ -220,8 +220,8 @@ public sealed partial class PortfolioService
             row.LastRunAt = now;
             Bump(row);
             var result = new SwingRunResult("processed", request.RequestId, session.Date, window, request.Slot, row.Revision, actions);
+            result = result with { Telegram = await EnqueueTelegramSwingAsync(row, result, now, ct) };
             db.Add(new PortfolioTick(id, request.RequestId, session.Date, request.Slot, now, window, JsonSerializer.Serialize(result)));
-            await EnqueueTelegramSwingAsync(row, result, now, ct);
             // Evidence and notification snapshot reads must finish in the same candle.
             var finished = clock.GetUtcNow();
             if (finished < now || finished >= session.Close || (window.HasValue && CurrentWindow(session, finished) != window))

@@ -29,16 +29,46 @@ After saving, ask `india_swing` or `us_swing` to **send my current watchlist to 
 Native scheduled and explicit owner gateway/Telegram watchlist runs include per-run counts and the ranked shortlist alongside the current SQL watchlist:
 
 ```text
-[India Swing] Current watchlist for 2026-12-01 (2): TCS, INFY
-Run summary: looked at 237; shortlisted 3; selected 1.
-AI-shortlisted finalists: TCS, RELIANCE, INFY
-Selected for watchlist this run: INFY
-Watchlist run complete: new picks added.
+[India Swing] Current watchlist
+Session: 2026-12-01
+
+Stocks (2)
+1. TCS
+2. INFY
+
+Run summary
+Looked at: 237
+Shortlisted: 3
+Selected: 1
+
+AI-shortlisted finalists
+1. TCS
+2. RELIANCE
+3. INFY
+
+Selected for watchlist this run
+1. INFY
+
+Saved stock plans (2)
+Prices in INR; not orders.
+
+INFY
+Entry band: 100.00 - 102.00
+Initial SL: 95.00
+Quantity cap: 10
+Risk at cap: INR 71.97
+Valid: 2026-12-01 to 2026-12-14
+Status: active
+
+Watchlist run complete
+New picks added.
 ```
 
-The example is illustrative. **Looked at** counts candidate summaries supplied to the first model pass, not all exchange-listed stocks. **Shortlisted** is the full ranked AI finalist list; a budgeted deep review may examine fewer of those finalists. **Selected** counts final picks from this run, not retained waiting setups and not filled paper trades. Empty lists say `none`. A known no-screen replay reports zero looked at/shortlisted/selected while retaining the current watchlist above. Older senders without run metadata are labelled `counts unavailable`, never assigned invented zeros.
+The example is illustrative and abbreviates the saved stock plans. Telegram renders the title, section headings and stock-plan tickers in **bold**, with blank lines between sections and each stock's details on separate lines. Formatting uses Telegram text entities, not Markdown/HTML parsing, so ticker punctuation, `&`, `<` and `>` remain literal. Multipart messages repeat a market/session header; splitting preserves bold ranges, Unicode characters and every detail. Current-list and unpublished-preview sends use the same readable title and numbered stock list.
 
-The API accepts these informational counts/ticker lists only from the bound planner, validates the count relationships and shortlist membership, and checks selected tickers against that portfolio's accepted SQL plan. Metadata cannot add a ticker or authorize a trade. Completion messages also show saved stock plans: entry trigger/ceiling, initial SL, quantity ceiling, estimated stop risk at that ceiling, valid sessions and current watchlist status. These are SQL terms, not a broker order or a promise that the quantity will fill. Actual entry size still obeys cash and risk rules. Ordinary current-watchlist and unpublished-preview sends keep their existing formats. The separate compact publication/addition outbox notifications are unchanged.
+**Looked at** counts candidate summaries supplied to the first model pass, not all exchange-listed stocks. **Shortlisted** is the full ranked AI finalist list; a budgeted deep review may examine fewer of those finalists. **Selected** counts final picks from this run, not retained waiting setups and not filled paper trades. Empty lists say `None.`. A known no-screen replay reports zero looked at/shortlisted/selected while retaining the current watchlist above. Older senders without run metadata are labelled `Counts unavailable`, never assigned invented zeros.
+
+The API accepts these informational counts/ticker lists only from the bound planner, validates the count relationships and shortlist membership, and checks selected tickers against that portfolio's accepted SQL plan. Metadata cannot add a ticker or authorize a trade. Completion messages also show saved stock plans: entry trigger/ceiling, initial SL, quantity ceiling, estimated stop risk at that ceiling, valid sessions and current watchlist status. These are SQL terms, not a broker order or a promise that the quantity will fill. Actual entry size still obeys cash and risk rules. The separate compact publication/addition outbox notifications are unchanged.
 
 Each Telegram `/watchlist` command keeps its original receipt for the reply and derives a separate, stable watchlist invocation ID. Reusing a command receipt as a budget-admission ID would collide with its already-stored SQL activity; retrying the same command still must not admit another paid attempt. Failure replies identify a safe category (authentication, reservation/context, screen budget, model response or API availability), without copying private model/provider diagnostics.
 
@@ -49,6 +79,54 @@ For an operator-only, read-only first-pass budget check in the gateway console, 
 Deploy the compatible API before the updated gateway image. Older gateways can still send without run metadata; a new gateway against an older API can save its watchlist but have the notification rejected as an unknown request field. Check the run's notification receipt before retrying a watchlist workflow.
 
 ## Paper run notifications
+
+Paper summaries use the same bold section headings and ticker blocks. For example (illustrative, abbreviated):
+
+```text
+[US Swing]
+
+Paper Swing run
+Session: 2026-11-30
+Slot: morning
+Run: <committed run ID>
+Completed candle ending: 2026-11-30 10:00 -05:00
+
+Entries (1)
+
+AAPL
+Quantity: 3
+Price: 101.00
+Initial SL: 95.00
+Reason: entry band met
+
+Exits (0)
+None.
+
+SL updates (0)
+None.
+
+Current positions after run (1)
+
+AAPL
+long 3
+Entry: 101.00
+Mark: 101.00
+SL: 95.00
+Unrealized P&L: 0.00 (USD)
+Risk: USD 18.588
+Mark at: 2026-11-30 10:00 -05:00
+
+Portfolio totals
+Cash: USD 1000.00
+Equity at last recorded marks: USD 1303.00
+Unrealized P&L: 0.00 (USD)
+Realized P&L this run: 0.00 (USD)
+Total defined open risk: USD 18.588 (1.43% of marked equity)
+
+PAPER only
+```
+
+Exits, stop changes, watchlist changes and blocked actions appear in their own sections when present. Missing marks, equity and undefined risk remain explicitly unavailable, not invented zeros. Full messages retain the risk disclaimer. Native API sends and the optional standalone outbox listener both preserve the same bold entities and spacing; old queued plain-text messages remain plain text.
 
 Committed paper evaluations include the run/session and completed-candle time in the market's timezone; each entry's quantity, fill and initial SL; exits with price, prior SL, realized P&L and reason; SL changes with old/new levels; and skipped/blocked setups. They also list **positions after the run**, including entry, latest saved mark/time, current SL, unrealized P&L and risk, plus cash and marked equity.
 
@@ -212,5 +290,6 @@ for the same numeric bot ID preserves the cursor; replacing the bot starts it at
 
 - **Published or added** is based on a committed MarketEdge receipt. **Preview** means proposed picks only; it is never an order or the accepted list.
 - A new scheduled watchlist or completed Swing run posts to its portfolio's topic. On a committed no-action run the message says so. A skipped closed-market evaluation does not claim a fill or a new committed run.
+- Native paper automations send their queued summaries directly through the API, without the legacy listener. They still require an enabled verified linked topic with trade notifications enabled. The native JSON receipt reports `telegram.status` and `telegram.sent`; paper execution success alone does not confirm message delivery.
 - A replay may answer the requester, but does not rebroadcast an old event. Delivery failure is not a planning or trading failure: retry the **message**, never the model run or paper tick. An uncertain Telegram response should be checked rather than sent again blindly.
 - Unlinked senders, messages outside the verified topics and expired confirmations do not invoke a paid preview or a trade. Disable or rebind the route to stop new delivery; do not reuse queued messages as notifications for another destination.

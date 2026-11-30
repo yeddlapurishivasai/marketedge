@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using MarketEdge.Api.Models;
 using OpenTelemetry;
 
 namespace MarketEdge.Api.Services;
@@ -9,6 +10,7 @@ public interface ITelegramTopicTestSender
     Task TestAsync(string botToken, long chat, int thread, CancellationToken ct);
     Task SendWatchlistAsync(string botToken, long chat, int thread, string text, CancellationToken ct);
     Task SendPrivateAsync(string botToken, long chat, string text, CancellationToken ct);
+    Task SendFormattedAsync(string botToken, long chat, int thread, TelegramFormattedMessage message, CancellationToken ct);
 }
 
 public sealed class TelegramTopicTestSender : ITelegramTopicTestSender
@@ -23,13 +25,16 @@ public sealed class TelegramTopicTestSender : ITelegramTopicTestSender
         SendWatchlistAsync(botToken, chat, thread,
             "MarketEdge topic test. If this is the intended topic, return to portfolio Settings and save it. No watchlist was run.", ct);
 
-    public async Task SendWatchlistAsync(string botToken, long chat, int thread, string text, CancellationToken ct)
+    public Task SendWatchlistAsync(string botToken, long chat, int thread, string text, CancellationToken ct) =>
+        SendFormattedAsync(botToken, chat, thread, new(text, []), ct);
+
+    public async Task SendFormattedAsync(string botToken, long chat, int thread, TelegramFormattedMessage message, CancellationToken ct)
     {
         using var suppressed = SuppressInstrumentationScope.Begin();
         try
         {
             using var response = await Client.PostAsJsonAsync($"https://api.telegram.org/bot{botToken}/sendMessage",
-                new { chat_id = chat, message_thread_id = thread, disable_notification = true, text }, ct);
+                TopicRequest(chat, thread, message), ct);
             if (!response.IsSuccessStatusCode)
                 throw new PortfolioError(422, "Telegram did not confirm delivery. Check the topic and the bot's posting permission.");
             using var reply = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
@@ -41,6 +46,10 @@ public sealed class TelegramTopicTestSender : ITelegramTopicTestSender
             throw new PortfolioError(502, "Delivery could not be confirmed. Check the topic before sending again.");
         }
     }
+
+    internal static object TopicRequest(long chat, int thread, TelegramFormattedMessage message) =>
+        new { chat_id = chat, message_thread_id = thread, disable_notification = true,
+            link_preview_options = new { is_disabled = true }, text = message.Text, entities = message.Entities };
 
     public async Task SendPrivateAsync(string botToken, long chat, string text, CancellationToken ct)
     {

@@ -219,7 +219,7 @@ class ControlApiTests(unittest.TestCase):
             if path.endswith("/claim"):
                 return 200, {}, {"deliveryId": DELIVERY_ID, "leaseId": LEASE_ID}
             if path.endswith("/begin"):
-                return 200, {}, OUTBOX_SEND
+                return 200, {}, {**OUTBOX_SEND, "entities": [{"type": "bold", "offset": 0, "length": 5}]}
             if path.endswith("/ack"):
                 return next(ack_replies)
             if path.endswith("/heartbeat"):
@@ -240,6 +240,7 @@ class ControlApiTests(unittest.TestCase):
                 self.assertEqual((outgoing.chat_id, outgoing.message_thread_id), (CHAT_ID, TOPIC))
                 self.assertEqual((outgoing.portfolio_id, outgoing.route_version), (PORTFOLIO, 9))
                 self.assertNotIn("daily update", repr(outgoing))
+                self.assertEqual(outgoing.entities, ({"type": "bold", "offset": 0, "length": 5},))
                 api.ack_outbox(claim, "retry", retry_after_seconds=86400)
             self.assertEqual(len(seen), 5)
             lease_request = {"listenerId": LISTENER_ID, "botVersion": 5, "leaseId": LEASE_ID}

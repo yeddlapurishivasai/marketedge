@@ -148,6 +148,7 @@ public sealed partial class TelegramSettingsTests
         builder.Services.AddScoped<TelegramSettingsService>();
         builder.Services.AddScoped<PortfolioExceptionFilter>();
         builder.Services.AddScoped<PortfolioService>();
+        builder.Services.AddSingleton<IOfficialExchangeCalendar, FixtureOfficialCalendar>();
         builder.Services.AddScoped<SwingPortfolioContextService>();
         builder.Services.AddControllers().AddApplicationPart(typeof(PortfoliosController).Assembly);
         var app = builder.Build();

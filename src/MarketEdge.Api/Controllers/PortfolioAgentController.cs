@@ -51,13 +51,18 @@ public sealed partial class PortfolioAgentController(PortfolioService service, S
     [Authorize(Policy = PortfolioIdentity.Planning)]
     [HttpPost("manual-paper-run")]
     [RequestSizeLimit(0)]
-    public Task<object> ManualPaperRun(Guid id, [FromServices] OptionsSettings settings,
+    public async Task<object> ManualPaperRun(Guid id, [FromServices] OptionsSettings settings,
         [FromServices] OptionsTokenCipher cipher, [FromServices] IKiteSwingCandleClient kite,
-        [FromServices] IManualYahooCandle yahoo, CancellationToken ct)
+        [FromServices] IManualYahooCandle yahoo, [FromServices] TelegramSettingsService telegram,
+        [FromServices] ITelegramTopicTestSender sender, CancellationToken ct)
     {
         if (Request.Query.Count != 0 || Request.ContentLength > 0 || Request.Headers.ContainsKey("Transfer-Encoding"))
             throw new PortfolioError(400, "Manual paper run accepts no inputs.");
-        return service.RunManualPaperAsync(Actor(), id, settings, cipher, kite, yahoo, context, ct);
+        var actor = Actor();
+        var result = await service.RunManualPaperAsync(actor, id, settings, cipher, kite, yahoo, context, ct);
+        if (actor.NativeScheduleVersion.HasValue && result is SwingRunResult run)
+            return run with { Telegram = await telegram.DeliverNativePaperAsync(actor, id, run, config, service, sender, ct) };
+        return result;
     }
 
     [Authorize(Policy = PortfolioIdentity.Execution)]
