@@ -217,15 +217,15 @@ public sealed partial class PortfolioService
                 }
             }
 
-            // Evidence reads may span a candle boundary. Roll back instead of committing stale marks.
-            var finished = clock.GetUtcNow();
-            if (finished < now || finished >= session.Close || (window.HasValue && CurrentWindow(session, finished) != window))
-                throw Conflict("Session or evaluation window elapsed before the run completed.");
             row.LastRunAt = now;
             Bump(row);
             var result = new SwingRunResult("processed", request.RequestId, session.Date, window, request.Slot, row.Revision, actions);
             db.Add(new PortfolioTick(id, request.RequestId, session.Date, request.Slot, now, window, JsonSerializer.Serialize(result)));
             await EnqueueTelegramSwingAsync(row, result, now, ct);
+            // Evidence and notification snapshot reads must finish in the same candle.
+            var finished = clock.GetUtcNow();
+            if (finished < now || finished >= session.Close || (window.HasValue && CurrentWindow(session, finished) != window))
+                throw Conflict("Session or evaluation window elapsed before the run completed.");
             return result;
         }, ct);
 

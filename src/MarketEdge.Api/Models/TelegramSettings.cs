@@ -47,7 +47,11 @@ public sealed record TelegramOutboundTopic(string ChatId, int MessageThreadId, i
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record TelegramTopicVersions(int BotVersion, int RouteVersion);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record TelegramWatchlistRequest(Guid RequestId, Guid? ProposalId = null, Guid? PlanId = null, string? RunStatus = null);
+public sealed record TelegramWatchlistRunSummary(int? ScreenedCount, IReadOnlyList<string> ShortlistedTickers,
+    IReadOnlyList<string> SelectedTickers);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record TelegramWatchlistRequest(Guid RequestId, Guid? ProposalId = null, Guid? PlanId = null,
+    string? RunStatus = null, TelegramWatchlistRunSummary? RunSummary = null);
 public sealed record TelegramWatchlistSent(Guid PortfolioId, Guid RequestId, string Market, DateOnly Session, int Count, string Source);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record TelegramOutboundSave(TelegramOutboundTopic Destination, string Receipt)

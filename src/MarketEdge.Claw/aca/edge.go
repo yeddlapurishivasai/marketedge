@@ -17,6 +17,27 @@ import (
 )
 
 var guid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var cronJobPath = regexp.MustCompile(`^/api/cron/([A-Za-z0-9_-]+)(/run)?$`)
+
+func automationMutation(r *http.Request) bool {
+	if r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path {
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/cron":
+		return r.Method == http.MethodPost
+	case "/api/cron/settings":
+		return r.Method == http.MethodPatch
+	}
+	match := cronJobPath.FindStringSubmatch(r.URL.Path)
+	if match == nil || match[1] == "settings" {
+		return false
+	}
+	if match[2] == "/run" {
+		return r.Method == http.MethodPost
+	}
+	return r.Method == http.MethodPatch || r.Method == http.MethodDelete
+}
 
 func dashboardResponse(r *http.Response) error {
 	contentType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
@@ -73,6 +94,10 @@ func authorized(h http.Header, owner, tenant string) bool {
 
 func dashboard(owner, tenant string) http.Handler {
 	upstream, _ := url.Parse("http://127.0.0.1:42641")
+	return dashboardProxy(owner, tenant, upstream)
+}
+
+func dashboardProxy(owner, tenant string, upstream *url.URL) http.Handler {
 	runs := newManualChat(upstream)
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(req *httputil.ProxyRequest) {
@@ -105,10 +130,15 @@ func dashboard(owner, tenant string) http.Handler {
 			http.Error(w, "Origin not allowed.", http.StatusForbidden)
 			return
 		}
-		// Code issuance, settings writes and other local administrative operations
-		// belong to the operator console, not an HTTP reverse proxy on loopback.
+		automation := os.Getenv("MARKETEDGE_OWNER_AUTOMATIONS") == "1" && automationMutation(r)
+		if automation && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") == "") {
+			http.Error(w, "Origin required for automation operations.", http.StatusForbidden)
+			return
+		}
+		// Native cron management is the only owner write surface beyond pairing.
+		// General configuration and local administration remain console-only.
 		if r.Method != http.MethodGet && r.Method != http.MethodHead &&
-			!(r.Method == http.MethodPost && (r.URL.Path == "/pair" || r.URL.Path == "/api/pair")) {
+			!(r.Method == http.MethodPost && (r.URL.Path == "/pair" || r.URL.Path == "/api/pair")) && !automation {
 			http.Error(w, "Console operation required.", http.StatusForbidden)
 			return
 		}

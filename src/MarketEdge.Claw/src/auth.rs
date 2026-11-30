@@ -478,7 +478,11 @@ impl ApiClient {
         let request = self
             .http
             .post(url)
-            .timeout(self.api_timeout())
+            .timeout(if action == "telegram/watchlist" {
+                Duration::from_secs(120)
+            } else {
+                self.api_timeout()
+            })
             .bearer_auth(&bearer);
         let request = self.schedule_guard(request);
         let request = if let Some(b) = body {

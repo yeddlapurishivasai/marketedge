@@ -35,6 +35,22 @@ fn screen(market: Market, tickers: &[String]) -> Value {
         "currency":if market==Market::India {"INR"} else {"USD"},"cash":12000,"openSwingPositions":1,"maxOpenSwingPositions":3},
         "eligibleCount":tickers.len(),"candidates":tickers.iter().map(|t|row(t)).collect::<Vec<_>>()})
 }
+
+#[tokio::test]
+async fn readiness_measures_the_screen_without_claims_writes_or_inference() {
+    let value = screen(Market::Us, &["A".into(), "B".into()]);
+    let http = mock::server(move |req| {
+        assert!(req.line.starts_with("GET ") && req.line.contains("/screen "));
+        (200, String::new(), value.to_string())
+    }).await;
+    let api = ApiClient::mock(http.base.clone(), ID, Access::Plan);
+    let report = watchlist_readiness(&api, Market::Us).await.unwrap();
+    assert_eq!(report["candidateCount"], 2);
+    assert_eq!(report["ready"], true);
+    assert_eq!(report["modelCalls"], 0);
+    assert_eq!(report["writes"], 0);
+    assert_eq!(http.received.lock().unwrap().len(), 2);
+}
 fn context(market: Market, names: &[String], padding: usize) -> Value {
     let mut v: Value =
         serde_json::from_str(include_str!("../../examples/india-context.json")).unwrap();
@@ -98,6 +114,7 @@ impl Fixture {
         failure: &'static str,
     ) -> Self {
         let claimed = AtomicBool::new(false);
+        let screens = AtomicUsize::new(0);
         let api=mock::server(move |req| {
             assert!(req.headers.to_ascii_lowercase().contains("authorization: bearer mock-token"));
             let path=req.line.split_ascii_whitespace().nth(1).unwrap()
@@ -107,6 +124,13 @@ impl Fixture {
             let body:Value=serde_json::from_str(&req.body).unwrap_or(Value::Null);
             let v=match path {
                 "watchlist/reconcile"=>json!({"targetSession":DAY,"revision":2,"expired":0,"invalidated":1}),
+                "screen" if failure=="replay-after-initial-screen" && screens.fetch_add(1,Ordering::SeqCst)>0=>{
+                    let mut replay=screen.clone();
+                    replay.as_object_mut().unwrap().remove("candidates");
+                    replay.as_object_mut().unwrap().remove("eligibleCount");
+                    replay["acceptedPlan"]=receipt_json(false,&["WAITING".into()]);
+                    replay
+                },
                 "screen" if screen["preview"] == true => {
                     let mut status=screen.clone();
                     let fields=status.as_object_mut().unwrap();
@@ -133,6 +157,12 @@ impl Fixture {
                     let mut v=context(market,&names,if failure=="huge" {70_000} else {0});
                     if failure=="scope" {v["snapshotId"]=json!("wrong");}
                     if failure=="receipt-on-preview" {v = json!({"acceptedPlan":receipt_json(false,&[])});}
+                    if failure=="receipt-on-finalists" {
+                        v=screen.clone();
+                        v.as_object_mut().unwrap().remove("candidates");
+                        v.as_object_mut().unwrap().remove("eligibleCount");
+                        v["acceptedPlan"]=receipt_json(false,&["WAITING".into()]);
+                    }
                     if failure=="trailing-too-large" {v["candidates"][1]["stockAi"]=json!(" example.".repeat(80_000));}
                     v
                 },
@@ -161,7 +191,8 @@ impl Fixture {
                     let names=body["selection"]["watchlist"].as_array().unwrap().iter()
                         .map(|p| p["ticker"].as_str().unwrap().to_string()).collect::<Vec<_>>();
                     assert!(names.iter().all(|n|body["tickers"].as_array().unwrap().contains(&json!(n))));
-                    receipt_json(true,&names)
+                    if failure=="replay-on-submit" {receipt_json(false,&["WAITING".into()])}
+                    else {receipt_json(true,&names)}
                 },
                 _=>panic!("unexpected route {}",req.line),
             };
@@ -200,6 +231,10 @@ impl Fixture {
     }
 
     async fn run(&self, m: Market) -> Result<Value> {
+        self.prepare(m).await.map(|receipt| json!(receipt))
+    }
+
+    async fn prepare(&self, m: Market) -> Result<PlanReceipt> {
         let api = ApiClient::mock(self.api.base.clone(), ID, Access::Plan);
         orchestrate(
             &api,
@@ -208,7 +243,10 @@ impl Fixture {
             || Ok(Provider::mock(self.foundry.base.clone())),
         )
         .await
-        .map(|report| json!(report))
+        .and_then(|report| match report {
+            Outcome::Receipt(receipt) => Ok(receipt),
+            Outcome::Preview(_) => Err(Error("unexpected preview")),
+        })
     }
 
     fn calls(&self) -> usize {
@@ -243,6 +281,7 @@ async fn scheduled_api_returns_typed_replay_and_refuses_stale_session_without_ma
             assert_eq!(r.plan_id, Uuid::from_u128(32));
             assert_eq!(r.tickers, ["ACTIVE"]);
             assert!(!r.created);
+            assert_eq!(json!(r.run_summary), json!({"screenedCount":0,"shortlistedTickers":[],"selectedTickers":[]}));
         } else {
             assert!(result.is_err_and(|e| !e.contains(PRIVATE)));
         }
@@ -260,6 +299,80 @@ async fn scheduled_api_returns_typed_replay_and_refuses_stale_session_without_ma
                 .all(|route| route.ends_with(&format!("?scheduledSession={PREV} HTTP/1.1")))
         );
     }
+}
+
+#[tokio::test]
+async fn scheduled_completion_keeps_full_ai_shortlist_and_only_validated_final_selection() {
+    for market in [Market::India, Market::Us] {
+        for chosen in [Some("A"), None] {
+            let names = ["A".to_owned(), "B".to_owned(), "C".to_owned(), "D".to_owned()];
+            let mut first = ranked("A");
+            first["finalists"].as_array_mut().unwrap().push(json!({
+                "rank":2,"ticker":"B","comparison":PRIVATE,"verify":"Check prior resistance."
+            }));
+            let mut screened = screen(market, &names);
+            screened["availableCount"] = json!(9999);
+            let f = Fixture::new(market, screened,
+                envelope(first), envelope(selection(chosen)), "trailing-too-large").await;
+            let r = f.prepare(market).await.unwrap();
+            let selected: Vec<_> = chosen.into_iter().collect();
+            assert_eq!(json!(r.run_summary), json!({
+                "screenedCount":names.len(),"shortlistedTickers":["A","B"],"selectedTickers":selected
+            }));
+            assert_eq!(json!(r), receipt_json(true, &r.tickers));
+            assert!(!json!(r.run_summary).to_string().contains(PRIVATE));
+            assert_eq!((f.calls(), f.submits()), (2, 1));
+            let requests = f.api.received.lock().unwrap();
+            let submitted: Value = serde_json::from_str(&requests.iter()
+                .find(|r| r.line.contains("/finalists/submit?")).unwrap().body).unwrap();
+            assert_eq!(submitted["tickers"], json!(["A"]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn empty_publications_and_concurrent_replays_report_this_invocations_measured_counts() {
+    let market = Market::India;
+    for failure in ["", "receipt-on-finalists", "replay-on-submit"] {
+        let names = if failure.is_empty() { vec![] } else { vec!["A".into(), "B".into(), "C".into(), "D".into()] };
+        let mut first = ranked("A");
+        first["finalists"].as_array_mut().unwrap().push(json!({
+            "rank":2,"ticker":"B","comparison":PRIVATE,"verify":"Check prior resistance."
+        }));
+        let f = Fixture::new(market, screen(market, &names),
+            envelope(first), envelope(selection(Some("A"))), failure).await;
+        let r = f.prepare(market).await.unwrap();
+        if failure.is_empty() {
+            assert_eq!(json!(r.run_summary), json!({"screenedCount":0,"shortlistedTickers":[],"selectedTickers":[]}));
+        } else {
+            assert_eq!(json!(r.run_summary), json!({"screenedCount":4,"shortlistedTickers":["A","B"],"selectedTickers":[]}));
+            assert_eq!(r.tickers, ["WAITING"]);
+        }
+        assert_eq!(r.created, failure.is_empty());
+        assert_eq!(f.calls(), match failure {
+            "" => 0,
+            "receipt-on-finalists" => 1,
+            _ => 2,
+        });
+    }
+    let f = Fixture::new(market, screen(market, &["A".into()]),
+        envelope(json!({"finalists":[]})), Value::Null, "").await;
+    let r = f.prepare(market).await.unwrap();
+    assert_eq!(json!(r.run_summary), json!({"screenedCount":1,"shortlistedTickers":[],"selectedTickers":[]}));
+    assert_eq!((f.calls(), f.submits()), (1, 1));
+}
+
+#[test]
+fn run_summary_is_internal_to_receipts_and_ignores_upstream_metadata() {
+    let original = receipt_json(false, &["WAITING".into()]);
+    let mut upstream = original.clone();
+    upstream["runSummary"] = json!({"screenedCount":9999,"shortlistedTickers":["FORGED"],"selectedTickers":["FORGED"],"rationale":PRIVATE});
+    let mut r = receipt(&upstream, DAY.parse().unwrap(), None).unwrap();
+    assert!(r.run_summary.is_none());
+    r.run_summary = Some(RunSummary::new(237, vec!["A".into(), "B".into()], vec!["A".into()]).unwrap());
+    assert_eq!(json!(r), original);
+    let decoded: PlanReceipt = decode(json!(r)).unwrap();
+    assert!(decoded.run_summary.is_none());
 }
 
 #[tokio::test]
@@ -470,6 +583,37 @@ fn rank_contract_rejects_repeated_excess_missing_or_oversized_explanations() {
     picks.pop();
     picks[0]["comparison"] = json!("🚀".repeat(121));
     assert!(parse(&picks[0..1]).is_err());
+}
+
+#[test]
+fn concise_ticker_list_keeps_order_and_rejects_duplicate_or_unsupplied_symbols() {
+    let names = BTreeSet::from(["A".to_owned(), "B".to_owned()]);
+    assert_eq!(rank_reply(r#"{"finalists":["B","A"]}"#, &names).unwrap(), ["B", "A"]);
+    assert!(rank_reply(r#"{"finalists":["A","A"]}"#, &names).is_err());
+    assert!(rank_reply(r#"{"finalists":["OUTSIDE"]}"#, &names).is_err());
+    assert_eq!(rank_reply(r#"{"finalists":[]}"#, &names).unwrap(), Vec::<String>::new());
+    let too_many = (0..11).map(|i| format!("F{i}")).collect::<Vec<_>>();
+    let universe = too_many.iter().cloned().collect();
+    assert!(rank_reply(&json!({"finalists":too_many}).to_string(), &universe).is_err());
+}
+
+#[test]
+fn legacy_contiguous_ranks_are_normalized_without_relaxing_rank_uniqueness() {
+    let names = BTreeSet::from(["A".to_owned(), "B".to_owned()]);
+    let a = json!({"rank":1,"ticker":"A","comparison":"Tighter base","verify":"Check pivot"});
+    let b = json!({"rank":2,"ticker":"B","comparison":"Wider base","verify":"Check volume"});
+    assert_eq!(rank_reply(&json!({"finalists":[b.clone(),a.clone()]}).to_string(), &names).unwrap(), ["A", "B"]);
+    assert!(rank_reply(&json!({"finalists":[a.clone(),a]}).to_string(), &names).is_err());
+}
+
+#[tokio::test]
+async fn schema_constrained_ticker_reply_reaches_the_validated_final_pass() {
+    let market = Market::Us;
+    let f = Fixture::new(market, screen(market, &["A".into(),"B".into()]),
+        envelope(json!({"finalists":["B","A"]})), envelope(selection(Some("B"))), "").await;
+    let result = f.run(market).await.unwrap();
+    assert_eq!(result["tickers"], json!(["B"]));
+    assert_eq!(f.calls(), 2);
 }
 
 #[test]

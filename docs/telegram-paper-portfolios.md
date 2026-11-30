@@ -24,6 +24,40 @@ The API tests the numeric destination with the existing encrypted bot credential
 
 After saving, ask `india_swing` or `us_swing` to **send my current watchlist to my Telegram topic** and approve the tool once. A later explicit request is a new send. To share a saved, still-valid force preview, request the preview first, then ask to send that proposal; the send is separately approved and labelled unpublished. The server selects the destination and builds the message from SQL tickers and the session, not model prose, prices, or credentials. An ambiguous send is not retried. No native Telegram receiver, listener heartbeat, or portfolio schedule is needed.
 
+## Watchlist automation completion messages
+
+Native scheduled and explicit owner gateway/Telegram watchlist runs include per-run counts and the ranked shortlist alongside the current SQL watchlist:
+
+```text
+[India Swing] Current watchlist for 2026-12-01 (2): TCS, INFY
+Run summary: looked at 237; shortlisted 3; selected 1.
+AI-shortlisted finalists: TCS, RELIANCE, INFY
+Selected for watchlist this run: INFY
+Watchlist run complete: new picks added.
+```
+
+The example is illustrative. **Looked at** counts candidate summaries supplied to the first model pass, not all exchange-listed stocks. **Shortlisted** is the full ranked AI finalist list; a budgeted deep review may examine fewer of those finalists. **Selected** counts final picks from this run, not retained waiting setups and not filled paper trades. Empty lists say `none`. A known no-screen replay reports zero looked at/shortlisted/selected while retaining the current watchlist above. Older senders without run metadata are labelled `counts unavailable`, never assigned invented zeros.
+
+The API accepts these informational counts/ticker lists only from the bound planner, validates the count relationships and shortlist membership, and checks selected tickers against that portfolio's accepted SQL plan. Metadata cannot add a ticker or authorize a trade. Completion messages also show saved stock plans: entry trigger/ceiling, initial SL, quantity ceiling, estimated stop risk at that ceiling, valid sessions and current watchlist status. These are SQL terms, not a broker order or a promise that the quantity will fill. Actual entry size still obeys cash and risk rules. Ordinary current-watchlist and unpublished-preview sends keep their existing formats. The separate compact publication/addition outbox notifications are unchanged.
+
+Each Telegram `/watchlist` command keeps its original receipt for the reply and derives a separate, stable watchlist invocation ID. Reusing a command receipt as a budget-admission ID would collide with its already-stored SQL activity; retrying the same command still must not admit another paid attempt. Failure replies identify a safe category (authentication, reservation/context, screen budget, model response or API availability), without copying private model/provider diagnostics.
+
+The first model pass returns a schema-constrained ordered list of ticker strings, strongest first. It does not need to return unused comparison/verification prose or numeric ranks. The runner still rejects duplicates, more than ten finalists, or any symbol outside the supplied screen, and the final chart/selection checks remain unchanged. Schema overhead is included in the token-cost ceiling. Validation failures identify the rejected rule/position or text lengths without logging the private model reply; a metered but invalid reply is not automatically retried.
+
+For an operator-only, read-only first-pass budget check in the gateway console, run `python -IB /opt/marketedge/aca/gateway.py manual us readiness` (or `india`). This checks the verified screen and reports its candidate count, token-cost ceilings and budget readiness; it neither reserves a budget nor calls a model. It does not guarantee that a later model call, deep review, save or Telegram delivery will succeed.
+
+Deploy the compatible API before the updated gateway image. Older gateways can still send without run metadata; a new gateway against an older API can save its watchlist but have the notification rejected as an unknown request field. Check the run's notification receipt before retrying a watchlist workflow.
+
+## Paper run notifications
+
+Committed paper evaluations include the run/session and completed-candle time in the market's timezone; each entry's quantity, fill and initial SL; exits with price, prior SL, realized P&L and reason; SL changes with old/new levels; and skipped/blocked setups. They also list **positions after the run**, including entry, latest saved mark/time, current SL, unrealized P&L and risk, plus cash and marked equity.
+
+**Total defined open risk** sums each open position's existing risk model: Swing entry cost less estimated proceeds at its current SL, including fees and floored at zero per position. A protected profit never offsets another position's risk. Non-Swing long positions use reserved capital; unbounded/undefined short risk is explicitly identified and is not assigned a numeric zero. Risk percentage uses equity at the last recorded marks and is unavailable if marks/equity are missing or total risk is unbounded. These are estimates, not protection against gaps or slippage.
+
+The snapshot is captured in the paper transaction after fills/stops/cash changes, so newly opened positions appear and exited positions leave the current-position list. Same-candle replays do not enqueue another notification. Missing/stale marks are labelled rather than presented as fresh prices.
+
+Long watchlist messages are split into numbered Telegram-safe parts; long paper receipts use numbered parts within the existing 1,600-character SQL outbox limit. Every part preserves the verified topic binding and has its own delivery receipt. Partial/unconfirmed delivery is not an instruction to rerun trading. No schema migration or extra trading permission is required.
+
 ## Connecting a test group for inbound commands and automatic notifications
 
 For the Azure replica-local owner gateway, model chat and a watchlist in a Telegram topic are separate checks. First connect [the gateway model and planner](claw-container-access.md) using direct ACA secrets if desired. The current restricted transport validates a gateway with **only** the Telegram aliases: the owner gateway that also exposes `india_swing` and `us_swing` is not that gateway. Provision a separate restricted pairing/gateway or a reviewed integration before enabling an Azure listener; do not weaken the allowlist or give the bot the owner's dashboard token.

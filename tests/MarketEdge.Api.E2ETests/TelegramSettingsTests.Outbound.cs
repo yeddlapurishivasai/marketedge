@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace MarketEdge.Api.E2ETests;
 
+[Collection("Portfolio Telegram SQL")]
 public sealed partial class TelegramSettingsTests
 {
     [PortfolioSqlFact]
@@ -108,6 +109,97 @@ public sealed partial class TelegramSettingsTests
             Assert.True(chat < 0 && thread > 1);
             if (thread == 99) throw new PortfolioError(502, "Fixture delivery unconfirmed.");
             return Task.CompletedTask;
+        }
+    }
+
+    [PortfolioSqlFact]
+    public async Task WatchlistRunReportsScreeningCountsAndOnlySavedSelectionsForEachMarket()
+    {
+        await using var s = await Scenario.CreateAsync();
+        await s.Put(s.India, await s.Settings(s.India), token: s.Token);
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+            ["Portfolios:AzureSwing:TenantId"] = s.Users.Owner.Tid.ToString(),
+            ["Portfolios:AzureSwing:OwnerId"] = s.Users.Owner.Oid.ToString(),
+            ["Portfolios:AzureSwing:india"] = s.India.ToString(),
+            ["Portfolios:AzureSwing:us"] = s.Us.ToString(),
+            ["Portfolios:AzureSwing:ChatPlanner"] = s.Users.Planner.Oid.ToString(),
+            ["Portfolios:AzureSwing:Planner"] = Guid.NewGuid().ToString(),
+            ["Portfolios:AzureSwing:Executor"] = Guid.NewGuid().ToString(),
+        }).Build();
+        var owner = new PortfolioActor(s.Users.Owner.Tid, s.Users.Owner.Oid);
+        var caller = owner with { PrincipalId = s.Users.Planner.Oid };
+        var now = s.Fixture.Clock.Now;
+        var day = DateOnly.FromDateTime(now.UtcDateTime).AddDays(30);
+        foreach (var (market, id, thread, label) in new[] {
+            ("india", s.India, 7, "India"), ("us", s.Us, 8, "US")
+        })
+        {
+            var settings = await s.Settings(id);
+            var destination = new TelegramOutboundTopic(s.Chat, thread, Bot(settings), Route(settings));
+            await using (var db = s.Fixture.Open())
+            {
+                var service = new TelegramSettingsService(db, s.Fixture.Clock, s.Cipher);
+                var proof = await service.TestOutboundAsync(owner, id, destination, new FixtureTopicSender(), default);
+                await service.ConfirmOutboundAsync(owner, id, new(destination, proof.Receipt), default);
+            }
+            var planId = Guid.NewGuid();
+            await using (var db = s.Fixture.Open())
+            {
+                var book = await db.Set<PaperPortfolio>().SingleAsync(p => p.Id == id);
+                db.Add(new PortfolioExchangeSession(market, day, now.AddDays(30), now.AddDays(30).AddHours(6),
+                    "fixture", now));
+                db.Add(new PortfolioPlan { Id = planId, PortfolioId = id, TargetSession = day,
+                    AsOfSession = day.AddDays(-1), SnapshotId = "fixture", SourceDigest = "fixture",
+                    ProfileVersion = book.ProfileVersion, At = now, Active = true });
+                db.Add(new PortfolioPlanSelection(id, planId, "PICKED", 1, 80m, "PRIVATE",
+                    "fixture", 1m, 2m, 3m, 1));
+                foreach (var (ticker, rank) in new[] { ("PICKED", 1), ("WAITING", 2) })
+                    db.Add(new PortfolioWatchItem { Id = Guid.NewGuid(), PortfolioId = id, PlanId = planId,
+                        Ticker = ticker, Rank = rank, Reason = "PRIVATE", FirstSession = day,
+                        LastSession = day, SetupKey = ticker, Trigger = 2, MaxEntry = 3, Stop = 1, MaxQuantity = 1 });
+                await db.SaveChangesAsync();
+            }
+            var fake = new FixtureTopicSender();
+            async Task<TelegramWatchlistSent> Send(TelegramWatchlistRunSummary? summary, string outcome = "published",
+                Guid? expected = null)
+            {
+                await using var db = s.Fixture.Open();
+                return await new TelegramSettingsService(db, s.Fixture.Clock, s.Cipher).SendWatchlistAsync(
+                    caller, id, new(Guid.NewGuid(), PlanId: expected ?? planId, RunStatus: outcome, RunSummary: summary),
+                    cfg, fake, default);
+            }
+            var selected = new TelegramWatchlistRunSummary(237, ["OTHER", "PICKED"], ["PICKED"]);
+            foreach (var outcome in new[] { "published", "updated" })
+            {
+                Assert.Equal(2, (await Send(selected, outcome)).Count);
+                var post = fake.Posts[^1];
+                Assert.Equal((long.Parse(s.Chat, CultureInfo.InvariantCulture), thread), (post.Chat, post.Thread));
+                Assert.StartsWith($"[{label} Swing] Current watchlist for {day:yyyy-MM-dd} (2): PICKED, WAITING", post.Text);
+                Assert.Contains("looked at 237; shortlisted 2; selected 1.", post.Text);
+                Assert.Contains("AI-shortlisted finalists: OTHER, PICKED", post.Text);
+                Assert.Contains("Selected for watchlist this run: PICKED\n", post.Text);
+                Assert.DoesNotContain("Selected for watchlist this run: PICKED, WAITING", post.Text);
+                Assert.Contains("Saved stock plans (2;", post.Text);
+                Assert.Contains("PICKED: entry 2.00-3.00; SL 1.00; qty <= 1;", post.Text);
+                Assert.Contains("WAITING: entry 2.00-3.00; SL 1.00; qty <= 1;", post.Text);
+            }
+            await Send(new(237, ["OTHER", "PICKED"], []), "no_new_picks");
+            Assert.Contains("looked at 237; shortlisted 2; selected 0.", fake.Posts[^1].Text);
+            Assert.EndsWith("Watchlist run complete: no new picks.", fake.Posts[^1].Text);
+            await Send(new(0, [], []), "already_published");
+            Assert.Contains("looked at 0; shortlisted 0; selected 0.", fake.Posts[^1].Text);
+            Assert.EndsWith("Watchlist run complete: existing plan retained.", fake.Posts[^1].Text);
+            await Send(null, "already_published");
+            Assert.Contains("counts unavailable for this run", fake.Posts[^1].Text);
+            var count = fake.Posts.Count;
+            Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() =>
+                Send(new(1, ["UNSAVED"], ["UNSAVED"])))).Status);
+            Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() =>
+                Send(selected, expected: Guid.NewGuid()))).Status);
+            Assert.Equal(400, (await Assert.ThrowsAsync<PortfolioError>(() =>
+                Send(new(0, ["PICKED"], ["PICKED"])))).Status);
+            Assert.Equal(count, fake.Posts.Count);
+            Assert.All(fake.Posts, p => Assert.DoesNotContain("PRIVATE", p.Text));
         }
     }
 

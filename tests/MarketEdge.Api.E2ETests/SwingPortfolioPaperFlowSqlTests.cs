@@ -258,7 +258,10 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
             Assert.Contains(deliveries, d => d.Kind == "plan" && d.ReceiptId == planId && d.Message.Contains("PAPERBUY"));
             var tradeNotice = Assert.Single(deliveries, d => d.Kind == "swing");
             Assert.Equal(tick.RequestId, tradeNotice.ReceiptId);
-            Assert.Contains("Entries: PAPERBUY", tradeNotice.Message);
+            Assert.Contains("Entries (1):\nPAPERBUY:", tradeNotice.Message);
+            Assert.Contains("Current positions after run (1):", tradeNotice.Message);
+            Assert.Contains("initial SL 95.00", tradeNotice.Message);
+            Assert.Contains("Total defined open risk: INR 18.588", tradeNotice.Message);
             Assert.Equal(digest, plan.SourceDigest);
             var selections = db.Set<PortfolioPlanSelection>().Where(row => row.PlanId == planId);
             Assert.Equal(2, await selections.CountAsync());

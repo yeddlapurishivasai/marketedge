@@ -127,7 +127,7 @@ public sealed partial class PortfolioService
         return rows;
     }
 
-    private static HashSet<string> ValidateFinalistTickers(IReadOnlyList<string>? tickers)
+    internal static HashSet<string> ValidateFinalistTickers(IReadOnlyList<string>? tickers)
     {
         if (tickers is null or { Count: > FinalistLimit }) throw Invalid("Expected 0–10 finalists.");
         var set = new HashSet<string>(StringComparer.Ordinal);
