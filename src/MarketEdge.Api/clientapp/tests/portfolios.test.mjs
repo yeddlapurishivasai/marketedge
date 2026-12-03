@@ -203,6 +203,89 @@ test('expanded details distinguish an immutable entry thesis from a conditional 
   assert.match(renderHistory('watchlist'), /No structured entry thesis was recorded/);
 });
 
+test('nightly reviews separate candidates, conditional retests, blocked entries and audit history without mutating server order', () => {
+  const setup = (reviewState, rank, reviewPriority, status = 'active') => Object.freeze({
+    ...detail.watchlist[0], id: reviewState + rank, ticker: reviewState.toUpperCase() + rank,
+    rank, status, reviewState, reviewPriority,
+  });
+  const watchlist = [
+    setup('keep', 8, 1),
+    setup('suspend', 2, null),
+    setup('wait_for_retest', 3, 3),
+    setup('review_unavailable', 4, null),
+    setup('keep', 1, 2),
+    setup('retire', 5, null, 'omitted'),
+    setup('unreviewed', 6, null),
+    { ...detail.watchlist[1], ticker: 'EXPIRED' },
+  ];
+  const before = JSON.stringify(watchlist);
+  const html = renderHistory('watchlist', { ...detail, watchlist });
+  const section = id => html.match(new RegExp(`<section[^>]*id="portfolio-watchlist-${id}"[\\s\\S]*?</section>`))?.[0] ?? '';
+  const candidates = section('candidates');
+  assert.match(candidates, /Entry candidates \(3\)/);
+  assert.match(candidates, /Retained after review/);
+  assert.match(candidates, /Not yet reviewed/);
+  assert.ok(candidates.indexOf('KEEP8') < candidates.indexOf('KEEP1'), 'retain effective server order, not original rank order');
+  assert.match(candidates, /Priority 1 · original rank 8 · active/);
+  assert.doesNotMatch(candidates, /SUSPEND2|WAIT_FOR_RETEST3|REVIEW_UNAVAILABLE4|RETIRE5|EXPIRED/);
+  assert.match(section('retest'), /WAIT_FOR_RETEST3/);
+  assert.match(section('retest'), /Above buy zone - wait for retest/);
+  assert.match(html, /Not executable now\. Only conditionally eligible if a future fresh candle returns/);
+  assert.match(section('blocked'), /Entry blocked \(2\)/);
+  assert.match(section('blocked'), /Entry suspended/);
+  assert.match(section('blocked'), /Review unavailable - entry blocked/);
+  assert.match(section('blocked'), /original rank 2 · active/);
+  assert.match(section('blocked'), /aria-label="Remove SUSPEND2 from watchlist"/);
+  assert.match(section('history'), /Watchlist history \(2\)/);
+  assert.match(section('history'), /Retired/);
+  assert.match(section('history'), /original rank 5 · omitted/);
+  assert.match(section('history'), /EXPIRED/);
+  assert.doesNotMatch(section('history'), /aria-label="Remove /);
+  assert.equal(JSON.stringify(watchlist), before);
+});
+
+test('review metadata and reasons remain separate from the immutable accepted setup and thesis', () => {
+  const original = detail.watchlist[0];
+  const entryThesis = { setup: 'Original accepted base', confirmation: 'Original confirmation',
+    invalidation: 'Original invalidation', priorityRationale: 'Original capital rationale' };
+  const html = renderHistory('watchlist', { ...detail, watchlist: [{
+    ...original, entryThesis, reviewState: 'keep', reviewPriority: 9,
+    reviewedForSession: '2026-12-03', reviewedAt: at,
+    reviewReason: 'Nightly check: preserve the original setup.',
+  }] });
+  assert.match(html, /Priority 9 · original rank 1 · active/);
+  assert.match(html, /Review reason:<\/strong> Nightly check: preserve the original setup/);
+  assert.match(html, /Review session 2026-12-03/);
+  assert.ok(html.includes(`Reviewed ${display.displayTime(at)}`));
+  assert.match(html, /Original accepted rank<\/dt><dd>1/);
+  assert.match(html, /Original trigger<\/dt><dd>₹42\.00/);
+  assert.match(html, /Original max entry<\/dt><dd>₹43\.125/);
+  assert.match(html, /Original stop<\/dt><dd>₹40\.00/);
+  assert.match(html, /First session<\/dt><dd>2026-11-30/);
+  assert.match(html, /Expires<\/dt><dd>2026-12-02/);
+  assert.match(html, /Original rationale:<\/strong> Strong relative performance/);
+  assert.match(html, /Original entry thesis<\/dt><dd>Original accepted base/);
+  for (const text of [entryThesis.confirmation, entryThesis.invalidation, entryThesis.priorityRationale])
+    assert.ok(html.includes(text));
+  assert.match(html, /A review does not confirm current prices or mean buy now/);
+});
+
+test('missing or null optional review metadata preserves legacy setups and original rank priority', () => {
+  const legacy = renderHistory('watchlist');
+  assert.match(legacy, /Priority 1 · original rank 1 · active/);
+  assert.match(legacy, /Not yet reviewed/);
+  assert.match(legacy, /Review reason:<\/strong> No review reason recorded/);
+  const nullable = renderHistory('watchlist', { ...detail, watchlist: [{
+    ...detail.watchlist[0], reviewState: 'unreviewed', reviewPriority: null,
+    reviewedForSession: null, reviewedAt: null, reviewReason: null,
+  }] });
+  assert.match(nullable, /Priority 1 · original rank 1 · active/);
+  assert.match(nullable, /Review session<\/dt><dd>—/);
+  assert.match(nullable, /Reviewed at<\/dt><dd>—/);
+  assert.doesNotMatch(nullable, />null<|>undefined</);
+  assert.match(renderHistory('watchlist', { ...detail, watchlist: [] }), /No watchlist setups yet/);
+});
+
 test('compact tables keep P&L in the summary row and guard actions in collapsed details', () => {
   const html = renderHistory('positions');
   assert.match(html, /aria-expanded="false" aria-controls="position-detail-position-open"/);

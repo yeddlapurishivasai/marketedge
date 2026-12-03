@@ -27,6 +27,7 @@ pub(crate) enum ApiError {
     Status(&'static str, StatusCode),
     Body(&'static str),
     CandleProblem(&'static str),
+    PaperProblem(StatusCode, &'static str),
 }
 
 impl fmt::Display for ApiError {
@@ -37,6 +38,9 @@ impl fmt::Display for ApiError {
             Self::Status(action, status) => write!(f, "{action}: HTTP {status}"),
             Self::Body(action) => write!(f, "{action}: invalid or oversized response"),
             Self::CandleProblem(code) => f.write_str(code),
+            Self::PaperProblem(status, code) => {
+                write!(f, "manual-paper-run: HTTP {status}: {code}")
+            }
         }
     }
 }

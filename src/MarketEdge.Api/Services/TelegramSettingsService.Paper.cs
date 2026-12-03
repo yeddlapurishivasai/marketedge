@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using MarketEdge.Api.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,11 +12,78 @@ public sealed partial class TelegramSettingsService
         SwingRunResult run, IConfiguration config, PortfolioService portfolios, ITelegramTopicTestSender sender,
         CancellationToken ct)
     {
-        var book = await db.Set<PaperPortfolio>().AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, ct);
-        if (actor.NativeScheduleVersion is not > 0 || book is null || book.TenantId != actor.TenantId ||
-            book.Archived || AzureSwingBinding.For(config, book)?.ChatPlanner != actor.PrincipalId) throw Missing();
+        if (actor.NativeScheduleVersion is not > 0) throw Missing();
+        var book = await RequirePaperChatAsync(actor, id, config, ct);
         if (run.Telegram is not { } notification) return new("unconfirmed", false, []);
         if (notification.DeliveryIds.Count == 0) return notification;
+        return await DeliverPaperCoreAsync(book, notification, portfolios, sender, ct);
+    }
+
+    public async Task<TelegramPaperNotification> DeliverSavedPaperAsync(PortfolioActor actor, Guid id, Guid runId,
+        IConfiguration config, PortfolioService portfolios, ITelegramTopicTestSender sender, CancellationToken ct)
+    {
+        var book = await RequirePaperChatAsync(actor, id, config, ct);
+        if (actor.ScheduleJobId.HasValue || actor.WatchlistRunId.HasValue || actor.NativeScheduleVersion.HasValue)
+            throw Invalid("Saved paper notification delivery accepts no invocation guards.");
+        var tick = await db.Set<PortfolioTick>().AsNoTracking()
+            .SingleOrDefaultAsync(t => t.PortfolioId == id && t.RequestId == runId, ct)
+            ?? throw new PortfolioError(404, "Saved paper run was not found.");
+        if (tick.ResultJson is null)
+            throw new PortfolioError(409, "Saved paper run has no immutable result.");
+        SwingRunResult? run;
+        try
+        {
+            run = JsonSerializer.Deserialize<SwingRunResult>(tick.ResultJson);
+        }
+        catch (JsonException)
+        {
+            throw new PortfolioError(409, "Saved paper run result is invalid.");
+        }
+        if (run is null || run.RunId != runId || run.Session != tick.Session ||
+            run.Slot != tick.Slot || run.WindowStart != tick.WindowStart)
+            throw new PortfolioError(409, "Saved paper run result does not match its tick.");
+        var rows = await db.Set<TelegramDelivery>().AsNoTracking()
+            .Where(d => d.PortfolioId == id && d.Kind == "swing" && d.CreatedAt == tick.At).ToArrayAsync(ct);
+        if (rows.Length == 0)
+            throw new PortfolioError(409, "Saved paper run has no existing Telegram notifications.");
+
+        // The persisted rows bound the original part count; never regenerate message text or guess a part limit.
+        var deliveries = new List<Guid>(rows.Length);
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var part = rows.SingleOrDefault(d => d.ReceiptId == PaperPartReceipt(runId, i))
+                ?? throw new PortfolioError(409, "Saved paper notification parts do not match the run.");
+            deliveries.Add(part.Id);
+        }
+        if (run.Telegram?.DeliveryIds is { Count: > 0 } savedIds && !savedIds.SequenceEqual(deliveries))
+            throw new PortfolioError(409, "Saved paper notification IDs do not match the persisted deliveries.");
+        var notification = run.Telegram is { } saved
+            ? saved with { DeliveryIds = deliveries }
+            : new TelegramPaperNotification("pending", false, deliveries);
+        return await DeliverPaperCoreAsync(book, notification, portfolios, sender, ct);
+    }
+
+    private async Task<PaperPortfolio> RequirePaperChatAsync(PortfolioActor actor, Guid id,
+        IConfiguration config, CancellationToken ct)
+    {
+        var book = await db.Set<PaperPortfolio>().AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, ct);
+        if (book is null || book.TenantId != actor.TenantId ||
+            book.Archived || AzureSwingBinding.For(config, book)?.ChatPlanner != actor.PrincipalId) throw Missing();
+        return book;
+    }
+
+    private static Guid PaperPartReceipt(Guid runId, int part)
+    {
+        // Match PortfolioService's immutable telegram-swing-part/v1 receipt identity.
+        return part == 0 ? runId : new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(
+            FormattableString.Invariant($"telegram-swing-part/v1:{runId:D}:{part}"))).AsSpan(0, 16));
+    }
+
+    private async Task<TelegramPaperNotification> DeliverPaperCoreAsync(PaperPortfolio book,
+        TelegramPaperNotification notification, PortfolioService portfolios, ITelegramTopicTestSender sender,
+        CancellationToken ct)
+    {
+        var id = book.Id;
         var owner = new PortfolioActor(book.TenantId, book.OwnerId);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));

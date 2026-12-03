@@ -7,6 +7,29 @@ import { displayNumber, displayTime, isActiveWatchItem, isOpenPosition, isPendin
 
 const riskHelp = 'Swing positions only: estimated loss from entry if filled at the stop, including entry and estimated exit fees. Gaps can produce a larger loss. Agent collateral is not a stop or a loss limit.';
 
+const reviewLabels = {
+  unreviewed: 'Not yet reviewed',
+  keep: 'Retained after review',
+  wait_for_retest: 'Above buy zone - wait for retest',
+  suspend: 'Entry suspended',
+  retire: 'Retired',
+  review_unavailable: 'Review unavailable - entry blocked',
+} satisfies Record<NonNullable<PortfolioWatchItem['reviewState']>, string>;
+
+const watchlistGroups = [
+  { id: 'candidates', title: 'Entry candidates', note: 'Retained and unreviewed setups still require a fresh eligible candle and all entry checks. A review does not confirm current prices or mean buy now.' },
+  { id: 'retest', title: 'Waiting for retest', note: 'Not executable now. Only conditionally eligible if a future fresh candle returns to the original trigger–max entry band and passes all entry checks.' },
+  { id: 'blocked', title: 'Entry blocked', note: 'Suspended setups and unavailable reviews remain active in the watchlist lifecycle, but execution is blocked.' },
+  { id: 'history', title: 'Watchlist history', note: 'Inactive and retired setups are retained for audit. Retired setups use the omitted lifecycle status and cannot open entries.' },
+] as const;
+
+function watchlistGroup(item: PortfolioWatchItem): typeof watchlistGroups[number]['id'] {
+  if (!isActiveWatchItem(item.status) || item.reviewState === 'retire') return 'history';
+  if (item.reviewState === 'suspend' || item.reviewState === 'review_unavailable') return 'blocked';
+  if (item.reviewState === 'wait_for_retest') return 'retest';
+  return 'candidates';
+}
+
 function ProfitValue({ value, currency }: { value: number | null; currency: string }) {
   const tone = pnlTone(value);
   return <span className={`portfolio-pnl is-${tone}`}>
@@ -14,10 +37,10 @@ function ProfitValue({ value, currency }: { value: number | null; currency: stri
   </span>;
 }
 
-function EntryThesis({ thesis }: { thesis?: SwingEntryThesis | null }) {
+function EntryThesis({ thesis, original = false }: { thesis?: SwingEntryThesis | null; original?: boolean }) {
   if (!thesis) return <p className="portfolio-muted">No structured entry thesis was recorded for this setup.</p>;
   return <dl className="portfolio-row-facts">
-    <div><dt>Entry thesis</dt><dd>{thesis.setup}</dd></div>
+    <div><dt>{original ? 'Original entry thesis' : 'Entry thesis'}</dt><dd>{thesis.setup}</dd></div>
     <div><dt>Confirmation</dt><dd>{thesis.confirmation}</dd></div>
     <div><dt>Invalidation</dt><dd>{thesis.invalidation}</dd></div>
     <div><dt>Why this gets capital</dt><dd>{thesis.priorityRationale}</dd></div>
@@ -158,23 +181,44 @@ export function PortfolioHistory({
       </tr>)}
     </HistoryTable>
     </>}
-    {view === 'watchlist' &&
-    <HistoryTable id="portfolio-watchlist" title="Watchlist" empty="No watchlist setups yet." implicitTitle
+    {view === 'watchlist' && <div id="portfolio-watchlist">
+    {watchlistGroups.map(group => {
+      const items = detail.watchlist.filter(item => watchlistGroup(item) === group.id);
+      if (!items.length && (detail.watchlist.length || group.id !== 'candidates')) return null;
+      return <Fragment key={group.id}>
+      <p className="portfolio-muted">{group.note}</p>
+    <HistoryTable id={`portfolio-watchlist-${group.id}`} title={`${group.title} (${items.length})`} empty="No watchlist setups yet."
       columns={['Instrument', 'Confidence', 'Trigger', 'Max entry', 'Details']}>
-      {detail.watchlist.map(item => {
+      {items.map(item => {
         const key = `watch-detail-${item.id}`;
+        const reviewState = item.reviewState ?? 'unreviewed';
         return <Fragment key={key}><tr>
-          <th scope="row">{item.ticker}<small>Rank {item.rank} · {item.status}</small></th><td>{displayNumber(item.confidence)} / 100</td>
+          <th scope="row" className="portfolio-watch-instrument">{item.ticker}
+            <small>Priority {displayNumber(item.reviewPriority ?? item.rank)} · original rank {displayNumber(item.rank)} · {item.status}</small>
+            <span className="portfolio-status portfolio-review-badge">{reviewLabels[reviewState]}</span>
+            <small className="portfolio-review-reason"><strong>Review reason:</strong> {item.reviewReason || 'No review reason recorded.'}</small>
+            {(item.reviewedForSession || item.reviewedAt) && <small>
+              {item.reviewedForSession && <>Review session {item.reviewedForSession}</>}
+              {item.reviewedForSession && item.reviewedAt && ' · '}
+              {item.reviewedAt && <>Reviewed {displayTime(item.reviewedAt)}</>}
+            </small>}
+          </th><td>{displayNumber(item.confidence)} / 100</td>
           <td>{money(item.trigger)}</td><td>{money(item.maxEntry)}</td><td>{disclosure(key, item.ticker)}</td>
         </tr><tr id={key} hidden={expanded !== key} className="portfolio-expanded-row"><td colSpan={5}>
           <dl className="portfolio-row-facts">
+            <div><dt>Effective priority</dt><dd>{displayNumber(item.reviewPriority ?? item.rank)}</dd></div>
+            <div><dt>Original accepted rank</dt><dd>{displayNumber(item.rank)}</dd></div>
+            <div><dt>Review session</dt><dd>{item.reviewedForSession || '—'}</dd></div>
+            <div><dt>Reviewed at</dt><dd>{displayTime(item.reviewedAt)}</dd></div>
             <div><dt>Confidence</dt><dd>{displayNumber(item.confidence)} / 100</dd></div>
-            <div><dt>Stop</dt><dd>{money(item.stop)}</dd></div><div><dt>Max shares</dt><dd>{displayNumber(item.maxQuantity)}</dd></div>
+            <div><dt>Original trigger</dt><dd>{money(item.trigger)}</dd></div>
+            <div><dt>Original max entry</dt><dd>{money(item.maxEntry)}</dd></div>
+            <div><dt>Original stop</dt><dd>{money(item.stop)}</dd></div><div><dt>Max shares</dt><dd>{displayNumber(item.maxQuantity)}</dd></div>
             <div><dt>Target session</dt><dd>{item.targetSession || '—'}</dd></div><div><dt>First session</dt><dd>{item.firstSession || '—'}</dd></div>
             <div><dt>Expires</dt><dd>{item.lastSession || '—'}</dd></div>
           </dl>
-          <p className="portfolio-setup-notes">{item.reason}</p>
-          <EntryThesis thesis={item.entryThesis} />
+          <p className="portfolio-setup-notes"><strong>Original rationale:</strong> {item.reason}</p>
+          <EntryThesis thesis={item.entryThesis} original />
           {item.replacement && <p className="portfolio-setup-notes"><strong>Conditional replacement for {tickers.get(item.replacement.positionId) ?? item.replacement.positionId}:</strong>{' '}
             {item.replacement.reason} This is not a close order.</p>}
           {editable && isActiveWatchItem(item.status) && <button type="button" className="btn btn-outline btn-sm" aria-label={`Remove ${item.ticker} from watchlist`}
@@ -182,7 +226,9 @@ export function PortfolioHistory({
         </td></tr></Fragment>;
       })}
     </HistoryTable>
-    }
+      </Fragment>;
+    })}
+    </div>}
     {view === 'activity' && <>
     <HistoryTable id="portfolio-activity" title="Activity" empty="No activity recorded yet." columns={['Time', 'Kind', 'Detail']}>
       {detail.activity.map(event => <tr key={event.id}>

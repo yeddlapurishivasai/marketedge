@@ -13,8 +13,7 @@ public sealed partial class TelegramSettingsService
             (request.PlanId.HasValue != (request.RunStatus != null)) ||
             request.RunSummary != null && request.RunStatus == null ||
             request.RunStatus != null && (request.ProposalId.HasValue || request.RunStatus is not
-                ("no_new_picks" or "updated" or "published" or "already_published"))) throw Invalid("Invalid send request.");
-        var runSummaryText = request.RunStatus == null ? null : FormatWatchlistRunSummary(request.RunSummary);
+                ("no_new_picks" or "updated" or "published" or "already_published" or "reviewed"))) throw Invalid("Invalid send request.");
         var row = await db.Set<PaperPortfolio>().AsNoTracking()
             .SingleOrDefaultAsync(p => p.Id == id && p.TenantId == actor.TenantId, ct);
         if (row is null || AzureSwingBinding.For(config, row)?.ChatPlanner != actor.PrincipalId) throw Missing();
@@ -61,7 +60,20 @@ public sealed partial class TelegramSettingsService
             ?? throw new PortfolioError(409, "There is no current accepted watchlist for a verified session.");
         if (request.PlanId is { } expected && plan.Id != expected)
             throw new PortfolioError(409, "The accepted plan changed before notification.");
-        if (request.RunSummary is { SelectedTickers.Count: > 0 } summary)
+        WatchlistReviewResult? reviewResult = null;
+        if (request.RunStatus == "reviewed")
+        {
+            var review = await db.Set<WatchlistReviewRun>().AsNoTracking().SingleOrDefaultAsync(r =>
+                r.Id == request.RequestId && r.PortfolioId == id && r.PrincipalId == actor.PrincipalId
+                && r.PlanId == plan.Id && r.TargetSession == plan.TargetSession, ct)
+                ?? throw new PortfolioError(409, "The committed nightly review could not be verified.");
+            reviewResult = JsonSerializer.Deserialize<WatchlistReviewResult>(review.ResultJson,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                ?? throw new InvalidOperationException("Invalid stored nightly review receipt.");
+        }
+        var runSummary = request.RunStatus == "reviewed" ? reviewResult?.RunSummary : request.RunSummary;
+        var runSummaryText = request.RunStatus == null ? null : FormatWatchlistRunSummary(runSummary);
+        if (runSummary is { SelectedTickers.Count: > 0 } summary)
         {
             var saved = (await db.Set<PortfolioPlanSelection>().AsNoTracking()
                 .Where(s => s.PortfolioId == id && s.PlanId == plan.Id)
@@ -84,23 +96,35 @@ public sealed partial class TelegramSettingsService
         {
             tickers = await db.Set<PortfolioWatchItem>().Where(w => w.PortfolioId == id && w.Status == "active"
                 && w.FirstSession <= plan.TargetSession && w.LastSession >= plan.TargetSession)
-                .OrderBy(w => w.Rank).ThenBy(w => w.Ticker).Select(w => w.Ticker).Take(101).ToArrayAsync(ct);
+                .OrderBy(w => w.ReviewPriority ?? w.Rank).ThenBy(w => w.Ticker).Select(w => w.Ticker).Take(101).ToArrayAsync(ct);
         }
         if (tickers.Length > 100 || tickers.Any(t => t.Length is 0 or > 30 || t.Any(c =>
             !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '&' or '_'))))
             throw new PortfolioError(409, "Invalid watchlist symbols.");
         var text = TelegramPortfolioMessages.Watchlist(book.Market, plan.TargetSession, tickers, request.ProposalId.HasValue);
         if (runSummaryText != null) text += "\n\n" + runSummaryText;
+        if (reviewResult != null)
+        {
+            if (reviewResult.ReviewedTickers is { } reviewed)
+                text += $"\n\n**Chart-reviewed new finalists ({reviewed.Count})**\n"
+                    + TelegramPortfolioMessages.RankedSymbols(reviewed);
+            text += "\n\n**Nightly review**\n" + PortfolioService.ReviewSummary(reviewResult)
+                + "\n\n**Priority**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Priority)
+                + "\n\n**Waiting for retest (do not chase)**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Waiting)
+                + "\n\n**Suspended**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Suspended)
+                + "\n\n**Retired**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Retired)
+                + "\n\n**Review unavailable (entry blocked)**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Unavailable);
+        }
         if (request.RunStatus != null)
         {
-            var selected = request.RunSummary?.SelectedTickers ?? Array.Empty<string>();
+            var selected = runSummary?.SelectedTickers ?? Array.Empty<string>();
             var plans = await db.Set<PortfolioWatchItem>().AsNoTracking()
                 .Where(w => w.PortfolioId == id && ((w.Status == "active"
                     && w.FirstSession <= plan.TargetSession && w.LastSession >= plan.TargetSession)
                     || (w.PlanId == plan.Id && selected.Contains(w.Ticker))))
-                .OrderBy(w => w.Rank).ThenBy(w => w.Ticker)
+                .OrderBy(w => w.ReviewPriority ?? w.Rank).ThenBy(w => w.Ticker)
                 .Select(w => new TelegramWatchlistPlan(w.Ticker, w.Trigger, w.MaxEntry, w.Stop, w.MaxQuantity,
-                    w.FirstSession, w.LastSession, w.Status)).ToArrayAsync(ct);
+                    w.FirstSession, w.LastSession, w.ReviewState == "unreviewed" ? w.Status : w.ReviewState)).ToArrayAsync(ct);
             text += "\n\n" + TelegramPortfolioMessages.WatchlistPlans(plans, book.Currency);
         }
         if (request.RunStatus is { } outcome)
@@ -108,6 +132,7 @@ public sealed partial class TelegramSettingsService
                 "no_new_picks" => "\n\n**Watchlist run complete**\nNo new picks.",
                 "updated" => "\n\n**Watchlist run complete**\nNew picks added.",
                 "published" => "\n\n**Watchlist run complete**\nPlan published.",
+                "reviewed" => "\n\n**Nightly review complete**\nPriority is not a buy order; fresh entry-band, cash and risk checks still apply.",
                 _ => "\n\n**Watchlist run complete**\nExisting plan retained."
             };
         var token = cipher.Unprotect(bot);

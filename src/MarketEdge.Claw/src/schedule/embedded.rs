@@ -1,6 +1,22 @@
 use super::*;
 use serde_json::Value;
 
+fn paper_error_code(error: &crate::auth::ApiError) -> &'static str {
+    use crate::auth::ApiError;
+    match error {
+        ApiError::PaperProblem(_, "window_elapsed" | "schedule_fence_rejected") => "window_elapsed",
+        ApiError::PaperProblem(_, "relogin-required" | "broker-session-changed"
+            | "quote-permission-denied" | "provider-unavailable" | "broker-not-configured"
+            | "broker-credential-unavailable" | "no_fresh_candles" | "yahoo_candle_unavailable"
+            | "candle_collection_timeout") => "market_data_unavailable",
+        ApiError::Status(_, status) if matches!(status.as_u16(), 401 | 403) => "auth_unavailable",
+        ApiError::Transport(_) => "api_unavailable",
+        ApiError::Status(_, status) if status.is_server_error() => "api_unavailable",
+        ApiError::Body("manual-paper-run") => "invalid_receipt",
+        _ => "swing_blocked",
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Calendar {
@@ -47,7 +63,7 @@ pub(crate) async fn native_tick(market: Market, lane: &str) -> Result<(), Box<dy
     let mut api = ApiClient::embedded_market(market)?;
     if lane == "watchlist" {
         return native_watchlist_with(&mut api, market, async |api, market| {
-            planner::update_from_owner(api, market).await
+            planner::nightly_review_from_owner(api, market).await
         })
         .await;
     }
@@ -122,10 +138,14 @@ async fn native_tick_with(
     }
     let remaining = (w.expires_at - Utc::now()).to_std().unwrap_or_default();
     api.guard_job(Some(job.job_id));
+    let mut api_error = None;
     let result = tokio::time::timeout(remaining, async {
-        let r = paper_run(api, c.version)
-            .await
-            .map_err(|_| "swing_blocked")?;
+        let r = paper_run(api, c.version).await.map_err(|why| {
+            let code = paper_error_code(&why);
+            eprintln!("claw schedule: {market:?} {} {why}", w.slot);
+            api_error = Some(why);
+            code
+        })?;
         if matches!(
             r["status"].as_str(),
             Some("processed" | "already_processed")
@@ -168,7 +188,10 @@ async fn native_tick_with(
     );
     match error {
         None => report_paper(&result?, output),
-        Some(e) => Err(e.into()),
+        Some(e) => Err(match api_error {
+            Some(detail) => format!("{e}: {detail}").into(),
+            None => e.into(),
+        }),
     }
 }
 
@@ -360,6 +383,123 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(calls.get(), 1);
+    }
+
+    async fn due_paper_api(slot: &'static str) -> (mock::Server, ApiClient, DateTime<Utc>) {
+        let portfolio = Uuid::from_u128(42);
+        let job = Uuid::from_u128(43);
+        let due = Utc::now() - TimeDelta::seconds(10);
+        let window = json!({"session":due.date_naive(),"slot":slot,
+            "dueAt":due,"expiresAt":due+TimeDelta::minutes(5)});
+        let http = mock::server(move |req| {
+            let response = if req.line.starts_with("GET ") && req.line.contains("/claw-schedule ") {
+                json!({"portfolioId":portfolio,"market":"india","enabled":true,"version":7,
+                    "watchlistClockIst":"22:00","next":[window]})
+            } else if req.line.contains("/claw-schedule/paper/claim ") {
+                json!({"job":{"jobId":job,"portfolioId":portfolio,"market":"india","window":window}})
+            } else {
+                assert!(req.line.contains("/claw-schedule/paper/finish "));
+                assert!(!req.headers.to_ascii_lowercase().contains("x-marketedge-schedule-job"));
+                json!({})
+            };
+            (200, String::new(), response.to_string())
+        }).await;
+        let api = ApiClient::mock(http.base.clone(), portfolio, Access::Plan);
+        (http, api, due)
+    }
+
+    #[tokio::test]
+    async fn both_india_slots_finish_once_with_actionable_errors_and_never_retry() {
+        use crate::auth::ApiError;
+        use reqwest::StatusCode;
+
+        for slot in ["morning", "afternoon"] {
+            for (error, code, detail) in [
+                (ApiError::PaperProblem(StatusCode::CONFLICT, "relogin-required"), "market_data_unavailable", "relogin-required"),
+                (ApiError::PaperProblem(StatusCode::SERVICE_UNAVAILABLE, "yahoo_candle_unavailable"), "market_data_unavailable", "yahoo_candle_unavailable"),
+                (ApiError::Status("manual-paper-run", StatusCode::UNAUTHORIZED), "auth_unavailable", "HTTP 401"),
+                (ApiError::Status("manual-paper-run", StatusCode::SERVICE_UNAVAILABLE), "api_unavailable", "HTTP 503"),
+                (ApiError::Transport("manual-paper-run"), "api_unavailable", "HTTP transport failed"),
+                (ApiError::Body("manual-paper-run"), "invalid_receipt", "invalid or oversized response"),
+                (ApiError::PaperProblem(StatusCode::CONFLICT, "native_schedule_changed"), "swing_blocked", "native_schedule_changed"),
+            ] {
+                let (http, mut api, _) = due_paper_api(slot).await;
+                let calls = Cell::new(0);
+                let error = std::cell::RefCell::new(Some(error));
+                let result = native_tick_with(&mut api, Market::India, "paper", async |_, version| {
+                    assert_eq!(version, 7);
+                    calls.set(calls.get() + 1);
+                    Err(error.borrow_mut().take().expect("paper run must not retry"))
+                }, &mut Vec::new()).await.unwrap_err().to_string();
+                assert!(result.starts_with(code), "{result}");
+                assert!(result.contains(detail), "{result}");
+                assert_eq!(calls.get(), 1);
+                let received = http.received.lock().unwrap();
+                let finished: Vec<_> = received.iter().filter(|r| r.line.contains("/paper/finish ")).collect();
+                assert_eq!(finished.len(), 1);
+                assert_eq!(serde_json::from_str::<Value>(&finished[0].body).unwrap(),
+                    json!({"jobId":Uuid::from_u128(43),"status":"failed","errorCode":code}));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn both_india_slots_accept_valid_receipts_and_reject_missing_marks() {
+        for slot in ["morning", "afternoon"] {
+            for (status, actions, code) in [
+                ("processed", json!([]), None),
+                ("already_processed", json!([]), None),
+                ("processed", json!([{"reason":"missing_holding_marks"}]), Some("market_data_unavailable")),
+                ("processed", json!([{"reason":"no_fresh_entry_mark"}]), Some("market_data_unavailable")),
+                ("market_closed", json!([]), Some("invalid_receipt")),
+            ] {
+                let (http, mut api, due) = due_paper_api(slot).await;
+                let calls = Cell::new(0);
+                let mut output = Vec::new();
+                let result = native_tick_with(&mut api, Market::India, "paper", async |_, _| {
+                    calls.set(calls.get() + 1);
+                    Ok(json!({"status":status,"windowStart":due,"session":due.date_naive(),"actions":actions,
+                        "telegram":{"sent":true,"status":"sent"}}))
+                }, &mut output).await;
+                assert_eq!(result.is_err(), code.is_some());
+                assert_eq!(calls.get(), 1);
+                if code.is_none() {
+                    let printed: Value = serde_json::from_slice(&output).unwrap();
+                    assert_eq!(printed["status"], status);
+                    assert_eq!(printed["telegram"]["sent"], true);
+                }
+                let received = http.received.lock().unwrap();
+                let finished: Vec<_> = received.iter().filter(|r| r.line.contains("/paper/finish ")).collect();
+                assert_eq!(finished.len(), 1);
+                let body: Value = serde_json::from_str(&finished[0].body).unwrap();
+                assert_eq!(body["errorCode"], json!(code));
+                assert_eq!(body["status"], if code.is_some() { "failed" } else { "succeeded" });
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn both_india_slots_print_committed_receipts_without_retrying_unconfirmed_delivery() {
+        for slot in ["morning", "afternoon"] {
+            let (http, mut api, due) = due_paper_api(slot).await;
+            let calls = Cell::new(0);
+            let receipt = json!({"status":"processed","windowStart":due,"session":due.date_naive(),
+                "actions":[],"telegram":{"sent":false,"status":"uncertain"}});
+            let mut output = Vec::new();
+            let error = native_tick_with(&mut api, Market::India, "paper", async |_, _| {
+                calls.set(calls.get() + 1);
+                Ok(receipt.clone())
+            }, &mut output).await.unwrap_err().to_string();
+            assert!(error.contains("Telegram delivery is unconfirmed"));
+            assert!(error.contains("do not automatically rerun"));
+            assert_eq!(calls.get(), 1);
+            assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), receipt);
+            let received = http.received.lock().unwrap();
+            let finished: Vec<_> = received.iter().filter(|r| r.line.contains("/paper/finish ")).collect();
+            assert_eq!(finished.len(), 1);
+            assert_eq!(serde_json::from_str::<Value>(&finished[0].body).unwrap(),
+                json!({"jobId":Uuid::from_u128(43),"status":"succeeded","errorCode":null}));
+        }
     }
 
     #[test]

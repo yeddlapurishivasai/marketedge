@@ -4,6 +4,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY prompts/long-swing-selection.md ./prompts/long-swing-selection.md
 COPY prompts/long-swing-screen.md ./prompts/long-swing-screen.md
+COPY prompts/long-swing-review.md ./prompts/long-swing-review.md
 COPY python/yahoo_candles.py ./python/yahoo_candles.py
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked && \

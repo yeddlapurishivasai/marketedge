@@ -278,7 +278,7 @@ public sealed partial class PortfolioService
         var equity = cash + open.Sum(x => x.Quantity * observations[x.Ticker].Price);
         var items = await db.Set<PortfolioWatchItem>().Where(x => x.PortfolioId == row.Id
             && x.Status == "active" && x.FirstSession <= session.Date && x.LastSession >= session.Date)
-            .OrderBy(x => x.Rank).ThenByDescending(x => x.PlanId == plan.Id).ThenBy(x => x.FirstSession)
+            .OrderBy(x => x.ReviewPriority ?? x.Rank).ThenByDescending(x => x.PlanId == plan.Id).ThenBy(x => x.FirstSession)
             .ThenBy(x => x.Ticker).ToListAsync(ct);
         var origins = items.Select(i => i.PlanId).Append(plan.Id).Distinct().ToArray();
         var selections = (await db.Set<PortfolioPlanSelection>().AsNoTracking()
@@ -316,6 +316,11 @@ public sealed partial class PortfolioService
             .Select(x => x.Ticker).ToListAsync(ct)).Concat(positions.Select(x => x.Ticker)).ToHashSet(StringComparer.Ordinal);
         foreach (var item in items)
         {
+            if (item.ReviewState is "suspend" or "review_unavailable")
+            {
+                Skip(item.ReviewState == "suspend" ? "entry_suspended_by_review" : "review_evidence_unavailable", item.Ticker);
+                continue;
+            }
             if (!eligibleFrom.TryGetValue((item.PlanId, item.Ticker), out var admitted)
                 || admitted > window.AddMinutes(-5))
             {
@@ -329,7 +334,7 @@ public sealed partial class PortfolioService
             }
             selections.TryGetValue((item.PlanId, item.Ticker), out var selection);
             var nominated = item.PlanId == plan.Id && nomination?.Ticker == item.Ticker;
-            if (nominated && (nomination!.WatchItemId != item.Id || item.Rank != 1 || selection?.Rank != 1)
+            if (nominated && (nomination!.WatchItemId != item.Id || (item.ReviewPriority ?? item.Rank) != 1 || selection is null)
                 || selection is not null && (selection.Rank != item.Rank || selection.Stop != item.Stop
                     || selection.Trigger != item.Trigger || selection.MaxEntry != item.MaxEntry || selection.MaxQuantity != item.MaxQuantity))
             {

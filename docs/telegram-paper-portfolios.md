@@ -26,7 +26,11 @@ After saving, ask `india_swing` or `us_swing` to **send my current watchlist to 
 
 ## Watchlist automation completion messages
 
-Native scheduled and explicit owner gateway/Telegram watchlist runs include per-run counts and the ranked shortlist alongside the current SQL watchlist:
+Native scheduled watchlist jobs (including **Run** on the native automation) perform a complete pending-setup review and new selection. Their completion message reports reviewed, retained, waiting-for-retest, suspended, retired, unavailable and newly added counts, along with the globally ranked priority queue. Suspended and review-unavailable setups are explicitly entry-blocked. Review terms and expiry are not silently moved to chase the market. The summary is read from the committed SQL review receipt, not accepted as model-written notification text. If notification is unconfirmed, the committed review remains authoritative; do not rerun inference merely to resend it.
+
+The nightly receipt also preserves the full ordered AI shortlist, the complete screened count, the budget-limited chart-reviewed prefix, and the actual new selections separately. For example, ten shortlisted, one chart-reviewed and zero selected is valid; it must not become "shortlist unavailable" or be replaced with retained watchlist tickers. The API validates shortlist membership and prefix order, computes counts from its snapshot, and formats the notification from the stored receipt. Older receipts that genuinely lack metadata remain explicitly unavailable; do not rerun a paid model or invent historical symbols to fill them.
+
+Explicit owner gateway/Telegram watchlist additions keep their existing per-run counts and ranked shortlist alongside the current SQL watchlist:
 
 ```text
 [India Swing] Current watchlist
@@ -135,6 +139,16 @@ Committed paper evaluations include the run/session and completed-candle time in
 The snapshot is captured in the paper transaction after fills/stops/cash changes, so newly opened positions appear and exited positions leave the current-position list. Same-candle replays do not enqueue another notification. Missing/stale marks are labelled rather than presented as fresh prices.
 
 Long watchlist messages are split into numbered Telegram-safe parts; long paper receipts use numbered parts within the existing 1,600-character SQL outbox limit. Every part preserves the verified topic binding and has its own delivery receipt. Partial/unconfirmed delivery is not an instruction to rerun trading. No schema migration or extra trading permission is required.
+
+The bound owner gateway can explicitly retry only the saved notification with
+`POST /api/portfolios/{id}/agent/paper-notifications/{runId}/deliver` (no body or query).
+This operation reads the original paper receipt and its existing outbox parts; it does not
+evaluate a candle, fetch prices, create a new message snapshot or change trades. It works
+after the market closes or scheduling is disabled, but still requires the original enabled
+bot/topic binding and trade-notification setting. Confirmed parts are not resent; uncertain
+parts and active claims are not reset or stolen. Legacy receipts without embedded delivery
+IDs can use only their existing, canonically identified outbox parts. A missing original
+notification is an error, not permission to fabricate one.
 
 ## Connecting a test group for inbound commands and automatic notifications
 

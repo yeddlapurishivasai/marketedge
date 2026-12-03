@@ -15,7 +15,7 @@ public sealed class ManualChatRunTests
     private sealed class FixtureQuotes : IManualYahooCandle, IKiteSwingCandleClient
     {
         public int Reads { get; private set; }
-        public decimal Price { get; set; } = 101m;
+        public decimal? Price { get; set; } = 101m;
         public Func<Task>? BeforeRead { get; set; }
         public async Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
         {
@@ -107,7 +107,21 @@ public sealed class ManualChatRunTests
             service.ReservePreviewBudgetAsync(reused, id, new(reusedSnapshot, day), evidence, default));
         Assert.Contains("already admitted", reusedError.Message);
         Assert.False(await db.Set<PortfolioFill>().AnyAsync(x => x.PortfolioId == id));
-        var morning = await Due("execute");
+        var morning = (await Due("execute")) with { NativeScheduleVersion = schedule.Version };
+        var strictConfig = new ConfigurationBuilder().AddConfiguration(cfg)
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Portfolios:AllowYahooFills"] = "false" }).Build();
+        var strictService = new PortfolioService(db, f.Clock, strictConfig);
+        var beforeFallback = quotes.Reads;
+        var brokerError = await Assert.ThrowsAsync<PortfolioError>(() => strictService.RunManualPaperAsync(morning, id,
+            settings, new OptionsTokenCipher(settings), quotes, quotes, evidence, default));
+        Assert.Equal("relogin-required", brokerError.Message);
+        Assert.Equal(beforeFallback, quotes.Reads);
+        Assert.False(await db.Set<PortfolioTick>().AnyAsync(t => t.PortfolioId == id));
+        quotes.Price = null;
+        var noCandle = await Assert.ThrowsAsync<PortfolioError>(() => Paper(morning));
+        Assert.Contains("No permitted fresh completed candles", noCandle.Message);
+        Assert.False(await db.Set<PortfolioTick>().AnyAsync(t => t.PortfolioId == id));
+        quotes.Price = 101m;
         var first = Json(await Paper(morning));
         Assert.Equal("morning", first.GetProperty("slot").GetString());
         Assert.Equal("already_processed", Json(await Paper(chat)).GetProperty("status").GetString());
@@ -147,7 +161,7 @@ public sealed class ManualChatRunTests
         schedule = await service.SetSwingScheduleAsync(owner, id, new(true, 60, disabledVersion), default);
         Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(() => Paper(native))).Status);
         f.Clock.Now = new DateTimeOffset(day.ToDateTime(new TimeOnly(9,31)), TimeSpan.Zero);
-        var afternoon = await Due("execute");
+        var afternoon = (await Due("execute")) with { NativeScheduleVersion = schedule.Version };
         Assert.Equal("afternoon", Json(await Paper(afternoon)).GetProperty("slot").GetString());
         await service.SetSwingScheduleAsync(owner, id, new(false,60,schedule.Version), default);
         Assert.Equal(409, (await Assert.ThrowsAsync<PortfolioError>(()=>Paper(afternoon))).Status);

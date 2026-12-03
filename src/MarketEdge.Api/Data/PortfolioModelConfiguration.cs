@@ -44,6 +44,17 @@ public static class PortfolioModelConfiguration
         foreach (var column in theses.Metadata.GetProperties().Where(p => p.Name != nameof(SwingEntryThesis.FilledPositionId)))
             column.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
         builder.Entity<PortfolioWatchItem>().ToTable("WatchlistItems", "portfolio");
+        var reviews = builder.Entity<WatchlistReviewRun>();
+        reviews.ToTable("WatchlistReviewRuns", "portfolio").HasKey(x => x.Id);
+        reviews.Property(x => x.Id).ValueGeneratedNever();
+        reviews.Property(x => x.SnapshotId).HasColumnType("varchar(64)");
+        reviews.Property(x => x.RequestHash).HasColumnType("varchar(64)");
+        reviews.HasOne<PortfolioPlan>().WithMany().HasForeignKey(x => new { x.PortfolioId, x.PlanId })
+            .HasPrincipalKey(x => new { x.PortfolioId, x.Id }).OnDelete(DeleteBehavior.NoAction);
+        foreach (var column in reviews.Metadata.GetProperties())
+            column.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+        builder.Entity<PortfolioWatchItem>().Property(x => x.ReviewState).HasMaxLength(24).IsUnicode(false);
+        builder.Entity<PortfolioWatchItem>().Property(x => x.ReviewReason).HasMaxLength(400);
         builder.Entity<PortfolioPosition>().ToTable("Positions", "portfolio");
         builder.Entity<PortfolioCashEntry>().ToTable("CashLedger", "portfolio");
         builder.Entity<PortfolioActivity>().ToTable("Activity", "portfolio");

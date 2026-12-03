@@ -56,6 +56,13 @@
       <Private>True</Private>
     </ArtifactReference>
   </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'NightlyReviewOnly'">
+    <Build Remove="**\*.sql" />
+    <Build Include="Tables\portfolio\WatchlistItems.sql;Tables\portfolio\WatchlistReviewRuns.sql" />
+    <ArtifactReference Include="$(PortfolioBaselineDacpac)">
+      <Private>True</Private>
+    </ArtifactReference>
+  </ItemGroup>
   <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'TelegramSwingOnly'">
     <Build Remove="**\*.sql" />
     <Build Include="Tables\portfolio\SwingSchedules.sql;Tables\portfolio\TelegramSettings.sql;Tables\portfolio\TelegramOutbox.sql;Tables\portfolio\WatchlistProposals.sql" />

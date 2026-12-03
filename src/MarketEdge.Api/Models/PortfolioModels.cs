@@ -96,6 +96,11 @@ public sealed class PortfolioWatchItem
     public decimal Stop { get; set; }
     public int MaxQuantity { get; set; }
     public required string SetupKey { get; set; }
+    public string ReviewState { get; set; } = "unreviewed";
+    public int? ReviewPriority { get; set; }
+    public DateOnly? ReviewedForSession { get; set; }
+    public DateTimeOffset? ReviewedAt { get; set; }
+    public string? ReviewReason { get; set; }
 }
 
 public sealed class PortfolioPosition

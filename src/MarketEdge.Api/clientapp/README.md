@@ -44,6 +44,17 @@ closed/voided trades and unfilled watchlist setups. Gaps can cause a larger loss
 Expand a row to compare original and current risk, inspect the mark source or
 setup notes, and access actions.
 Expand a Swing setup to see its entry thesis and why it outranks the alternative. A named replacement is conditional, not a pending sale. Expand a filled Swing position to read the thesis at its original entry; legacy fills without a recorded thesis remain visible.
+The Watchlist tab shows nightly review badges, reasons, review session/time and
+effective priority (`reviewPriority ?? rank`), retaining the server's ordering
+within each section. Original accepted rank, entry thesis, rationale, entry band,
+stop and session dates remain available. Missing review fields mean **Not yet
+reviewed**, with priority falling back to the original rank. **Retained after
+review** is not a buy-now signal: fresh-candle and execution checks still apply.
+**Waiting for retest** is separate from entry candidates and is not executable
+now; a future fresh candle must return to the original trigger–max entry band.
+Suspended and review-unavailable setups remain lifecycle-active but appear under
+**Entry blocked**. Retired (`omitted`) and other inactive setups stay in
+**Watchlist history** for audit. Opening this view never initiates a review.
 **Positions** includes close requests, **Watchlist** lists next-session
 setups, and **Activity** includes the capital ledger. **Request close** queues a
 simulated close; **Void** reverses an open entry and cancels any pending close.

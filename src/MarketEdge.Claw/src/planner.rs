@@ -13,6 +13,7 @@ use crate::auth::{Access, ApiClient, ApiError};
 use provider::{FINAL_OUTPUT, FIRST_OUTPUT, HARD, Provider, Request, TARGET};
 
 mod provider;
+mod nightly;
 #[cfg(test)]
 mod tests;
 
@@ -505,6 +506,10 @@ enum Outcome {
 pub(crate) async fn update_from_owner(api: &ApiClient, market: Market) -> std::result::Result<Value, String> {
     let result = update_once(api, market, Provider::configured).await?;
     Ok(notify_owner_result(api, result).await)
+}
+
+pub(crate) async fn nightly_review_from_owner(api: &ApiClient, market: Market) -> std::result::Result<Value, String> {
+    nightly::run(api, market, Provider::configured).await.map_err(|e| e.to_string())
 }
 
 pub(crate) async fn notify_owner_result(api: &ApiClient, result: Value) -> Value {

@@ -100,6 +100,16 @@ prompts for confirmation (type the database name); pass `-Force` to skip the pro
 
 ### 2. Publish the dacpac — `deploy-database.ps1`
 
+**Nightly pending-watchlist review.** Use `-UseEntra -NightlyReviewOnly -ReportOnly -ReportPath <fresh.xml>`
+to preview only the five review columns on `WatchlistItems` and the new `WatchlistReviewRuns` table.
+Inspect the complete SQL beside the report. To publish, use another fresh report path with
+`-UseEntra -NightlyReviewOnly -ApprovedScriptHash <printed-sha256>`. The script rejects alerts,
+partial or unrelated plans, and SQL that differs from the reviewed hash. A complete upgrade
+has seven operations; a post-deployment preview must be a no-op. No seeds, permission changes,
+table recreation or unrelated drops are allowed by this scope. Deploy the API/UI next with
+`deploy-api.ps1`, then the gateway with `deploy-claw.ps1`. See the
+[nightly review runbook](../docs/unattended-paper-schedule.md#nightly-watchlist-review-and-selection).
+
 **Telegram, Swing schedules, and watchlist promotion (2026-11-29).** Use
 `-UseEntra -TelegramSwingOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
 preview. The only approved change to an existing object was the unique nonclustered

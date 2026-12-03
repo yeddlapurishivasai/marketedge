@@ -53,6 +53,13 @@
 .PARAMETER PreviewTicketsOnly
     Read-only preview targeting only the manual preview test ticket table.
 
+.PARAMETER NightlyReviewOnly
+    Isolates the pending-watchlist review columns and review receipt table. Preview first
+    with -ReportOnly, then publish using the reviewed complete script's SHA-256.
+
+.PARAMETER ApprovedScriptHash
+    Required to publish -NightlyReviewOnly. Must match the complete generated SQL exactly.
+
 .PARAMETER Configuration
     Build configuration. Default: Release
 
@@ -91,6 +98,10 @@ param(
 
     [switch]$TelegramSwingOnly,
 
+    [switch]$NightlyReviewOnly,
+
+    [ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ApprovedScriptHash,
+
     [switch]$SeedData,
 
     # Optional SQL script run AGAINST THE TARGET *before* the dacpac publish.
@@ -125,14 +136,21 @@ if ($SwingContextOnly -and (-not $ReportPath -or $PortfolioOnly -or $RequireAddi
     throw '-SwingContextOnly requires -ReportPath and cannot be combined with -PortfolioOnly or -RequireAdditive.'
 }
 $strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly -or $TelegramSwingOnly
-if ($strictPreview) {
-    if (-not $ReportOnly -or -not $ReportPath -or $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
-        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly, $TelegramSwingOnly) | Where-Object { $_ }).Count -ne 1) {
-        throw 'Strict scopes are preview-only and require -ReportOnly -ReportPath without other scopes.'
+if ($ApprovedScriptHash -and (-not $NightlyReviewOnly -or $ReportOnly)) {
+    throw '-ApprovedScriptHash is only valid when publishing -NightlyReviewOnly.'
+}
+if ($strictPreview -or $NightlyReviewOnly) {
+    if ((-not $ReportOnly -and -not $NightlyReviewOnly) -or -not $ReportPath -or $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
+        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly, $TelegramSwingOnly, $NightlyReviewOnly) | Where-Object { $_ }).Count -ne 1) {
+        throw 'Choose one isolated scope with -ReportPath; legacy strict scopes also require -ReportOnly.'
+    }
+    if ($NightlyReviewOnly -and -not $ReportOnly -and -not $ApprovedScriptHash) {
+        throw 'Preview -NightlyReviewOnly first, inspect the complete SQL, then provide -ApprovedScriptHash.'
     }
     $localPattern = if ($WatchlistLifecycleOnly) { '^ME_WatchlistRehearsal_[a-f0-9]{32}$' } elseif ($SwingThesesOnly) { '^ME_ThesisRehearsal_[a-f0-9]{32}$' } else { '^ME_PositionsRehearsal_[a-f0-9]{32}$' }
     if ($PreviewTicketsOnly) { $localPattern = '^ME_TicketRehearsal_[a-f0-9]{32}$' }
     if ($TelegramSwingOnly) { $localPattern = '^ME_TelegramRehearsal_[a-f0-9]{32}$' }
+    if ($NightlyReviewOnly) { $localPattern = '^ME_ReviewRehearsal_[a-f0-9]{32}$' }
     if (($isAzure -and -not $UseEntra) -or (-not $isAzure -and ($SqlServer -ne 'localhost' -or
             $DatabaseName -cnotmatch $localPattern -or $SqlPassword))) {
         throw 'Use -UseEntra on Azure, or the disposable localhost Windows-authenticated rehearsal.'
@@ -156,7 +174,7 @@ if ($UseEntra) {
     $connection['TrustServerCertificate'] = $false
     $connection['Connect Timeout'] = 15
     $target = @("/TargetConnectionString:$($connection.ConnectionString)")
-} elseif ($strictPreview) {
+} elseif ($strictPreview -or $NightlyReviewOnly) {
     $target = @("/TargetConnectionString:Server=localhost;Initial Catalog=$DatabaseName;Integrated Security=True;TrustServerCertificate=True")
 } else {
     if (-not $SqlPassword) {
@@ -183,12 +201,12 @@ if ($isAzure) {
 }
 Push-Location $DbProject
 try {
-    if ($PortfolioOnly -or $SwingContextOnly -or $strictPreview) {
+    if ($PortfolioOnly -or $SwingContextOnly -or $strictPreview -or $NightlyReviewOnly) {
         $baselineName = if ($SwingContextOnly) { 'SwingContextBaseline' } else { 'PortfolioBaseline' }
         $baselineScope = if ($SwingContextOnly) { 'SwingContextBaseline' } else { 'Baseline' }
         $packageName = if ($SwingContextOnly) { 'SwingContextOnly' } else { 'PortfolioOnly' }
         $packageScope = if ($SwingContextOnly) { 'SwingContextOnly' } else { 'Portfolio' }
-        if ($strictPreview) {
+        if ($strictPreview -or $NightlyReviewOnly) {
             # Keep different target platforms out of each other's incremental build outputs.
             $platform = if ($isAzure) { 'Azure' } else { 'Local' }
             $baselineScope = if ($SwingThesesOnly) { 'SwingThesesBaseline' } else { 'PaperPositionsBaseline' }
@@ -196,6 +214,7 @@ try {
             if ($WatchlistLifecycleOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'WatchlistLifecycleOnly' }
             if ($PreviewTicketsOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'PreviewTicketsOnly' }
             if ($TelegramSwingOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'TelegramSwingOnly' }
+            if ($NightlyReviewOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'NightlyReviewOnly' }
             $baselineName = $baselineScope + $platform
             $packageName = $packageScope + $platform
         }
@@ -227,22 +246,63 @@ if (-not $sqlpackage) {
 }
 
 $publishOptions = @('/p:BlockOnPossibleDataLoss=True', '/p:DropObjectsNotInSource=False')
-if ($RequireAdditive -or $SwingContextOnly -or $strictPreview) {
+if ($RequireAdditive -or $SwingContextOnly -or $strictPreview -or $NightlyReviewOnly) {
     $publishOptions += @('/p:DropConstraintsNotInSource=False', '/p:DropIndexesNotInSource=False',
         '/p:IncludeCompositeObjects=False', '/p:ScriptDatabaseOptions=False',
         '/p:IgnorePreDeployScript=True', '/p:IgnorePostDeployScript=True')
 }
 
-if ($strictPreview) {
+if ($strictPreview -or $NightlyReviewOnly) {
     $publishOptions += @('/p:AllowTableRecreation=False', '/p:IgnoreColumnOrder=True', '/p:ScriptNewConstraintValidation=True',
         '/p:GenerateSmartDefaults=False', '/p:IgnorePermissions=True', '/p:IgnoreRoleMembership=True')
     & $sqlpackage /Action:DeployReport "/SourceFile:$DacpacPath" @target @publishOptions "/OutputPath:$ReportPath"
-    if ($LASTEXITCODE -ne 0) { throw 'Paper positions report failed. No publish.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Scoped database report failed. No publish.' }
     # On Azure the combined /DeployScriptPath + /DeployReportPath form can omit the final
     # WITH CHECK CHECK batches. Request the complete standalone Script; verify both outputs.
     & $sqlpackage /Action:Script "/SourceFile:$DacpacPath" @target @publishOptions "/OutputPath:$scriptPath"
     if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $masterScript)) {
-        throw 'Paper positions preview failed or proposed a master database script. No publish.'
+        throw 'Scoped database preview failed or proposed a master database script. No publish.'
+    }
+    if ($NightlyReviewOnly) {
+        [xml]$reviewReport = Get-Content -LiteralPath $ReportPath -Raw
+        if ($reviewReport.SelectNodes("//*[local-name()='Alert' or local-name()='Issue']").Count -ne 0) {
+            throw 'Nightly review preview contains alerts. No publish.'
+        }
+        $allowedReviewOperations = @(
+            'Alter SqlTable [portfolio].[WatchlistItems]',
+            'Create SqlTable [portfolio].[WatchlistReviewRuns]',
+            'Create SqlIndex [portfolio].[WatchlistReviewRuns].[IX_WatchlistReviewRuns_History]',
+            'Create SqlForeignKeyConstraint Foreign Key: unnamed constraint on [portfolio].[WatchlistReviewRuns]',
+            'Create SqlForeignKeyConstraint [portfolio].[FK_WatchlistReviewRuns_Plan]',
+            'Create SqlCheckConstraint [portfolio].[CK_WatchlistReviewRuns_Json]',
+            'Create SqlCheckConstraint [portfolio].[CK_WatchlistItems_Review]'
+        )
+        $actualReviewOperations = @(
+            foreach ($operation in $reviewReport.SelectNodes("//*[local-name()='Operations']/*")) {
+                if ($operation.LocalName -ne 'Operation' -or $operation.ChildNodes.Count -eq 0) {
+                    throw 'Unexpected nightly review report structure. No publish.'
+                }
+                foreach ($item in $operation.ChildNodes) {
+                    if ($item.LocalName -ne 'Item') { throw 'Unexpected nightly review item. No publish.' }
+                    "$($operation.GetAttribute('Name')) $($item.GetAttribute('Type')) $($item.GetAttribute('Value'))"
+                }
+            }
+        )
+        if ($actualReviewOperations.Count -ne 0 -and
+            ($actualReviewOperations.Count -ne $allowedReviewOperations.Count -or
+                (Compare-Object $actualReviewOperations $allowedReviewOperations -CaseSensitive))) {
+            throw 'Nightly review deployment is partial or includes unrelated changes. No publish.'
+        }
+        $scriptHash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash
+        Write-Host "Complete nightly review script SHA-256: $scriptHash"
+        if ($ReportOnly) { return }
+        if ($scriptHash -ine $ApprovedScriptHash) {
+            throw 'Nightly review SQL differs from the reviewed script. No publish.'
+        }
+        & $sqlpackage /Action:Publish "/SourceFile:$DacpacPath" @target @publishOptions
+        if ($LASTEXITCODE -ne 0) { throw 'Nightly review schema deployment failed.' }
+        Write-Host 'Reviewed nightly watchlist schema deployed successfully.' -ForegroundColor Green
+        return
     }
     $guard = if ($WatchlistLifecycleOnly) { 'Test-WatchlistLifecyclePlan.ps1' } elseif ($SwingThesesOnly) { 'Test-SwingThesesPlan.ps1' } else { 'Test-PaperPositionsPlan.ps1' }
     if ($PreviewTicketsOnly) { $guard = 'Test-PreviewTicketsPlan.ps1' }

@@ -41,7 +41,9 @@ public sealed partial class PortfolioService
         var eligible = verified && regime is ("risk_on" or "selective_risk_on" or "caution" or "mixed");
         var candidates = eligible
             ? await (from item in db.Set<PortfolioWatchItem>().AsNoTracking()
-                     where item.PortfolioId == id && item.Status == "active" && item.FirstSession <= session.Date
+                     where item.PortfolioId == id && item.Status == "active"
+                         && item.ReviewState != "suspend" && item.ReviewState != "review_unavailable"
+                         && item.FirstSession <= session.Date
                          && item.LastSession >= session.Date && db.Set<PortfolioPlan>().Any(p => p.PortfolioId == id
                              && p.Active && p.TargetSession == session.Date && p.ProfileVersion == book.ProfileVersion)
                      orderby item.Rank, item.Ticker select item.Ticker).ToListAsync(ct)

@@ -63,6 +63,11 @@ export interface PortfolioWatchItem {
   maxQuantity: number;
   entryThesis?: SwingEntryThesis | null;
   replacement?: { positionId: string; reason: string } | null;
+  reviewState?: 'unreviewed' | 'keep' | 'wait_for_retest' | 'suspend' | 'retire' | 'review_unavailable';
+  reviewPriority?: number | null;
+  reviewedForSession?: string | null;
+  reviewedAt?: string | null;
+  reviewReason?: string | null;
 }
 
 export interface SwingEntryThesis {

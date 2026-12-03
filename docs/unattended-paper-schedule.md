@@ -11,7 +11,33 @@ The [paired owner dashboard](claw-container-access.md#owner-checks-after-deploym
 | India paper morning / afternoon | 09:45 / 15:00 Asia/Kolkata, Monday–Friday |
 | US paper morning / afternoon | 10:00 / 15:30 America/New_York, Monday–Friday |
 
-**Watchlist triggers always execute:** a scheduled wake or the dashboard's **Run** action starts the same explicit owner watchlist workflow, with a fresh invocation ID. It is not admitted only during the five-minute nightly SQL slot. The enabled native job controls automatic watchlist wakes; the SQL paper schedule opt-in is not a manual watchlist gate. Non-trading-day wakes can screen the next verified session, and existing accepted plans can be screened for additions. Normal per-run model-budget, data, portfolio-binding and selection checks remain; this does not force trades or fabricate a trading session. Results and failures appear in native run history and SQL watchlist activity, not as SQL scheduled watchlist claims.
+**Watchlist triggers always execute:** a scheduled wake or the dashboard's **Run** action starts the native review-and-selection workflow with a fresh invocation ID. It is not admitted only during the five-minute nightly SQL slot. The enabled native job controls automatic watchlist wakes; the SQL paper schedule opt-in is not a manual watchlist gate. Non-trading-day wakes can review the next verified session. Normal per-run model-budget, data, portfolio-binding and selection checks remain; this does not force trades or fabricate a trading session. Results and failures appear in native run history and SQL watchlist activity, not as SQL scheduled watchlist claims.
+
+## Nightly watchlist review and selection
+
+The native watchlist job reviews **every pending setup**, not just new scanner candidates, against the latest completed exchange-session evidence and its original entry thesis. It can retain a setup, wait for an above-ceiling retest, suspend entry, retire a setup, or explicitly report unavailable review evidence. A missing scanner hit alone does not invalidate a carried setup: its completed daily bars and original thesis are reviewed separately. Missing/stale bars or a missing original thesis require `review_unavailable`, which blocks entry without deleting or renewing the setup.
+
+The final model response globally prioritizes retained actionable setups and new picks together. Saved `Rank`, entry trigger/ceiling, stop, quantity ceiling, thesis, setup key and first/last session remain unchanged for carried setups. `ReviewPriority` determines current execution order. Suspended and unavailable reviews are skipped even when their prices return to the entry band; `wait_for_retest` remains conditional on a fresh in-band completed candle and all existing cash, regime, risk and position limits. The review does not itself trade or continuously watch prices. Retiring a setup never closes an existing holding.
+
+New ideas still come from the exhaustive compact first pass and up to ten chart finalists. The same maximum USD 0.15 per-invocation budget covers both model calls; a pending-only review still reserves a budget and runs the final pass. Pending reviews are never truncated to make room for new ideas. If the complete pending evidence cannot fit, the run fails explicitly without publishing a partial review or automatically buying a model retry. A completely empty universe needs no paid call.
+
+The API validates one decision per exact saved setup and an exact, duplicate-free global priority list. Reservation, portfolio revision, evidence, session deadline and invocation fences protect submission. All decisions, priorities, new selections and the immutable review receipt commit under one portfolio lock. The receipt also stores the full ordered AI shortlist and the separately budget-limited chart-reviewed prefix, so notification formatting does not lose first-pass metadata. Replaying the exact completed submission returns its receipt; changing its payload or trying to reserve the same invocation again is rejected. Review reasons appear in Activity, the watchlist UI and a verified Telegram completion summary. Telegram failure does not roll back an already committed review and must not trigger another model call.
+
+This workflow uses the owner-chat managed identity with a native watchlist invocation. Explicit chat/Telegram additions, unpublished previews and standalone lane workers retain their existing behavior; they do not silently acquire authority to review/rewrite pending setups.
+
+**Schema-first rollout:** publish the DACPAC adding the watchlist review columns and `portfolio.WatchlistReviewRuns`, then deploy the matching API/UI, then the matching gateway runner. Do not start a parallel nightly worker or enable an old API against a new review runner. These repository changes do not deploy themselves or replay prior jobs.
+
+Use the isolated database scope rather than a full-model deployment, which may contain unrelated drift:
+
+```powershell
+.\deploy\deploy-database.ps1 -UseEntra -NightlyReviewOnly -ReportOnly -ReportPath <fresh-preview.xml>
+# Inspect the complete .sql next to the report; use its printed SHA-256 below.
+.\deploy\deploy-database.ps1 -UseEntra -NightlyReviewOnly -ReportPath <fresh-publish.xml> -ApprovedScriptHash <reviewed-sha256>
+.\deploy\deploy-api.ps1
+.\deploy\deploy-claw.ps1
+```
+
+The database scope accepts only the complete seven-operation upgrade or a no-op, rejects report alerts and partial/unrelated changes, and requires the complete generated SQL to match the reviewed hash before publishing. It disables table recreation, dropping unrelated objects, seeds and pre/post-deployment scripts. Use another fresh preview afterward to verify a no-op. A gateway replacement may require browser re-pairing.
 
 These paper triggers are open+30 / close−30 for **regular sessions**. The US timezone follows daylight saving automatically. Fixed cron does not skip exchange holidays or move the afternoon trigger on an early-close day: a closed market returns `market_closed` without trading writes. There is no extra early-close wake, by design. Native catch-up is off by default; turning it on can dispatch overdue native jobs, but cannot fabricate historical fills.
 
@@ -19,9 +45,25 @@ These paper triggers are open+30 / close−30 for **regular sessions**. The US t
 
 Native paper calls carry the SQL schedule version read before dispatch. The API checks that the setting is still enabled at that exact version both before collecting candles and inside the locked fill transaction. Disabling or changing the schedule cannot turn a refused slot claim into an unfenced automatic evaluation. Direct owner chat/Telegram paper commands omit this native guard and remain usable when unattended scheduling is off.
 
+### India paper candle fallback
+
+India paper runs first use the portfolio owner's saved Zerodha session. Without an explicit fallback opt-in, an expired or unavailable session blocks both scheduled slots. After owner approval, set the API App Service setting `Portfolios__AllowYahooFills=true` to allow the existing Yahoo completed five-minute candle adapter when Zerodha requires login, denies quote access, or is unavailable. This setting also permits Yahoo paper marks for US portfolios; it does not place broker orders or change the owner's broker session.
+
+```powershell
+az webapp config appsettings set --resource-group market-edge-dr-rg-01 --name market-edge-dr-api-01 --settings Portfolios__AllowYahooFills=true --output none
+```
+
+The fallback still requires the exact completed candle, valid prices, the verified session and normal paper risk checks. Missing or unverifiable Yahoo data remains a failure, not a stale-price fill. Do not replay a failed claimed slot after changing the setting; inspect receipts and let the next normal trigger run.
+
 **Paper completion and Telegram:** a native paper run delivers its committed outbox summary through the API's existing encrypted bot credential; it does not require the retired standalone Telegram listener. This honors the enabled, verified topic and **trade notifications** setting, including summaries of no-action runs. Saving an outbound-only topic does not enable scheduled notifications. Multipart summaries retain their committed snapshot and delivery IDs; replays never resend confirmed or uncertain parts. Changes to the bot or topic cancel the old destination rather than rerouting portfolio data.
 
 Native paper run history includes the JSON receipt on stdout, with `telegram.status` and `telegram.sent`. `claw schedule: Us morning succeeded` describes the paper evaluation only, not a Telegram acknowledgement. `telegram.sent: true` confirms all message parts. Disabled notifications are reported explicitly without changing execution success. Unconfirmed delivery makes the native command report an error **after** recording a successful paper evaluation; inspect Telegram deliveries and Activity, and retry only the message, never the paper tick to recover a missing notification. Old receipts without delivery metadata remain unconfirmed and are not rebroadcast automatically.
+
+For an explicit message-only recovery, the bound gateway may call
+`POST /api/portfolios/{id}/agent/paper-notifications/{runId}/deliver` without inputs.
+This sends only the existing saved snapshot through its original verified binding.
+It does not rerun paper evaluation, renew model budget or change a stored trading receipt.
+Already-sent or uncertain parts are never resent automatically.
 
 In either paired market chat, `Dry run schedule` **only reads** the upcoming verified SQL windows: it does not claim, call Foundry, trade, or send Telegram, and is not a preview of edited native cron expressions. The signed-in owner's **Settings → Unattended Swing schedule** shows claimed verified-window attempts separately. Native paper runs outside those windows are recorded in native run history and SQL paper receipts, not as scheduled slot claims. Disabling a book prevents native paper dispatches and new claims; it does not block direct manual commands. The gateway uses its existing API managed identity and Foundry credential; pairing and Telegram are not scheduler credentials.
 
@@ -71,7 +113,8 @@ The owner response also includes `recent`, the latest 20 **claimed** job attempt
 * `calendar_unavailable`: no next verified opportunity in the reported horizon. Check verified sessions; do not fabricate trading days.
 * `no_worker_claim`: the host missed a window. Verify process uptime, clock, market/portfolio binding and app grant.
 * `worker_interrupted_or_unconfirmed`: the claim expired or settings changed before confirmation. Inspect actual paper receipts or budget history, then resume at the next window.
-* `market_data_unavailable` / `swing_blocked`: inspect the bound portfolio's candle source, authorization and paper activity. Some other actions may have committed; do not repeat the run.
+* `market_data_unavailable`: inspect the bound portfolio's candle source and paper activity. Native stderr preserves the API status and an allowlisted reason, such as `relogin-required`, `quote-permission-denied`, `no_fresh_candles` or `yahoo_candle_unavailable`. Renew the owner's Zerodha session or use the explicitly approved fallback above. Some other actions may have committed; do not repeat the run.
+* `auth_unavailable` / `api_unavailable` / `invalid_receipt` / `swing_blocked`: inspect the native stderr diagnostic, workload authorization and API health. Unknown API response bodies are not printed. These remain failures and are never automatically retried.
 * `budget_blocked` / `provider_unavailable` / `planner_blocked`: check the planning grant, existing reservation, provider configuration, eligible next-session evidence and calendar. Never automatically force a preview or reset the reservation.
 
 **Offline verification:** `cargo test --locked --offline --bin marketedge-swing-shadow schedule::` runs the worker against a mock clock/API/runner. `SwingScheduleSqlTests` uses only a newly provisioned `MarketEdge_PortfolioSmoke_*` local SQL fixture with `MARKETEDGE_PORTFOLIO_TEST_DATABASE` explicitly set. Neither test sends Telegram messages, runs a real paid inference or activates a service.

@@ -336,12 +336,15 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
                join t in db.Set<SwingEntryThesis>() on new { item.PortfolioId, item.PlanId, item.Ticker, WatchItemId = item.Id }
                    equals new { t.PortfolioId, t.PlanId, t.Ticker, t.WatchItemId } into theses
                from thesis in theses.DefaultIfEmpty()
-               where item.PortfolioId == row.Id && (item.PlanId == plan.Id || item.Status == "active")
-               orderby item.Status == "active" descending, item.Rank, item.PlanId == plan.Id descending, item.FirstSession, item.Ticker
+               where item.PortfolioId == row.Id && (item.PlanId == plan.Id || item.Status == "active"
+                   || item.ReviewedForSession == plan.TargetSession)
+               orderby item.Status == "active" descending, item.ReviewPriority ?? item.Rank,
+                   item.PlanId == plan.Id descending, item.FirstSession, item.Ticker
                select new
                {
                    item.Id, item.Ticker, item.Rank, item.Confidence, item.Reason, plan.TargetSession,
                    item.FirstSession, item.LastSession, item.Status, item.Trigger, item.MaxEntry, item.Stop, item.MaxQuantity,
+                   item.ReviewState, item.ReviewPriority, item.ReviewedForSession, item.ReviewedAt, item.ReviewReason,
                    EntryThesis = thesis == null ? null : new PortfolioEntryThesis(thesis.Setup, thesis.Confirmation,
                        thesis.Invalidation, thesis.PriorityRationale),
                    Replacement = item.PlanId != plan.Id || thesis == null || thesis.ReplacementPositionId == null ? null :

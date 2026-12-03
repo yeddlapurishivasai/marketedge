@@ -3,6 +3,55 @@ use chrono::NaiveDate;
 use serde_json::Value;
 use crate::planner::RunSummary;
 
+async fn paper_response(response: Response, portfolio: Uuid) -> Result<Value, ApiError> {
+    const ACTION: &str = "manual-paper-run";
+    let status = response.status();
+    if !status.is_success() {
+        #[derive(Deserialize)]
+        struct Problem {
+            title: String,
+        }
+        let expected: &[(&str, &str)] = match status {
+            StatusCode::CONFLICT => &[
+                ("relogin-required", "relogin-required"),
+                ("broker-session-changed", "broker-session-changed"),
+                ("No permitted fresh completed candles. No paper evaluation submitted.", "no_fresh_candles"),
+                ("Native paper schedule changed or was disabled.", "native_schedule_changed"),
+                ("Scheduled job is disabled, expired, changed, or not bound to this principal.", "schedule_fence_rejected"),
+                ("Scheduled evaluation does not match the current candle.", "scheduled_candle_mismatch"),
+                ("Evaluation window elapsed. No paper evaluation submitted.", "window_elapsed"),
+                ("Session or evaluation window elapsed before the run completed.", "window_elapsed"),
+                ("not-current-candle", "window_elapsed"),
+            ],
+            StatusCode::FORBIDDEN => &[("quote-permission-denied", "quote-permission-denied")],
+            StatusCode::SERVICE_UNAVAILABLE => &[
+                ("provider-unavailable", "provider-unavailable"),
+                ("broker-not-configured", "broker-not-configured"),
+                ("broker-credential-unavailable", "broker-credential-unavailable"),
+                ("Yahoo five-minute candle unavailable.", "yahoo_candle_unavailable"),
+                ("Yahoo five-minute candle could not be verified.", "yahoo_candle_unavailable"),
+                ("Paper candle collection timed out. No evaluation submitted.", "candle_collection_timeout"),
+            ],
+            _ => &[],
+        };
+        let code = bounded_json::<Problem>(response, ACTION, 8 * 1024)
+            .await
+            .ok()
+            .and_then(|problem| expected.iter().find(|(title, _)| *title == problem.title))
+            .map(|(_, code)| *code);
+        return Err(code.map_or(ApiError::Status(ACTION, status), |code| {
+            ApiError::PaperProblem(status, code)
+        }));
+    }
+    let result: Value = bounded_json(response, ACTION, 128 * 1024).await?;
+    match result["status"].as_str() {
+        Some("processed" | "already_processed") if result["runId"].as_str().and_then(parse_uuid).is_some()
+            && result["actions"].is_array() && result["revision"].as_i64().is_some_and(|r| r > 0) => Ok(result),
+        Some("market_closed") if result["tradingWrites"] == 0 && result["portfolioId"] == serde_json::json!(portfolio) => Ok(result),
+        _ => Err(ApiError::Body(ACTION)),
+    }
+}
+
 fn watchlist_request(
     request_id: Uuid,
     proposal: Option<Uuid>,
@@ -69,6 +118,79 @@ mod run_summary_tests {
     }
 }
 
+#[cfg(test)]
+mod paper_run_tests {
+    use super::*;
+    use crate::auth::mock;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn failures_preserve_only_status_matched_allowlisted_reasons() {
+        let cases = [
+            (409, json!({"title":"relogin-required","detail":"private-detail"}).to_string(), Some("relogin-required")),
+            (409, json!({"title":"No permitted fresh completed candles. No paper evaluation submitted."}).to_string(), Some("no_fresh_candles")),
+            (409, json!({"title":"Native paper schedule changed or was disabled."}).to_string(), Some("native_schedule_changed")),
+            (403, json!({"title":"quote-permission-denied"}).to_string(), Some("quote-permission-denied")),
+            (503, json!({"title":"broker-not-configured"}).to_string(), Some("broker-not-configured")),
+            (503, json!({"title":"Yahoo five-minute candle unavailable."}).to_string(), Some("yahoo_candle_unavailable")),
+            (503, json!({"title":"Paper candle collection timed out. No evaluation submitted."}).to_string(), Some("candle_collection_timeout")),
+            (403, json!({"title":"relogin-required","detail":"private-detail"}).to_string(), None),
+            (409, json!({"title":"private-detail","detail":"relogin-required"}).to_string(), None),
+            (409, json!({"title":"RELOGIN-REQUIRED"}).to_string(), None),
+            (503, "private-detail".into(), None),
+            (409, json!({"title":"relogin-required","detail":"x".repeat(8192)}).to_string(), None),
+            (401, "private-detail".into(), None),
+            (302, "private-detail".into(), None),
+        ];
+        let mut responses = cases.clone().into_iter();
+        let http = mock::server(move |_| {
+            let (status, body, _) = responses.next().unwrap();
+            (status, "Location: /must-not-follow\r\n".into(), body)
+        }).await;
+        let client = isolated_http().unwrap();
+        for (status, _, reason) in &cases {
+            let response = client.post(http.base.clone()).send().await.unwrap();
+            let error = paper_response(response, Uuid::from_u128(42)).await.unwrap_err();
+            assert!(error.to_string().contains(&format!("HTTP {status}")));
+            assert!(!error.to_string().contains("private-detail"));
+            match (error, reason) {
+                (ApiError::PaperProblem(actual, code), Some(reason)) => {
+                    assert_eq!(actual.as_u16(), *status);
+                    assert_eq!(code, *reason);
+                }
+                (ApiError::Status("manual-paper-run", actual), None) => assert_eq!(actual.as_u16(), *status),
+                (error, reason) => panic!("unexpected diagnostic {error} for {reason:?}"),
+            }
+        }
+        assert_eq!(http.received.lock().unwrap().len(), cases.len());
+    }
+
+    #[tokio::test]
+    async fn success_still_requires_a_verified_receipt_or_bound_closed_market() {
+        let portfolio = Uuid::from_u128(42);
+        let receipt = json!({"status":"processed","runId":Uuid::from_u128(1),"actions":[],"revision":2});
+        let mut replay = receipt.clone();
+        replay["status"] = json!("already_processed");
+        let cases = [
+            (receipt, true),
+            (replay, true),
+            (json!({"status":"market_closed","portfolioId":portfolio,"tradingWrites":0}), true),
+            (json!({"status":"market_closed","portfolioId":Uuid::from_u128(99),"tradingWrites":0}), false),
+            (json!({"status":"market_closed","portfolioId":portfolio,"tradingWrites":1}), false),
+            (json!({"status":"processed","runId":Uuid::nil(),"actions":[],"revision":2}), false),
+            (json!({"status":"processed","runId":Uuid::from_u128(1),"actions":[],"revision":0}), false),
+            (json!({"status":"processed","runId":Uuid::from_u128(1),"revision":2}), false),
+        ];
+        let mut responses = cases.clone().into_iter();
+        let http = mock::server(move |_| (200, String::new(), responses.next().unwrap().0.to_string())).await;
+        let client = isolated_http().unwrap();
+        for (_, valid) in cases {
+            let response = client.post(http.base.clone()).send().await.unwrap();
+            assert_eq!(paper_response(response, portfolio).await.is_ok(), valid);
+        }
+    }
+}
+
 impl ApiClient {
     pub(crate) fn is_chat_identity(&self) -> bool {
         matches!(self.credentials, Credentials::AcaPlanner(_)) && self.purpose == Purpose::General
@@ -96,13 +218,7 @@ impl ApiClient {
             request.header("X-MarketEdge-Native-Schedule-Version", version.to_string())
         } else { request };
         let response = request.timeout(Duration::from_secs(85)).send().await.map_err(|_| ApiError::Transport(ACTION))?;
-        let result: Value = json_body(response, ACTION, 128 * 1024).await?;
-        match result["status"].as_str() {
-            Some("processed" | "already_processed") if result["runId"].as_str().and_then(parse_uuid).is_some()
-                && result["actions"].is_array() && result["revision"].as_i64().is_some_and(|r| r > 0) => Ok(result),
-            Some("market_closed") if result["tradingWrites"] == 0 && result["portfolioId"] == serde_json::json!(self.portfolio) => Ok(result),
-            _ => Err(ApiError::Body(ACTION)),
-        }
+        paper_response(response, self.portfolio).await
     }
 
     pub(crate) async fn send_telegram_watchlist(&self, proposal: Option<Uuid>) -> Result<Value, ApiError> {
@@ -171,6 +287,37 @@ impl ApiClient {
         } else {
             Err(ApiError::Configuration("planning credential required"))
         }
+    }
+
+    fn review_only(&self) -> Result<(), ApiError> {
+        self.planner_only()?;
+        if self.schedule_job.is_some() || self.watchlist_run.is_none_or(|id| id.is_nil()) {
+            return Err(ApiError::Configuration("native watchlist invocation required"));
+        }
+        if self.is_chat_identity() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if self.base.host_str() == Some("127.0.0.1")
+            && matches!(&self.credentials, Credentials::Secret { client_id, secret, .. }
+                if *client_id == Uuid::from_u128(123) && secret == "mock-secret")
+        {
+            return Ok(());
+        }
+        Err(ApiError::Configuration("owner chat managed identity required"))
+    }
+
+    pub(crate) async fn review_get(&self) -> Result<Value, ApiError> {
+        self.review_only()?;
+        self.get("watchlist-review/screen").await
+    }
+
+    pub(crate) async fn review_post(&self, action: &'static str, body: &Value) -> Result<Value, ApiError> {
+        self.review_only()?;
+        if !matches!(action, "watchlist-review/reserve" | "watchlist-review/context" | "watchlist-review/submit") {
+            return Err(ApiError::Configuration("not a watchlist review route"));
+        }
+        json_body(self.post_response(action, body).await?, action, RESPONSE_BYTES).await
     }
 
     pub(crate) async fn screen(&self, day: Option<NaiveDate>) -> Result<Value, ApiError> {
