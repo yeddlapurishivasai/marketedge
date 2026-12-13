@@ -15,6 +15,7 @@ import { PortfolioHistory, PortfolioMetrics } from './PortfolioHistory';
 import { PortfolioScheduleSettings } from './PortfolioScheduleSettings';
 import { PortfolioCalendarSettings } from './PortfolioCalendarSettings';
 import { PortfolioTelegramSettings } from './PortfolioTelegramSettings';
+import { PortfolioSettingsNavigation } from './PortfolioSettingsNavigation';
 import './PortfoliosPage.css';
 import './PortfolioOperations.css';
 
@@ -288,7 +289,7 @@ function SettingsForm({ portfolio, disabled, submit }: {
   }
 
   return <section className="card portfolio-panel" aria-labelledby="portfolio-settings">
-    <h2 id="portfolio-settings">Settings</h2>
+    <h2 id="portfolio-settings">Portfolio details</h2>
     <p className="portfolio-muted">Market and currency cannot be changed after creation.</p>
     <form onSubmit={onSubmit}>
       <fieldset className="portfolio-fields" disabled={disabled}>
@@ -565,30 +566,53 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
           label: 'Cancel close request', write: () => cancelPortfolioCommand(id, command.id), success: 'Close request cancelled.',
         }); }}
       />}
-      {tab === 'settings' && (portfolio.archived ? <section className="card portfolio-panel">
-        <h2>Settings</h2><p className="portfolio-muted">This portfolio is archived and read-only.</p>
-        <p className="portfolio-instructions">{portfolio.instructions}</p>
-      </section> : <>
-          <SettingsForm key={JSON.stringify([portfolio.name, portfolio.instructions, portfolio.modelAlias, portfolio.maxPositionAllocationPct])}
-            portfolio={portfolio} disabled={disabled || settingsConflict}
-            submit={data => { void mutate(() => savePortfolioSettings(id, data), 'Settings saved.', { settings: true }); }} />
-        {portfolio.strategy === 'long_swing' && <PortfolioCalendarSettings key={id} id={id} market={portfolio.market}
-          disabled={disabled} onExtended={() => setCalendarVersion(value => value + 1)} />}
-        {portfolio.strategy === 'long_swing' && <PortfolioScheduleSettings key={`${id}:${calendarVersion}`} id={id} market={portfolio.market} disabled={disabled} />}
-        {portfolio.strategy === 'long_swing' && <PortfolioTelegramSettings key={id} id={id} market={portfolio.market} disabled={disabled} />}
-        <section className="card portfolio-panel portfolio-archive" aria-labelledby="portfolio-archive">
+      {tab === 'settings' && <div className="portfolio-settings-layout">
+        <header className="portfolio-settings-intro">
           <div>
-            <h2 id="portfolio-archive">Archive portfolio</h2>
-            <p className="portfolio-muted">{hasOpenPositions
-              ? 'Close or void open positions before archiving.' : 'Archive this simulation and make it read-only.'}</p>
+            <p className="portfolio-kicker">Claw portfolio</p>
+            <h2>Settings</h2>
+            <p className="portfolio-muted">Manage this simulation’s details, operations, and notifications. Some setup, including market calendars and the Telegram bot, is shared.</p>
           </div>
-          <button type="button" className="btn btn-danger" disabled={disabled || hasOpenPositions} onClick={() => {
-            setError('');
-            setConfirmation({ title: `Archive ${portfolio.name}?`, detail: 'Its history will remain accessible, but the portfolio will no longer be editable.',
-              label: 'Archive portfolio', danger: true, write: () => archivePortfolio(id), success: 'Claw portfolio archived.', refreshList: true });
-          }}>Archive portfolio</button>
-        </section>
-      </>)}
+          {portfolio.archived && <span className="portfolio-settings-readonly">Read-only</span>}
+        </header>
+        {!portfolio.archived && <PortfolioSettingsNavigation showSwingSections={portfolio.strategy === 'long_swing'} />}
+        {portfolio.archived ? <section className="card portfolio-panel portfolio-settings-archived">
+          <h2>Archived portfolio</h2>
+          <p className="portfolio-muted">This portfolio is read-only. Its history remains available in the other tabs.</p>
+          <h3>Watchlist preferences</h3>
+          <p className="portfolio-instructions">{portfolio.instructions || 'No watchlist preferences saved.'}</p>
+        </section> : <>
+          <div id="portfolio-basics-settings" className="portfolio-settings-anchor">
+            <SettingsForm key={JSON.stringify([portfolio.name, portfolio.instructions, portfolio.modelAlias, portfolio.maxPositionAllocationPct])}
+              portfolio={portfolio} disabled={disabled || settingsConflict}
+              submit={data => { void mutate(() => savePortfolioSettings(id, data), 'Settings saved.', { settings: true }); }} />
+          </div>
+          {portfolio.strategy === 'long_swing' && <div id="portfolio-calendar-settings" className="portfolio-settings-anchor">
+            <PortfolioCalendarSettings key={id} id={id} market={portfolio.market}
+              disabled={disabled} onExtended={() => setCalendarVersion(value => value + 1)} />
+          </div>}
+          {portfolio.strategy === 'long_swing' && <div id="portfolio-schedule-settings" className="portfolio-settings-anchor">
+            <PortfolioScheduleSettings key={`${id}:${calendarVersion}`} id={id} market={portfolio.market} disabled={disabled} />
+          </div>}
+          <div id="portfolio-telegram-settings" className="portfolio-settings-anchor">
+            <PortfolioTelegramSettings key={id} id={id} market={portfolio.market} disabled={disabled} />
+          </div>
+          <div id="portfolio-archive-settings" className="portfolio-settings-anchor portfolio-settings-archive">
+            <section className="card portfolio-panel portfolio-archive" aria-labelledby="portfolio-archive">
+              <div>
+                <h2 id="portfolio-archive">Archive portfolio</h2>
+                <p className="portfolio-muted">{hasOpenPositions
+                  ? 'Close or void open positions before archiving.' : 'Archive this simulation and make it read-only.'}</p>
+              </div>
+              <button type="button" className="btn btn-danger" disabled={disabled || hasOpenPositions} onClick={() => {
+                setError('');
+                setConfirmation({ title: `Archive ${portfolio.name}?`, detail: 'Its history will remain accessible, but the portfolio will no longer be editable.',
+                  label: 'Archive portfolio', danger: true, write: () => archivePortfolio(id), success: 'Claw portfolio archived.', refreshList: true });
+              }}>Archive portfolio</button>
+            </section>
+          </div>
+        </>}
+      </div>}
       </PortfolioTabs>
       {closingPaper && !portfolio.archived && <PaperCloseDialog position={closingPaper} currency={portfolio.currency}
         busy={disabled} error={error} onClose={() => { setClosingPaper(null); setError(''); }}
