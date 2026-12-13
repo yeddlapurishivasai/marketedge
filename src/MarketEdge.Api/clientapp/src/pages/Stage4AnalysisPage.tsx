@@ -17,7 +17,7 @@ import { stage4Qualification, stage4RunScope, validIsoWeek, weakestFirst } from 
 import { ThemeContext } from '../theme';
 import { AnalysisOverviewCharts } from '../components/AnalysisOverviewCharts';
 import { QuadrantChart } from './AnalysisPage';
-import { PriceChart } from './StockLookupPage';
+import { PriceChart, StockLookupModal } from './StockLookupPage';
 import './Stage4AnalysisPage.css';
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -37,9 +37,10 @@ interface Snapshot {
 
 type StockSort = { key: keyof Stage4Result; direction: 'asc' | 'desc' } | null;
 
-function StockTable({ rows, market, onChart, ranked = false, sort, onSort }: {
+function StockTable({ rows, market, onChart, onLookup, ranked = false, sort, onSort }: {
   rows: Stage4Result[]; market: Market;
   onChart: (stock: Stage4Result) => void;
+  onLookup: (symbol: string) => void;
   ranked?: boolean; sort?: StockSort; onSort?: (key: keyof Stage4Result) => void;
 }) {
   const sorted = sort ? [...rows].sort((a, b) => {
@@ -69,7 +70,7 @@ function StockTable({ rows, market, onChart, ranked = false, sort, onSort }: {
     {sorted.map((s, index) => <tr key={s.id || s.symbol}>
       {ranked && <td>{index + 1}</td>}
       <td><button className="stage4-chart-button" aria-label={`Price chart for ${s.symbol}`} onClick={() => onChart(s)}><BarChart3 size={14} /></button></td>
-      <td className="cell-symbol"><Link className="stock-link" to={`/${market}/lookup/${encodeURIComponent(s.symbol)}`} target="_blank" rel="noopener noreferrer" title={`Open current lookup for ${s.symbol} in a separate tab (not the Stage 4 snapshot)`}>{s.symbol}</Link></td>
+      <td className="cell-symbol"><button className="stock-link" onClick={() => onLookup(s.symbol)} title={`Open current lookup for ${s.symbol} (not the Stage 4 snapshot)`}>{s.symbol}</button></td>
       <td title={s.companyName}>{s.companyName?.length > 30 ? `${s.companyName.slice(0, 27)}...` : s.companyName}</td>
       <td className="cell-muted">{s.sectorName}</td>
       <td>{formatPrice(s.closePrice, market)}</td>
@@ -160,6 +161,7 @@ function Stage4Workspace({ market }: { market: Market }) {
   const [topSort, setTopSort] = useState<StockSort>({ key: 'rsScore', direction: 'asc' });
   const [stockSort, setStockSort] = useState<StockSort>({ key: 'rsScore', direction: 'asc' });
   const [chart, setChart] = useState<Stage4Result | null>(null);
+  const [lookupSymbol, setLookupSymbol] = useState<string | null>(null);
   const key = `${selected}:${refresh}`;
   const current = snapshot?.key === key ? snapshot : null;
   const summary = current?.summary;
@@ -342,7 +344,7 @@ function Stage4Workspace({ market }: { market: Market }) {
     {summary && tab === 'overview' && <AnalysisOverviewCharts stage={4} sectors={barData} history={lineData} />}
     {summary && tab === 'top25' && <>
       <p className="cell-muted">Weakest 25 · {summary.weekNumber}. Mansfield RS ascending, momentum ascending, then symbol. Lower / more-negative RS means weaker benchmark-relative performance.</p>
-      <StockTable rows={top25} market={market} onChart={setChart} ranked sort={topSort} onSort={key => setTopSort(sort => cycleSort(sort, key))} />
+      <StockTable rows={top25} market={market} onChart={setChart} onLookup={setLookupSymbol} ranked sort={topSort} onSort={key => setTopSort(sort => cycleSort(sort, key))} />
     </>}
 
     {summary && tab === 'stocks' && <>
@@ -360,7 +362,7 @@ function Stage4Workspace({ market }: { market: Market }) {
         <button className="btn btn-outline btn-sm" onClick={() => { setClassification(''); setSectorId(''); setMinCap(''); setQuadrant(''); setAdClass(''); setOutcome('stage4'); }}>Reset filters</button>
       </section>
       <p>{visible.length} outcomes · run #{summary.runId} · {summary.weekNumber} · {summary.scope} scope. Filters do not change the stored snapshot or summary counts.</p>
-      <StockTable rows={visible} market={market} onChart={setChart} sort={stockSort} onSort={key => setStockSort(sort => cycleSort(sort, key))} />
+      <StockTable rows={visible} market={market} onChart={setChart} onLookup={setLookupSymbol} sort={stockSort} onSort={key => setStockSort(sort => cycleSort(sort, key))} />
     </>}
 
     {summary && tab === 'sectors' && <section>
@@ -414,6 +416,7 @@ function Stage4Workspace({ market }: { market: Market }) {
       </tbody></table></div>}
     </section>}
     {chart && <SnapshotChart key={`${chart.runId}:${chart.symbol}`} market={market} stock={chart} onClose={() => setChart(null)} />}
+    {lookupSymbol && <StockLookupModal market={market} symbol={lookupSymbol} onClose={() => setLookupSymbol(null)} />}
   </main>;
 }
 

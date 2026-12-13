@@ -96,10 +96,10 @@ Catalog F&O flags, sector assignments, and market caps are captured when a
 run starts. They are **not historical derivatives-universe or fundamental
 snapshots**. A historical price-as-of run is not a survivorship-free backtest.
 
-Symbol links open the existing **current** stock lookup in a separate tab,
-not a historical lookup snapshot or an embedded Stage 4 fundamentals/setup
-panel. The Stage 4 feature does not fetch squeeze, fundamental-score, or
-global RS-rating extras. The chart button shows stored daily bars bounded by the
+Clicking a stock symbol opens the same **current** stock lookup popup as Stage 2,
+not a historical lookup snapshot. The lookup can show current stock details and
+related data; they are not Stage 4 snapshot indicators. Stage 4 analysis itself
+does not fetch squeeze, fundamental-score, or global RS-rating extras. The chart button shows stored daily bars bounded by the
 result's price-as-of date, without entry/pivot overlays; those bars may have
 been updated since analysis. Stored weekly indicators in the table are the
 analysis snapshot.
