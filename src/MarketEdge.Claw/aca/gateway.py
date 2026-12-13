@@ -77,7 +77,7 @@ model_provider = "custom.telegram"
 risk_profile = "{alias}"
 mcp_bundles = ["{server}"]
 skill_bundles = {json.dumps(skills)}
-cron_jobs = {json.dumps([market + "_watchlist", market + "_paper_morning", market + "_paper_afternoon"] if cron else [])}
+cron_jobs = {json.dumps([market + "_watchlist", market + "_paper"] if cron else [])}
 delegate_same_risk_profile = false
 [risk_profiles.{alias}]
 level = "supervised"
@@ -97,12 +97,10 @@ env = {{ MARKETEDGE_PAPER_MARKET = "{market}", MARKETEDGE_PAPER_PORTFOLIO_ID = "
 ''')
         if cron:
             jobs = [("watchlist", "watchlist", "0 22 * * *" if market == "india" else "0 5 * * *", "Asia/Kolkata"),
-                    ("paper_morning", "paper", "45 9 * * 1-5" if market == "india" else "0 10 * * 1-5",
-                     "Asia/Kolkata" if market == "india" else "America/New_York"),
-                    ("paper_afternoon", "paper", "0 15 * * 1-5" if market == "india" else "30 15 * * 1-5",
+                    ("paper", "paper", "*/5 9-15 * * 1-5" if market == "india" else "*/5 9-16 * * 1-5",
                      "Asia/Kolkata" if market == "india" else "America/New_York")]
             for job, lane, expr, timezone in jobs:
-                parts.append(f'\n[cron.{market}_{job}]\nname = "{market.upper()} {job} (fixed market time)"\n'
+                parts.append(f'\n[cron.{market}_{job}]\nname = "{market.upper()} {job} (recurring market check)"\n'
                              f'job_type = "shell"\ncommand = "marketedge-cron {market} {lane}"\n'
                              f'schedule = {{ kind = "cron", expr = "{expr}", tz = "{timezone}" }}\n')
     return "".join(parts)

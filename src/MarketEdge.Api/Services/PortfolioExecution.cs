@@ -7,11 +7,18 @@ namespace MarketEdge.Api.Services;
 
 public sealed partial class PortfolioService
 {
+    private static readonly TimeSpan FinalCandleGrace = TimeSpan.FromMinutes(5);
+
     private IQueryable<PortfolioExchangeSession> Calendar(PaperPortfolio row) =>
         db.Set<PortfolioExchangeSession>().AsNoTracking().Where(x => x.Market == row.Market);
 
     private Task<PortfolioExchangeSession?> OpenSessionAsync(PaperPortfolio row, DateTimeOffset now, CancellationToken ct) =>
         Calendar(row).SingleOrDefaultAsync(x => x.Open <= now && now < x.Close && x.VerifiedAt <= now, ct);
+
+    private Task<PortfolioExchangeSession?> PaperEvaluationSessionAsync(
+        PaperPortfolio row, DateTimeOffset now, CancellationToken ct) =>
+        Calendar(row).SingleOrDefaultAsync(x => x.VerifiedAt <= now
+            && (x.Open <= now && now < x.Close || x.Close <= now && now < x.Close.AddMinutes(5)), ct);
 
     private static void RequireLegacyMonitorStrategy(PaperPortfolio row)
     {
@@ -91,14 +98,14 @@ public sealed partial class PortfolioService
                 || (request.Slot == "close") != request.CommandId.HasValue
                 || (request.Slot == "intraday" && !request.WindowStart.HasValue))
                 throw Invalid("Invalid tick request, slot, or observations.");
-            var session = await OpenSessionAsync(row, now, ct) ?? throw Conflict("No verified open exchange session.");
+            var session = await PaperEvaluationSessionAsync(row, now, ct) ?? throw Conflict("No verified open exchange session.");
             var ticks = db.Set<PortfolioTick>().AsNoTracking().Where(x => x.PortfolioId == id);
             var byRequest = await ticks.SingleOrDefaultAsync(x => x.RequestId == request.RequestId, ct);
             DateTimeOffset? window = null;
             if (request.Slot != "close")
             {
                 var span = TimeSpan.FromMinutes(5);
-                var current = CurrentWindow(session, now);
+                var current = PaperEvaluationWindow(session, now);
                 var slotAt = request.Slot switch
                 {
                     "morning" => session.Open.AddMinutes(30),
@@ -106,7 +113,8 @@ public sealed partial class PortfolioService
                     _ => (DateTimeOffset?)null
                 };
                 window = request.WindowStart ?? slotAt;
-                if (window is null || window <= session.Open || window >= session.Close
+                if (window is null || window <= session.Open || window > session.Close
+                    || window == session.Close && (now < session.Close || now >= session.Close.Add(FinalCandleGrace))
                     || (window.Value - session.Open).Ticks % span.Ticks != 0
                     || (slotAt.HasValue && slotAt != window))
                     throw Conflict("Invalid evaluation window for this session.");
@@ -224,7 +232,8 @@ public sealed partial class PortfolioService
             db.Add(new PortfolioTick(id, request.RequestId, session.Date, request.Slot, now, window, JsonSerializer.Serialize(result)));
             // Evidence and notification snapshot reads must finish in the same candle.
             var finished = clock.GetUtcNow();
-            if (finished < now || finished >= session.Close || (window.HasValue && CurrentWindow(session, finished) != window))
+            var deadline = window == session.Close ? session.Close.Add(FinalCandleGrace) : session.Close;
+            if (finished < now || finished >= deadline || (window.HasValue && PaperEvaluationWindow(session, finished) != window))
                 throw Conflict("Session or evaluation window elapsed before the run completed.");
             return result;
         }, ct);
@@ -242,6 +251,9 @@ public sealed partial class PortfolioService
         var elapsed = (now - session.Open).Ticks;
         return session.Open.AddTicks(elapsed - elapsed % TimeSpan.FromMinutes(5).Ticks);
     }
+
+    private static DateTimeOffset PaperEvaluationWindow(PortfolioExchangeSession session, DateTimeOffset now) =>
+        CurrentWindow(session, now < session.Close ? now : session.Close);
 
     private async Task EnterPositionsAsync(PaperPortfolio row, PortfolioActor actor, PortfolioExchangeSession session, Guid request,
         List<PortfolioPosition> positions, Dictionary<string, PortfolioObservedPrice> observations,
@@ -360,7 +372,8 @@ public sealed partial class PortfolioService
                 Skip(quote.Price < item.Trigger ? "below_entry_band" : "outside_entry_band", item.Ticker, quote.Price);
                 continue;
             }
-            var quantity = EntryQuantity(cash, equity, quote.Price, item.Stop, item.MaxQuantity);
+            var allocationPct = PositionAllocationPct(item.Confidence, regime, row.MaxPositionAllocationPct);
+            var quantity = EntryQuantity(cash, equity, quote.Price, item.Stop, item.MaxQuantity, allocationPct);
             var block = openCount >= SwingRotationPolicy.MaxOpenPositions ? "total_capacity"
                 : atRisk >= capacity ? "risk_capacity" : quantity == 0 ? "risk_or_cash_limit" : null;
             var newId = Guid.NewGuid();
@@ -382,7 +395,7 @@ public sealed partial class PortfolioService
                 var exitQuote = observations[nominee!.Ticker];
                 var exitFee = PortfolioStopRisk.FeePerShare(exitQuote.Price) * nominee.Quantity;
                 var proceeds = exitQuote.Price * nominee.Quantity - exitFee;
-                quantity = EntryQuantity(cash + proceeds, equity - exitFee, quote.Price, item.Stop, item.MaxQuantity);
+                quantity = EntryQuantity(cash + proceeds, equity - exitFee, quote.Price, item.Stop, item.MaxQuantity, allocationPct);
                 if (quantity == 0)
                 {
                     Skip("replacement_risk_or_cash_limit", item.Ticker);
@@ -410,7 +423,10 @@ public sealed partial class PortfolioService
             Mark(position, quote);
             var entryReason = replaced is not null ? "rotation_entry" : nominated ? "rotation_not_needed" : "within_entry_band";
             actions.Add(new("entry", entryReason, position.Ticker, position.Id, quantity, quote.Price,
-                Stop: item.Stop, RelatedPositionId: replaced?.Id, ReplacementReason: replaced is not null ? nomination!.ReplacementReason : null));
+                Stop: item.Stop, RelatedPositionId: replaced?.Id,
+                ReplacementReason: replaced is not null ? nomination!.ReplacementReason : null,
+                AllocationCapPct: allocationPct, AllocationPct: 100m * cost / equity,
+                PlannedRiskPct: 100m * PortfolioStopRisk.Amount(cost, quantity, item.Stop) / equity));
             db.Add(position);
             if (planTheses.TryGetValue((item.PlanId, item.Ticker), out var thesis)) thesis.BindFill(position, item);
             db.Add(new PortfolioFill(Guid.NewGuid(), row.Id, position.Id, request, "buy", quantity, quote.Price,
@@ -446,16 +462,43 @@ public sealed partial class PortfolioService
         return SwingRotationPolicy.IsReviewEligible(holding, completed, mark.Price) ? null : "nominee_not_stalled";
     }
 
-    internal static int EntryQuantity(decimal cash, decimal equity, decimal price, decimal stop, int ceiling)
+    internal static decimal PositionAllocationPct(decimal confidence, string regime, int configuredMaximumPct)
     {
-        if (cash <= 0m || equity <= 0m || stop <= 0m || price <= stop || ceiling <= 0) return 0;
+        if (confidence is < 0m or > 100m) throw new ArgumentOutOfRangeException(nameof(confidence));
+        if (configuredMaximumPct is < 5 or > 20) throw new ArgumentOutOfRangeException(nameof(configuredMaximumPct));
+
+        var confidenceLimit = confidence switch
+        {
+            < 60m => 5m,
+            < 75m => 10m,
+            < 90m => 15m,
+            _ => 20m
+        };
+        var regimeLimit = regime switch
+        {
+            "risk_on" => 20m,
+            "selective_risk_on" => 15m,
+            "caution" or "mixed" => 10m,
+            _ => 0m
+        };
+        return Math.Min(configuredMaximumPct, Math.Min(confidenceLimit, regimeLimit));
+    }
+
+    internal static int EntryQuantity(decimal cash, decimal equity, decimal price, decimal stop, int ceiling,
+        decimal allocationPct = 20m)
+    {
+        if (allocationPct is < 0m or > 20m) throw new ArgumentOutOfRangeException(nameof(allocationPct));
+        if (cash <= 0m || equity <= 0m || stop <= 0m || price <= stop || ceiling <= 0 || allocationPct == 0m) return 0;
         var unit = price + PortfolioStopRisk.FeePerShare(price);
         var risk = PortfolioStopRisk.Amount(unit, 1, stop);
-        var cashCap = cash >= unit * ceiling ? ceiling : decimal.Floor(cash / unit);
+        var notionalBudget = equity * allocationPct / 100m;
+        var cashBudget = Math.Min(cash, notionalBudget);
+        var cashCap = cashBudget >= unit * ceiling ? ceiling : decimal.Floor(cashBudget / unit);
         var budget = equity * 0.02m;
         var riskCap = budget >= risk * ceiling ? ceiling : decimal.Floor(budget / risk);
         var units = (int)Math.Min(cashCap, riskCap);
-        return units > 0 && (units * risk > budget || units * unit > cash) ? units - 1 : units;
+        return units > 0 && (units * risk > budget || units * unit > cash || units * unit > notionalBudget)
+            ? units - 1 : units;
     }
 
     private async Task<decimal> ClosePositionAsync(PaperPortfolio row, PortfolioActor actor, PortfolioPosition position,

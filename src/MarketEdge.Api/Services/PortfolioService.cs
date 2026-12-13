@@ -35,12 +35,15 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         if (strategy is not ("long_swing" or "long_intraday" or "short_intraday" or "index_derivatives_intraday"))
             throw Invalid("Choose a supported portfolio strategy.");
         if (!Money(request.Capital) || request.Capital <= 0m) throw Invalid("Opening capital must be positive.");
+        var maxPositionAllocationPct = request.MaxPositionAllocationPct ?? 20;
+        if (maxPositionAllocationPct is < 5 or > 20)
+            throw Invalid("Maximum position allocation must be between 5% and 20%.");
         var now = clock.GetUtcNow();
         var row = new PaperPortfolio
         {
             Id = Guid.NewGuid(), OwnerId = owner.PrincipalId, TenantId = owner.TenantId,
             Name = Text(request.Name, 120, "Name"), Market = market, Currency = market == "india" ? "INR" : "USD",
-            CreatedAt = now, Strategy = strategy
+            CreatedAt = now, Strategy = strategy, MaxPositionAllocationPct = maxPositionAllocationPct
         };
         // Keep the legacy non-null database column populated without exposing scheduling in MarketEdge.
         var profile = Profile(row.Id, 1, request.Instructions, request.ModelAlias, new TimeOnly(19, 0), now);
@@ -78,7 +81,11 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         MutateAsync(owner, id, null, async (row, now) =>
         {
             Revision(row, request.Revision);
+            var maxPositionAllocationPct = request.MaxPositionAllocationPct ?? row.MaxPositionAllocationPct;
+            if (maxPositionAllocationPct is < 5 or > 20)
+                throw Invalid("Maximum position allocation must be between 5% and 20%.");
             row.Name = Text(request.Name, 120, "Name");
+            row.MaxPositionAllocationPct = maxPositionAllocationPct;
             var previous = await ReadProfileAsync(row, ct);
             var profile = Profile(id, row.ProfileVersion + 1, request.Instructions, request.ModelAlias, previous.NightlyTime, now);
             if (previous.Instructions != profile.Instructions || previous.ModelAlias != profile.ModelAlias)
@@ -86,7 +93,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
                 row.ProfileVersion = profile.Version;
                 db.Add(profile);
             }
-            Event(row, owner, "settings", "Portfolio settings updated.", now);
+            Event(row, owner, "settings", $"Portfolio settings updated; maximum position allocation {maxPositionAllocationPct}%.", now);
             Bump(row);
             await db.SaveChangesAsync(ct);
             return await SummaryAsync(row, ct);
@@ -310,7 +317,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         return new PortfolioSummary(row.Id, row.Name, row.Market, row.Currency, row.Strategy,
             row.Archived, row.Revision, CurrentPlanningPreferences(profile.Instructions), profile.ModelAlias,
             cash, contributed, equity, realized, row.LastRunAt, initial, swingStopRisk, agentReserve,
-            open.Any(x => x.Origin == "agent" && x.Direction == "short"));
+            open.Any(x => x.Origin == "agent" && x.Direction == "short"), row.MaxPositionAllocationPct);
     }
 
     private sealed record SelectionThesis(PortfolioEntryThesis EntryThesis, PortfolioReplacement? Replacement);

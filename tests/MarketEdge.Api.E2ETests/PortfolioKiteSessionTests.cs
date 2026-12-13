@@ -140,6 +140,15 @@ public sealed class PortfolioKiteSessionTests
         await SaveLogin(key, "replacement-session", now.AddHours(8).UtcDateTime);
         Assert.Equal(HttpStatusCode.OK, (await Read()).StatusCode);
         Assert.Equal(new[] { "morning-session", "replacement-session" }, provider.Tokens);
+        var close = window.AddMinutes(-30).AddHours(6);
+        fixture.Clock.Now = close.AddMinutes(4);
+        using (var final = await Read(end: close))
+        {
+            Assert.Equal(HttpStatusCode.OK, final.StatusCode);
+            Assert.Equal(close, (await final.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("observedAt").GetDateTimeOffset());
+        }
+        fixture.Clock.Now = now;
 
         role = PortfolioIdentity.Planning;
         Assert.Equal(HttpStatusCode.Forbidden, (await Read()).StatusCode);

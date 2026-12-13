@@ -28,8 +28,8 @@ public sealed partial class PortfolioService
         if (!ValidTicker(ticker) || !char.IsAsciiLetterOrDigit(ticker[0])) throw Invalid("Invalid NSE symbol.");
 
         var now = clock.GetUtcNow();
-        var session = await OpenSessionAsync(portfolio, now, ct);
-        if (session is null || windowEnd <= session.Open || windowEnd != CurrentWindow(session, now))
+        var session = await PaperEvaluationSessionAsync(portfolio, now, ct);
+        if (session is null || windowEnd <= session.Open || windowEnd != PaperEvaluationWindow(session, now))
             throw Conflict("not-current-candle");
 
         var held = await SwingPositions(portfolio).AsNoTracking()
@@ -79,7 +79,8 @@ public sealed partial class PortfolioService
         catch (KiteCandleException) { throw new PortfolioError(503, "provider-unavailable"); }
 
         var finished = clock.GetUtcNow();
-        if (finished < now || finished >= session.Close || windowEnd != CurrentWindow(session, finished))
+        var deadline = windowEnd == session.Close ? session.Close.AddMinutes(5) : session.Close;
+        if (finished < now || finished >= deadline || windowEnd != PaperEvaluationWindow(session, finished))
             throw Conflict("not-current-candle");
         if (connection.ExpiresAt <= finished.UtcDateTime) throw Conflict("relogin-required");
         return price.HasValue ? new(ticker, price.Value, windowEnd.ToUniversalTime(), "zerodha") : null;

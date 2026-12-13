@@ -57,8 +57,13 @@
     Isolates the pending-watchlist review columns and review receipt table. Preview first
     with -ReportOnly, then publish using the reviewed complete script's SHA-256.
 
+.PARAMETER PortfolioAllocationOnly
+    Isolates the Swing portfolio allocation-cap column and check constraint. Preview first
+    with -ReportOnly, then publish using the reviewed complete script's SHA-256.
+
 .PARAMETER ApprovedScriptHash
-    Required to publish -NightlyReviewOnly. Must match the complete generated SQL exactly.
+    Required to publish -NightlyReviewOnly or -PortfolioAllocationOnly. Must match the
+    complete generated SQL exactly.
 
 .PARAMETER Configuration
     Build configuration. Default: Release
@@ -100,6 +105,8 @@ param(
 
     [switch]$NightlyReviewOnly,
 
+    [switch]$PortfolioAllocationOnly,
+
     [ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ApprovedScriptHash,
 
     [switch]$SeedData,
@@ -135,19 +142,25 @@ if ($PortfolioOnly -and (-not $RequireAdditive -or -not $ReportPath)) {
 if ($SwingContextOnly -and (-not $ReportPath -or $PortfolioOnly -or $RequireAdditive)) {
     throw '-SwingContextOnly requires -ReportPath and cannot be combined with -PortfolioOnly or -RequireAdditive.'
 }
-$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly -or $TelegramSwingOnly
-if ($ApprovedScriptHash -and (-not $NightlyReviewOnly -or $ReportOnly)) {
-    throw '-ApprovedScriptHash is only valid when publishing -NightlyReviewOnly.'
+$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly -or
+    $TelegramSwingOnly -or $PortfolioAllocationOnly
+if ($ApprovedScriptHash -and ((-not $NightlyReviewOnly -and -not $PortfolioAllocationOnly) -or $ReportOnly)) {
+    throw '-ApprovedScriptHash is only valid when publishing an approved isolated schema scope.'
 }
 if ($strictPreview -or $NightlyReviewOnly) {
-    if ((-not $ReportOnly -and -not $NightlyReviewOnly) -or -not $ReportPath -or $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
-        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly, $TelegramSwingOnly, $NightlyReviewOnly) | Where-Object { $_ }).Count -ne 1) {
+    if ((-not $ReportOnly -and -not $NightlyReviewOnly -and -not $PortfolioAllocationOnly) -or -not $ReportPath -or
+        $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
+        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly, $TelegramSwingOnly,
+                $NightlyReviewOnly, $PortfolioAllocationOnly) | Where-Object { $_ }).Count -ne 1) {
         throw 'Choose one isolated scope with -ReportPath; legacy strict scopes also require -ReportOnly.'
     }
-    if ($NightlyReviewOnly -and -not $ReportOnly -and -not $ApprovedScriptHash) {
-        throw 'Preview -NightlyReviewOnly first, inspect the complete SQL, then provide -ApprovedScriptHash.'
+    if (($NightlyReviewOnly -or $PortfolioAllocationOnly) -and -not $ReportOnly -and -not $ApprovedScriptHash) {
+        throw 'Preview the isolated scope first, inspect the complete SQL, then provide -ApprovedScriptHash.'
     }
-    $localPattern = if ($WatchlistLifecycleOnly) { '^ME_WatchlistRehearsal_[a-f0-9]{32}$' } elseif ($SwingThesesOnly) { '^ME_ThesisRehearsal_[a-f0-9]{32}$' } else { '^ME_PositionsRehearsal_[a-f0-9]{32}$' }
+    $localPattern = if ($PortfolioAllocationOnly) { '^ME_AllocationRehearsal_[a-f0-9]{32}$' }
+        elseif ($WatchlistLifecycleOnly) { '^ME_WatchlistRehearsal_[a-f0-9]{32}$' }
+        elseif ($SwingThesesOnly) { '^ME_ThesisRehearsal_[a-f0-9]{32}$' }
+        else { '^ME_PositionsRehearsal_[a-f0-9]{32}$' }
     if ($PreviewTicketsOnly) { $localPattern = '^ME_TicketRehearsal_[a-f0-9]{32}$' }
     if ($TelegramSwingOnly) { $localPattern = '^ME_TelegramRehearsal_[a-f0-9]{32}$' }
     if ($NightlyReviewOnly) { $localPattern = '^ME_ReviewRehearsal_[a-f0-9]{32}$' }
@@ -215,18 +228,25 @@ try {
             if ($PreviewTicketsOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'PreviewTicketsOnly' }
             if ($TelegramSwingOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'TelegramSwingOnly' }
             if ($NightlyReviewOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'NightlyReviewOnly' }
+            if ($PortfolioAllocationOnly) { $packageScope = 'PortfolioAllocationOnly' }
             $baselineName = $baselineScope + $platform
             $packageName = $packageScope + $platform
         }
-        $baselineDir = Join-Path $DbProject "bin\$Configuration\$baselineName"
         $packageDir = Join-Path $DbProject "bin\$Configuration\$packageName"
-        $baseline = Join-Path $baselineDir "MarketEdge.$baselineName.dacpac"
-        dotnet build @buildArgs "/p:PortfolioSchemaScope=$baselineScope" "/p:IntermediateOutputPath=obj\$Configuration\$baselineName\" -o $baselineDir
-        if ($LASTEXITCODE -ne 0) { throw "Database baseline build failed: $baselineName." }
-        Copy-Item -LiteralPath (Join-Path $baselineDir 'MarketEdge.Database.dacpac') -Destination $baseline -Force
-        dotnet build @buildArgs "/p:PortfolioSchemaScope=$packageScope" "/p:PortfolioBaselineDacpac=$baseline" `
-            "/p:IntermediateOutputPath=obj\$Configuration\$packageName\" -o $packageDir
-        if ($LASTEXITCODE -ne 0) { throw "Scoped database build failed: $packageName." }
+        if ($PortfolioAllocationOnly) {
+            dotnet build @buildArgs "/p:PortfolioSchemaScope=$packageScope" `
+                "/p:IntermediateOutputPath=obj\$Configuration\$packageName\" -o $packageDir
+            if ($LASTEXITCODE -ne 0) { throw "Scoped database build failed: $packageName." }
+        } else {
+            $baselineDir = Join-Path $DbProject "bin\$Configuration\$baselineName"
+            $baseline = Join-Path $baselineDir "MarketEdge.$baselineName.dacpac"
+            dotnet build @buildArgs "/p:PortfolioSchemaScope=$baselineScope" "/p:IntermediateOutputPath=obj\$Configuration\$baselineName\" -o $baselineDir
+            if ($LASTEXITCODE -ne 0) { throw "Database baseline build failed: $baselineName." }
+            Copy-Item -LiteralPath (Join-Path $baselineDir 'MarketEdge.Database.dacpac') -Destination $baseline -Force
+            dotnet build @buildArgs "/p:PortfolioSchemaScope=$packageScope" "/p:PortfolioBaselineDacpac=$baseline" `
+                "/p:IntermediateOutputPath=obj\$Configuration\$packageName\" -o $packageDir
+            if ($LASTEXITCODE -ne 0) { throw "Scoped database build failed: $packageName." }
+        }
         $DacpacPath = Join-Path $packageDir 'MarketEdge.Database.dacpac'
     } else {
         dotnet build @buildArgs
@@ -302,6 +322,42 @@ if ($strictPreview -or $NightlyReviewOnly) {
         & $sqlpackage /Action:Publish "/SourceFile:$DacpacPath" @target @publishOptions
         if ($LASTEXITCODE -ne 0) { throw 'Nightly review schema deployment failed.' }
         Write-Host 'Reviewed nightly watchlist schema deployed successfully.' -ForegroundColor Green
+        return
+    }
+    if ($PortfolioAllocationOnly) {
+        [xml]$allocationReport = Get-Content -LiteralPath $ReportPath -Raw
+        if ($allocationReport.SelectNodes("//*[local-name()='Alert' or local-name()='Issue']").Count -ne 0) {
+            throw 'Portfolio allocation preview contains alerts. No publish.'
+        }
+        $allowedAllocationOperations = @(
+            'Alter SqlTable [portfolio].[Portfolios]',
+            'Create SqlCheckConstraint [portfolio].[CK_Portfolios_MaxPositionAllocationPct]'
+        )
+        $actualAllocationOperations = @(
+            foreach ($operation in $allocationReport.SelectNodes("//*[local-name()='Operations']/*")) {
+                if ($operation.LocalName -ne 'Operation' -or $operation.ChildNodes.Count -eq 0) {
+                    throw 'Unexpected portfolio allocation report structure. No publish.'
+                }
+                foreach ($item in $operation.ChildNodes) {
+                    if ($item.LocalName -ne 'Item') { throw 'Unexpected portfolio allocation report item. No publish.' }
+                    "$($operation.GetAttribute('Name')) $($item.GetAttribute('Type')) $($item.GetAttribute('Value'))"
+                }
+            }
+        )
+        if ($actualAllocationOperations.Count -ne 0 -and
+            ($actualAllocationOperations.Count -ne $allowedAllocationOperations.Count -or
+                (Compare-Object $actualAllocationOperations $allowedAllocationOperations -CaseSensitive))) {
+            throw 'Portfolio allocation deployment is partial or includes unrelated changes. No publish.'
+        }
+        $scriptHash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash
+        Write-Host "Complete portfolio allocation script SHA-256: $scriptHash"
+        if ($ReportOnly) { return }
+        if ($scriptHash -ine $ApprovedScriptHash) {
+            throw 'Portfolio allocation SQL differs from the reviewed script. No publish.'
+        }
+        & $sqlpackage /Action:Publish "/SourceFile:$DacpacPath" @target @publishOptions
+        if ($LASTEXITCODE -ne 0) { throw 'Portfolio allocation schema deployment failed.' }
+        Write-Host 'Reviewed portfolio allocation schema deployed successfully.' -ForegroundColor Green
         return
     }
     $guard = if ($WatchlistLifecycleOnly) { 'Test-WatchlistLifecyclePlan.ps1' } elseif ($SwingThesesOnly) { 'Test-SwingThesesPlan.ps1' } else { 'Test-PaperPositionsPlan.ps1' }

@@ -55,12 +55,28 @@ public sealed partial class PortfolioService
     private async Task<TelegramPaperNotification> EnqueueTelegramSwingAsync(PaperPortfolio row, SwingRunResult result,
         DateTimeOffset now, CancellationToken ct)
     {
+        var hasAction = result.Actions.Any(a => a.Kind is "entry" or "exit" or "stop_move");
+        var atFinalCandle = result.WindowStart is { } window
+            && window >= await Calendar(row).Where(s => s.Date == result.Session)
+                .Select(s => s.Close).SingleAsync(ct);
+        if (!hasAction && !atFinalCandle) return new("deferred", false, []);
         if (await TelegramDestinationAsync(row.Id, "swing", ct) is not { } route) return new("disabled", false, []);
         // New fills, cash entries and stop changes are still pending in this same transaction.
         await db.SaveChangesAsync(ct);
-        var affected = result.Actions.Where(a => a.PositionId.HasValue).Select(a => a.PositionId!.Value).Distinct().ToArray();
-        var positions = await Positions(row).AsNoTracking().Where(p => p.Status == "open" || affected.Contains(p.Id)).ToArrayAsync(ct);
-        var text = TelegramPortfolioMessages.PaperRun(row, result, positions, await CashAsync(row, ct));
+        string text;
+        if (hasAction)
+        {
+            var affected = result.Actions.Where(a => a.PositionId.HasValue).Select(a => a.PositionId!.Value).Distinct().ToArray();
+            var positions = await Positions(row).AsNoTracking()
+                .Where(p => p.Status == "open" || affected.Contains(p.Id)).ToArrayAsync(ct);
+            text = TelegramPortfolioMessages.PaperRun(row, result, positions, await CashAsync(row, ct));
+        }
+        else
+        {
+            var earlierChecks = await db.Set<PortfolioTick>().CountAsync(t => t.PortfolioId == row.Id
+                && t.Session == result.Session && t.WindowStart != null && t.WindowStart < result.WindowStart, ct);
+            text = TelegramPortfolioMessages.PaperDailyDigest(row, result, earlierChecks + 1);
+        }
         var prefix = $"**[{(row.Market == "india" ? "India" : "US")} Swing]**\n\n";
         var parts = TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.OutboxLimit - prefix.Length,
             FormattableString.Invariant($"**Paper Swing {result.Session:yyyy-MM-dd}** | run {result.RunId:D}"));

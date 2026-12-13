@@ -187,7 +187,20 @@ public sealed class ManualChatRunTests
         Assert.Contains("**Exits (1)**\n\n**PAPERBUY**\nQuantity: 3\nPrice: 99.00\nPrevious SL: 101.00", exitedNotice.Message);
         Assert.Contains("**Current positions after run (0)**\nNone.", exitedNotice.Message);
         Assert.Contains("Total defined open risk: INR 0.00", exitedNotice.Message);
-        f.Clock.Now = f.Clock.Now.AddHours(8);
+        f.Clock.Now = new DateTimeOffset(day.ToDateTime(new TimeOnly(10, 0)), TimeSpan.Zero);
+        quotes.Price = 120m;
+        var finalCandle = Json(await Paper(chat));
+        Assert.Equal("processed", finalCandle.GetProperty("status").GetString());
+        Assert.Equal(f.Clock.Now, finalCandle.GetProperty("windowStart").GetDateTimeOffset());
+        var finalRunId = finalCandle.GetProperty("runId").GetGuid();
+        var digest = await db.Set<TelegramDelivery>().AsNoTracking()
+            .SingleAsync(d => d.PortfolioId == id && d.Kind == "swing" && d.ReceiptId == finalRunId);
+        Assert.Contains("**Paper Swing daily digest**", digest.Message);
+        f.Clock.Now = f.Clock.Now.AddMinutes(4);
+        var finalReplay = Json(await Paper(chat));
+        Assert.Equal("already_processed", finalReplay.GetProperty("status").GetString());
+        Assert.Equal(finalRunId, finalReplay.GetProperty("runId").GetGuid());
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
         Assert.Equal("market_closed", Json(await Paper(chat)).GetProperty("status").GetString());
     }
 

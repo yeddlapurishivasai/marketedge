@@ -6,6 +6,7 @@ CREATE TABLE [portfolio].[Portfolios] (
     [Market] NVARCHAR(8) NOT NULL,
     [Currency] NVARCHAR(3) NOT NULL,
     [Strategy] NVARCHAR(32) NOT NULL,
+    [MaxPositionAllocationPct] INT NOT NULL CONSTRAINT [DF_Portfolios_MaxPositionAllocationPct] DEFAULT (20),
     [Enabled] BIT NOT NULL CONSTRAINT [DF_Portfolios_Enabled] DEFAULT (0),
     [Archived] BIT NOT NULL,
     [Revision] INT NOT NULL,
@@ -17,6 +18,7 @@ CREATE TABLE [portfolio].[Portfolios] (
     CONSTRAINT [CK_Portfolios_Strategy] CHECK ([Strategy] IN
         (N'long_swing', N'long_intraday', N'short_intraday', N'index_derivatives_intraday')
         AND ([Enabled] = 0 OR ([Strategy] = N'long_swing' AND [Archived] = 0))),
+    CONSTRAINT [CK_Portfolios_MaxPositionAllocationPct] CHECK ([MaxPositionAllocationPct] BETWEEN 5 AND 20),
     INDEX [IX_Portfolios_Owner] ([TenantId], [OwnerId], [CreatedAt])
 );
 GO
