@@ -186,6 +186,22 @@ test('archived history keeps its records but has no write actions', () => {
   assert.match(html, /aria-label="Show PAPER1 details"/);
 });
 
+test('portfolio settings navigation links to available sections with accessible labels', () => {
+  const { PortfolioSettingsNavigation } = transpile('pages/PortfolioSettingsNavigation.tsx', id => {
+    assert.equal(id, 'react/jsx-runtime');
+    return jsxRuntime;
+  });
+  const swing = renderToStaticMarkup(createElement(PortfolioSettingsNavigation, { showSwingSections: true }));
+  assert.match(swing, /aria-label="Portfolio settings sections"/);
+  assert.match(swing, /href="#portfolio-basics-settings"/);
+  assert.match(swing, /href="#portfolio-calendar-settings"/);
+  assert.match(swing, /href="#portfolio-schedule-settings"/);
+  assert.match(swing, /href="#portfolio-telegram-settings"/);
+  assert.match(swing, /href="#portfolio-archive-settings"/);
+  const otherStrategy = renderToStaticMarkup(createElement(PortfolioSettingsNavigation, { showSwingSections: false }));
+  assert.doesNotMatch(otherStrategy, /portfolio-calendar-settings|portfolio-schedule-settings/);
+});
+
 test('expanded details distinguish an immutable entry thesis from a conditional challenger', () => {
   const held = { setup: 'Original base', confirmation: 'Close above 20', invalidation: 'Loss of 19',
     priorityRationale: 'The original choice at entry' };

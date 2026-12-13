@@ -158,7 +158,7 @@ export function PortfolioTelegramSettings({ id, market, disabled }: { id: Portfo
           In a group, address the command to your bot if needed (for example, <code>/watchlist@YourBotName</code>).</p>
       </section>}
       <details className="portfolio-ops-section">
-      <summary>Optional: receive commands in Telegram and deliver scheduled notifications</summary>
+      <summary>Advanced: receive Telegram commands and scheduled notifications</summary>
       <p className="portfolio-ops-help">Only this incoming-command and notification workflow needs a running listener, an owner link and a bound topic.
         Linking or relinking resets the shared bot’s topic bindings.</p>
       <dl className="portfolio-ops-facts">

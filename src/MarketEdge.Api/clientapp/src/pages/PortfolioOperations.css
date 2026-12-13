@@ -18,6 +18,18 @@
   margin-bottom: 4px;
 }
 
+.portfolio-ops-section > summary {
+  color: var(--primary-dark);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.portfolio-ops-section > summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+  border-radius: var(--radius-xs);
+}
+
 .portfolio-ops-section .portfolio-actions,
 .portfolio-operations .error-box {
   margin-top: 10px;
