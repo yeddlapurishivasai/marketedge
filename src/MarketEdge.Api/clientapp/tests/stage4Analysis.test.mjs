@@ -124,6 +124,7 @@ const stocks = [
 ];
 function renderer(market, { scope = 'full', summaryError = '', stocksError = '', initialSearch = '', form = false } = {}) {
   const slots = [], pending = [], requests = [], launches = [];
+  function StockLookupModal() { return null; }
   let cursor = 0, dirty = true, tree, search = new URLSearchParams(initialSearch);
   const summary = {
     runId: 7, weekNumber: '2026-W47', scope, totalStocks: 4, evaluatedStocks: 3, skippedStocks: 1,
@@ -188,6 +189,7 @@ function renderer(market, { scope = 'full', summaryError = '', stocksError = '',
       : name === 'react-router-dom' ? {
         useParams: () => ({ market }), useSearchParams: () => [search, value => { search = new URLSearchParams(value); dirty = true; }], Link: 'a',
       } : name === '../api' ? api : name === '../stage4Display' ? displayContext.exports
+        : name === './StockLookupPage' ? { StockLookupModal, PriceChart: () => null }
         : name === '../format' ? { currencySymbol: () => '$', formatPrice: () => '-', formatMarketCap: () => '-' }
           : name.endsWith('.css') || name === 'lucide-react' || name.startsWith('.')
             ? new Proxy({}, { get: () => () => null }) : require(name),
@@ -237,11 +239,22 @@ function renderer(market, { scope = 'full', summaryError = '', stocksError = '',
       await this.flush();
     },
     rows() { return Array.from(elements(tree, n => n.type?.name === 'StockTable')[0]?.props.rows ?? [], s => s.symbol); },
-    lookupLinks() {
+    stockButtons() {
       const table = elements(tree, n => n.type?.name === 'StockTable')[0];
-      return elements(table.type(table.props), n => n.type === 'a').map(n => n.props);
+      return elements(table.type(table.props), n => n.type === 'button' && n.props.className === 'stock-link');
     },
-    orderedSymbols() { return this.lookupLinks().map(link => link.children); },
+    orderedSymbols() { return this.stockButtons().map(button => button.props.children); },
+    async clickStock(symbol) {
+      const button = this.stockButtons().find(n => text(n) === symbol);
+      assert.ok(button, symbol); button.props.onClick(); await this.flush();
+    },
+    async clickChart(symbol) {
+      const table = elements(tree, n => n.type?.name === 'StockTable')[0];
+      const button = elements(table.type(table.props), n => n.type === 'button' && n.props['aria-label'] === `Price chart for ${symbol}`)[0];
+      assert.ok(button, symbol); button.props.onClick(); await this.flush();
+    },
+    lookup() { return elements(tree, n => n.type === StockLookupModal)[0]; },
+    chart() { return elements(tree, n => n.type?.name === 'SnapshotChart')[0]; },
     dispose() { slots.forEach(s => s.cleanup?.()); },
   };
 }
@@ -256,9 +269,7 @@ for (const market of ['india', 'us']) {
     assert.deepEqual(ui.rows(), [], 'overview uses the Stage 2 charts rather than a full stock table');
     await ui.click('Top 25');
     assert.deepEqual(ui.rows(), ['WEAKER', 'WEAK']);
-    const links = ui.lookupLinks();
-    assert.deepEqual(links.map(l => l.to), [`/${market}/lookup/WEAKER`, `/${market}/lookup/WEAK`]);
-    assert.ok(links.every(l => l.target === '_blank' && l.title.includes('not the Stage 4 snapshot')));
+    assert.deepEqual(ui.orderedSymbols(), ['WEAKER', 'WEAK']);
     assert.deepEqual(ui.requests, [['summary', market, undefined], ['stocks', market, 7, 'all'], ['rotation', market, 7], ['history', market, 7]]);
     const selector = elements(ui.tree, n => n.type === 'select')[0];
     assert.ok(!elements(selector, n => n.type === 'option').some(o => String(o.props.value) === '8'), 'failed snapshots not selectable');
@@ -276,6 +287,32 @@ for (const market of ['india', 'us']) {
     await ui.click('Runs');
     await ui.click('Retry unresolved #8');
     assert.deepEqual(ui.launches, [{ market, retrySourceRunId: 8 }]);
+  });
+
+  test(`${market}: stock symbols open the Stage 2 lookup popup while snapshot charts remain separate`, async t => {
+    const ui = renderer(market);
+    t.after(() => ui.dispose());
+    await ui.flush();
+    await ui.click('Top 25');
+    await ui.clickStock('WEAKER');
+    assert.equal(ui.lookup().props.market, market);
+    assert.equal(ui.lookup().props.symbol, 'WEAKER');
+    assert.equal(ui.chart(), undefined);
+    ui.lookup().props.onClose(); await ui.flush();
+    assert.equal(ui.lookup(), undefined);
+    assert.deepEqual(ui.rows(), ['WEAKER', 'WEAK']);
+    await ui.clickChart('WEAK');
+    assert.equal(ui.chart().props.stock.symbol, 'WEAK');
+    assert.equal(ui.lookup(), undefined);
+    ui.chart().props.onClose(); await ui.flush();
+    await ui.click('F&O Stocks');
+    await ui.select('Outcome', 'unknown');
+    await ui.clickStock('UNKNOWN');
+    assert.equal(ui.lookup().props.market, market);
+    assert.equal(ui.lookup().props.symbol, 'UNKNOWN');
+    ui.lookup().props.onClose(); await ui.flush();
+    assert.equal(ui.lookup(), undefined);
+    assert.deepEqual(ui.rows(), ['UNKNOWN'], 'closing preserves filters and the current table');
   });
 
   test(`${market}: Stage 2-style stock sorting, A/D filters, cap units and sector drill-down work`, async t => {
