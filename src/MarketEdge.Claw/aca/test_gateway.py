@@ -1,5 +1,4 @@
 import errno
-from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sqlite3
@@ -9,7 +8,6 @@ import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gateway
@@ -35,36 +33,22 @@ class PaperGatewayTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "scheduler enabled"):
                     gateway.init_state(root, require_existing=True)
 
-    def test_native_paper_jobs_have_only_two_fixed_weekday_triggers_per_market(self):
+    def test_native_paper_jobs_run_every_five_minutes_during_market_hours(self):
         with patch.dict(os.environ, {"MARKETEDGE_ACA_STORAGE": "replica-local",
                                      "MARKETEDGE_NATIVE_CRON": "1",
                                      "CONTAINER_APP_NAME": "market-edge-claw-01"}):
             config = tomllib.loads(gateway.template())
             self.assertFalse(config["scheduler"]["catch_up_on_startup"])
-            for market, zone, morning, afternoon in (
-                ("india", "Asia/Kolkata", "45 9 * * 1-5", "0 15 * * 1-5"),
-                ("us", "America/New_York", "0 10 * * 1-5", "30 15 * * 1-5"),
+            for market, zone, expression in (
+                ("india", "Asia/Kolkata", "*/5 9-15 * * 1-5"),
+                ("us", "America/New_York", "*/5 9-16 * * 1-5"),
             ):
                 jobs = config["agents"][market + "_swing"]["cron_jobs"]
-                self.assertEqual(jobs, [market + "_watchlist", market + "_paper_morning",
-                                        market + "_paper_afternoon"])
-                for slot, expression in (("morning", morning), ("afternoon", afternoon)):
-                    job = config["cron"][market + "_paper_" + slot]
-                    self.assertEqual(job["schedule"], {"kind": "cron", "expr": expression, "tz": zone})
-                    self.assertEqual(job["command"], "marketedge-cron " + market + " paper")
-                    minute, hour, *_ = expression.split()
-                    for month in (1, 7):
-                        at = datetime(2026, month, 5, int(hour), int(minute), tzinfo=ZoneInfo(zone))
-                        opened = at.replace(hour=9, minute=15 if market == "india" else 30)
-                        closed = at.replace(hour=15 if market == "india" else 16, minute=30 if market == "india" else 0)
-                        self.assertEqual(at, opened + timedelta(minutes=30) if slot == "morning"
-                                         else closed - timedelta(minutes=30))
-                        if market == "us":
-                            utc = at.astimezone(timezone.utc)
-                            expected_hour = (15 if slot == "morning" else 20) - (month == 7)
-                            self.assertEqual((utc.hour, utc.minute), (expected_hour, int(minute)))
-                self.assertNotIn(market + "_paper", config["cron"])
-            self.assertEqual(len(config["cron"]), 6)
+                self.assertEqual(jobs, [market + "_watchlist", market + "_paper"])
+                job = config["cron"][market + "_paper"]
+                self.assertEqual(job["schedule"], {"kind": "cron", "expr": expression, "tz": zone})
+                self.assertEqual(job["command"], "marketedge-cron " + market + " paper")
+            self.assertEqual(len(config["cron"]), 4)
 
     def test_non_native_scheduler_policy_cannot_be_changed(self):
         with patch.dict(os.environ, {"MARKETEDGE_NATIVE_CRON": "0"}):

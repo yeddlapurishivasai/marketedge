@@ -28,6 +28,7 @@ const portfolio = {
   id: '36a6c381-67b1-42b0-98ba-657a0e38e766', name: 'Paper Swing', market: 'india',
   currency: 'INR', strategy: 'long_swing', archived: false, revision: 3,
   instructions: 'Prefer liquid stocks.', modelAlias: 'configured-model',
+  maxPositionAllocationPct: 20,
   cash: 10025.375, initialCapital: 12000.25, contributedCapital: 12000.25, equity: null, realizedPnl: -1.375,
   totalOpenRiskAmount: 3.6315, lastRunAt: null,
 };
@@ -81,7 +82,8 @@ test('writes send the exact JSON contract with unchanged revisions, request IDs,
     assert.equal(init.headers['Content-Type'], 'application/json');
     return Response.json(portfolio);
   });
-  const form = { name: portfolio.name, instructions: portfolio.instructions, modelAlias: portfolio.modelAlias };
+  const form = { name: portfolio.name, instructions: portfolio.instructions, modelAlias: portfolio.modelAlias,
+    maxPositionAllocationPct: 20 };
   const creation = { ...form, market: 'india', capital: 12000.25, strategy: 'index_derivatives_intraday' };
   const settings = { ...form, revision: 3 };
   const requestId = 'c0d59705-807e-4167-9960-b3fe73e84bd0';

@@ -10,8 +10,8 @@ import { useOwnerOperations } from './portfolioOperationsState';
 function slotLabel(slot: string) {
   switch (slot) {
     case 'watchlist': return 'Nightly watchlist';
-    case 'morning': return 'Morning paper run';
-    case 'afternoon': return 'Afternoon paper run';
+    case 'morning': return 'Morning schedule checkpoint';
+    case 'afternoon': return 'Afternoon schedule checkpoint';
     default: return slot.replaceAll('_', ' ');
   }
 }
@@ -59,7 +59,7 @@ function ScheduleConfig({ schedule, disabled, save }: {
       </label>
       {schedule.watchlistClockIst ? <p className="portfolio-ops-help">
         Watchlist: <strong>{schedule.watchlistClockIst} IST</strong>{schedule.watchlistClockIst === '05:00' ? ' the morning after each US trading session.' : ' on each India trading day.'}
-        {' '}Paper evaluations: 30 minutes after exchange open and 30 minutes before exchange close.
+        {' '}Paper evaluations: every completed five-minute candle during the verified session, including the final candle at close.
       </p> : <label className="portfolio-field">
         <span className="form-label">Planning delay after exchange close (minutes)</span>
         <input className="form-input" type="number" name="postCloseDelayMinutes" step={1} min={1} max={240}

@@ -11,6 +11,7 @@ public sealed class PaperPortfolio
     public required string Market { get; set; }
     public required string Currency { get; set; }
     public string Strategy { get; set; } = "long_swing";
+    public int MaxPositionAllocationPct { get; set; } = 20;
     public bool Archived { get; set; }
     public int Revision { get; set; } = 1;
     public int ProfileVersion { get; set; } = 1;
@@ -42,7 +43,8 @@ public sealed record PortfolioTick(Guid PortfolioId, Guid RequestId, DateOnly Se
     DateTimeOffset? WindowStart, string? ResultJson);
 public sealed record SwingRunAction(string Kind, string Reason, string? Ticker = null, Guid? PositionId = null,
     int? Quantity = null, decimal? Price = null, decimal? PreviousStop = null, decimal? Stop = null,
-    Guid? RelatedPositionId = null, decimal? RealizedPnl = null, string? ReplacementReason = null);
+    Guid? RelatedPositionId = null, decimal? RealizedPnl = null, string? ReplacementReason = null,
+    decimal? AllocationCapPct = null, decimal? AllocationPct = null, decimal? PlannedRiskPct = null);
 public sealed record SwingRunResult(string Status, Guid RunId, DateOnly Session, DateTimeOffset? WindowStart,
     string Slot, int Revision, IReadOnlyList<SwingRunAction> Actions, TelegramPaperNotification? Telegram = null);
 public sealed record TelegramPaperNotification(string Status, bool Sent, IReadOnlyList<Guid> DeliveryIds);
@@ -165,9 +167,9 @@ public sealed class PortfolioCommand
 }
 
 public sealed record PortfolioCreateRequest(string? Name, string? Market, decimal Capital,
-    string? Instructions, string? ModelAlias, string? Strategy = null);
+    string? Instructions, string? ModelAlias, string? Strategy = null, int? MaxPositionAllocationPct = null);
 public sealed record PortfolioSettingsRequest(string? Name, string? Instructions, string? ModelAlias,
-    int Revision);
+    int Revision, int? MaxPositionAllocationPct = null);
 public sealed record PortfolioCapitalRequest(decimal Amount, Guid RequestId, string? Note, int? ExpectedRevision = null,
     bool AdjustInitial = false);
 public sealed record PortfolioCloseRequest(Guid RequestId);
@@ -176,7 +178,8 @@ public sealed record PortfolioGrantRequest(bool CanPlan, bool CanExecute,
 public sealed record PortfolioSummary(Guid Id, string Name, string Market, string Currency, string Strategy,
     bool Archived, int Revision, string Instructions, string ModelAlias,
     decimal Cash, decimal ContributedCapital, decimal? Equity, decimal RealizedPnl, DateTimeOffset? LastRunAt,
-    decimal InitialCapital, decimal TotalOpenRiskAmount, decimal AgentReservedCapital, bool HasUnboundedOpenRisk);
+    decimal InitialCapital, decimal TotalOpenRiskAmount, decimal AgentReservedCapital, bool HasUnboundedOpenRisk,
+    int MaxPositionAllocationPct);
 public sealed record PortfolioObservedPrice(string Ticker, decimal Price, DateTimeOffset ObservedAt, string Source);
 public sealed record PortfolioTickRequest(Guid RequestId, int Revision, string Slot,
     IReadOnlyList<PortfolioObservedPrice>? Observations, Guid? CommandId, DateTimeOffset? WindowStart = null);

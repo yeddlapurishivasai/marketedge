@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="Scripts\SeedData.sql" />
+    <Build Remove="Tables\portfolio\PortfolioAllocationBaseline.sql;Tables\portfolio\PortfolioAllocationOnly.sql" />
     <Build Remove="Scripts\PostDeployment.sql" />
     <Build Remove="Scripts\SeedOptionsMarketIndices.sql" />
     <PostDeploy Include="Scripts\PostDeployment.sql" Condition="'$(PortfolioSchemaScope)' == ''" />
@@ -37,6 +38,10 @@
   <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'PaperPositionsBaseline'">
     <Build Remove="**\*.sql" />
     <Build Include="Schemas\portfolio.sql;Tables\portfolio\Core.sql;Tables\portfolio\WatchlistItems.sql" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'PortfolioAllocationOnly'">
+    <Build Remove="**\*.sql" />
+    <Build Include="Schemas\portfolio.sql;Tables\portfolio\PortfolioAllocationOnly.sql" />
   </ItemGroup>
   <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'WatchlistLifecycleBaseline'">
     <Build Remove="**\*.sql" />

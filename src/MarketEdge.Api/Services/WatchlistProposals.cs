@@ -120,7 +120,9 @@ public sealed partial class PortfolioService
                 }
                 if (existing.Contains(ticker) || !input.Shortlist.Candidates.ContainsKey(ticker))
                     throw Conflict($"{ticker}: already used, held, removed or blocked.");
-                if (summary.Equity is not { } equity || EntryQuantity(summary.Cash, equity, pick.MaxEntry, stop, pick.MaxQuantity) == 0
+                var allocationPct = PositionAllocationPct(pick.Confidence, "risk_on", row.MaxPositionAllocationPct);
+                if (summary.Equity is not { } equity || EntryQuantity(summary.Cash, equity, pick.MaxEntry, stop,
+                    pick.MaxQuantity, allocationPct) == 0
                     || (openCount >= SwingRotationPolicy.MaxOpenPositions && pick.Replacement is null))
                     throw Conflict($"{ticker}: no room for an entry at the saved ceiling under current cash, risk and position limits.");
                 var nextRank = ++rank;

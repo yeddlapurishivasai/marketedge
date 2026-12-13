@@ -17,10 +17,10 @@ public sealed partial class PortfolioService
             .SingleOrDefaultAsync(p => p.Id == id && p.TenantId == actor.TenantId, ct) ?? throw Missing();
         await AuthorizeAsync(book, actor, "manualPaperRun", ct);
         var now = clock.GetUtcNow();
-        var session = await OpenSessionAsync(book, now, ct);
+        var session = await PaperEvaluationSessionAsync(book, now, ct);
         if (session is null)
             return new { status = "market_closed", portfolioId = id, market = book.Market, tradingWrites = 0 };
-        var window = CurrentWindow(session, now);
+        var window = PaperEvaluationWindow(session, now);
         var slot = "intraday";
         if (actor.ScheduleJobId is { } jobId)
         {
@@ -30,7 +30,8 @@ public sealed partial class PortfolioService
                 throw Conflict("Scheduled evaluation does not match the current candle.");
             slot = job.Slot;
         }
-        if (window <= session.Open) throw Conflict("No completed five-minute candle yet.");
+        if (window <= session.Open)
+            return new { status = "waiting_for_first_candle", portfolioId = id, market = book.Market, tradingWrites = 0 };
         var tick = await db.Set<PortfolioTick>().AsNoTracking().SingleOrDefaultAsync(t =>
             t.PortfolioId == id && t.Session == session.Date && t.WindowStart == window, ct);
         if (tick is not null) return Replay(tick);
@@ -75,7 +76,8 @@ public sealed partial class PortfolioService
         if ((held.Count > 0 || candidates.Count > 0) && observations.Count == 0)
             throw Conflict("No permitted fresh completed candles. No paper evaluation submitted.");
         var finished = clock.GetUtcNow();
-        if (finished < now || finished >= session.Close || CurrentWindow(session, finished) != window)
+        var deadline = window == session.Close ? session.Close.Add(FinalCandleGrace) : session.Close;
+        if (finished < now || finished >= deadline || PaperEvaluationWindow(session, finished) != window)
             throw Conflict("Evaluation window elapsed. No paper evaluation submitted.");
         return await ExecuteTickCoreAsync(actor, id, new(Guid.NewGuid(), book.Revision, slot, observations, null, window),
             allowYahoo, source, ct, ownerCommand: true);

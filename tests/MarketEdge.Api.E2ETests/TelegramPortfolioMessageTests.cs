@@ -30,14 +30,15 @@ public sealed class TelegramPortfolioMessageTests
         exited.ClosedAt = Candle;
         var run = new SwingRunResult("processed", Guid.NewGuid(), new(2026, 11, 30), Candle, "morning", 2,
         [
-            new("entry", "within_entry_band", "ENTRY", entered.Id, 3, 101, Stop: 95),
+            new("entry", "within_entry_band", "ENTRY", entered.Id, 3, 101, Stop: 95,
+                AllocationCapPct: 20, AllocationPct: 18.5m, PlannedRiskPct: 1.75m),
             new("exit", "stop_exit", "EXIT", exited.Id, 5, 99, RealizedPnl: -6),
             new("stop_move", "protect_profit", "HOLD", held.Id, Price: 110, PreviousStop: 98, Stop: 102),
             new("skip", "outside_entry_band", "WAITING")
         ]);
         var text = TelegramMessageFormatting.Render(TelegramPortfolioMessages.PaperRun(Book(), run, [entered, held, exited], 1000m)).Text;
         Assert.Contains("Completed candle ending: 2026-11-30 10:00 -05:00", text);
-        Assert.Contains("Entries (1)\n\nENTRY\nQuantity: 3\nPrice: 101.00\nInitial SL: 95.00\nReason: entry band met", text);
+        Assert.Contains("Entries (1)\n\nENTRY\nQuantity: 3\nPrice: 101.00\nInitial SL: 95.00\nPosition allocation: 18.50% of equity (cap 20.00%)\nPlanned loss at initial SL: 1.75% of equity\nReason: entry band met", text);
         Assert.Contains("EXIT\nQuantity: 5\nPrice: 99.00\nPrevious SL: 97.00\nRealized P&L: -6.00 (USD)\nReason: SL hit", text);
         Assert.Contains("HOLD\nSL 98.00 -> 102.00\nMark: 110.00\nReason: profit protection", text);
         Assert.Contains("Current positions after run (2)", text);
@@ -48,6 +49,19 @@ public sealed class TelegramPortfolioMessageTests
         Assert.Contains("Equity at last recorded marks: USD 1523.00", text);
         Assert.Contains("Realized P&L this run: -6.00", text);
         Assert.Contains("WAITING\noutside planned entry band", text);
+    }
+
+    [Fact]
+    public void DailyDigestSummarizesNoActionCandleChecks()
+    {
+        var run = new SwingRunResult("processed", Guid.NewGuid(), new(2026, 11, 30), Candle,
+            "intraday", 2, [new("skip", "hold", "HOLD")]);
+
+        var text = TelegramPortfolioMessages.PaperDailyDigest(Book(), run, 72);
+
+        Assert.Contains("Session: 2026-11-30", text);
+        Assert.Contains("Completed candle evaluations: 72", text);
+        Assert.Contains("No trade or stop action was required in the final evaluation.", text);
     }
 
     [Fact]

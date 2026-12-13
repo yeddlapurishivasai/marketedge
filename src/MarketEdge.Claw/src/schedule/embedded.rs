@@ -197,17 +197,25 @@ async fn native_tick_with(
 
 fn report_paper(result: &Value, output: &mut impl std::io::Write) -> Result<(), Box<dyn Error>> {
     writeln!(output, "{}", serde_json::to_string(result)?)?;
-    if result["status"] == "market_closed" {
+    if matches!(
+        result["status"].as_str(),
+        Some("market_closed" | "waiting_for_first_candle")
+    ) {
         return Ok(());
     }
     if result.pointer("/telegram/sent").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
-    if result.pointer("/telegram/status").and_then(Value::as_str) == Some("disabled") {
-        eprintln!(
-            "claw schedule: paper completed; Telegram notifications disabled or no enabled verified topic"
-        );
-        return Ok(());
+    match result.pointer("/telegram/status").and_then(Value::as_str) {
+        Some("disabled") => {
+            eprintln!("claw schedule: paper completed; Telegram notifications disabled or no enabled verified topic");
+            return Ok(());
+        }
+        Some("deferred") => {
+            eprintln!("claw schedule: no-action notification deferred to the end-of-session digest");
+            return Ok(());
+        }
+        _ => {}
     }
     Err("Paper run completed, but Telegram delivery is unconfirmed. Check Activity and Telegram deliveries; do not automatically rerun the paper evaluation.".into())
 }
@@ -282,7 +290,7 @@ mod tests {
                 native_tick_with(&mut api, market, "paper", async |_, version| {
                     assert_eq!(version, 3);
                     calls.set(calls.get() + 1);
-                    Ok(json!({"status":"already_processed","telegram":{"status":"sent","sent":true}}))
+                    Ok(json!({"status":"processed","telegram":{"status":"deferred","sent":false}}))
                 }, &mut Vec::new())
                 .await
                 .unwrap();
@@ -508,11 +516,13 @@ mod tests {
             for telegram in [
                 json!({"status":"sent","sent":true}),
                 json!({"status":"disabled","sent":false}),
+                json!({"status":"deferred","sent":false}),
                 json!({"status":"pending","sent":false}),
                 json!({"status":"uncertain","sent":false}),
                 Value::Null,
             ] {
-                let confirmed = telegram["sent"] == true || telegram["status"] == "disabled";
+                let confirmed = telegram["sent"] == true
+                    || matches!(telegram["status"].as_str(), Some("disabled" | "deferred"));
                 let receipt = json!({"status":status,"runId":Uuid::from_u128(1),"actions":[],
                     "telegram":telegram});
                 let mut output = Vec::new();
@@ -528,6 +538,13 @@ mod tests {
         assert!(
             report_paper(
                 &json!({"status":"market_closed","tradingWrites":0}),
+                &mut output
+            )
+            .is_ok()
+        );
+        assert!(
+            report_paper(
+                &json!({"status":"waiting_for_first_candle","tradingWrites":0}),
                 &mut output
             )
             .is_ok()

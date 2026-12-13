@@ -87,7 +87,11 @@ internal static class TelegramPortfolioMessages
                 {
                     text.Append("Quantity: ").Append(action.Quantity?.ToString(CultureInfo.InvariantCulture) ?? "unavailable")
                         .Append("\nPrice: ").Append(Optional(action.Price));
-                    if (kind == "entry") text.Append("\nInitial SL: ").Append(Optional(action.Stop));
+                    if (kind == "entry")
+                        text.Append("\nInitial SL: ").Append(Optional(action.Stop))
+                            .Append("\nPosition allocation: ").Append(Optional(action.AllocationPct)).Append("% of equity (cap ")
+                            .Append(Optional(action.AllocationCapPct)).Append("%)")
+                            .Append("\nPlanned loss at initial SL: ").Append(Optional(action.PlannedRiskPct)).Append("% of equity");
                     else
                     {
                         text.Append("\nPrevious SL: ").Append(Optional(position?.CurrentStop))
@@ -150,6 +154,10 @@ internal static class TelegramPortfolioMessages
         text.Append("\n\n**PAPER only**\nRisk = loss from entry cost to estimated SL proceeds, including fees; non-Swing long positions use reserved capital. Gaps/slippage can exceed estimates.");
         return text.ToString();
     }
+
+    internal static string PaperDailyDigest(PaperPortfolio book, SwingRunResult run, int completedChecks) =>
+        FormattableString.Invariant(
+            $"**Paper Swing daily digest**\nSession: {run.Session:yyyy-MM-dd}\nCompleted candle evaluations: {completedChecks}\nNo trade or stop action was required in the final evaluation. See portfolio Activity for per-candle decisions.");
 
     internal static IReadOnlyList<string> Split(string text, int limit, string repeatedHeader)
     {

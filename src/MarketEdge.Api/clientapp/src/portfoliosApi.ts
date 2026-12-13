@@ -22,6 +22,7 @@ export interface PortfolioSummary {
   totalOpenRiskAmount: number;
   agentReservedCapital: number;
   hasUnboundedOpenRisk: boolean;
+  maxPositionAllocationPct: number;
   lastRunAt: string | null;
 }
 
@@ -113,7 +114,9 @@ export interface PortfolioDetail {
 type SettingsFields = Pick<PortfolioSummary, 'name' | 'instructions' | 'modelAlias'>;
 
 export type CreatePortfolioRequest = SettingsFields & { market: Market; capital: number; strategy?: PortfolioStrategy };
-export type PortfolioSettingsRequest = SettingsFields & Pick<PortfolioSummary, 'revision'>;
+export type PortfolioSettingsRequest = SettingsFields & Pick<PortfolioSummary, 'revision'> & {
+  maxPositionAllocationPct?: number;
+};
 export interface PortfolioCapitalRequest {
   amount: number;
   requestId: string;

@@ -80,6 +80,12 @@ function PortfolioFields({ portfolio, focusName }: { portfolio?: PortfolioSummar
       <span className="form-label">Model alias</span>
       <input className="form-input" name="modelAlias" defaultValue={portfolio?.modelAlias} maxLength={120} required />
     </label>
+    <label className="portfolio-field">
+      <span className="form-label">Maximum position allocation (%)</span>
+      <input className="form-input" name="maxPositionAllocationPct" type="number" min={5} max={20} step={1}
+        defaultValue={portfolio?.maxPositionAllocationPct ?? 20} required />
+      <small>Long Swing caps each position at this maximum; confidence and verified market regime may lower it. Planned loss at the initial stop remains at most 2% of equity per position; actual losses can exceed that on gaps.</small>
+    </label>
     <label className="portfolio-field portfolio-field-wide">
       <span className="form-label">Watchlist preferences (optional)</span>
       <textarea className="form-input" name="instructions" rows={4} defaultValue={portfolio?.instructions} maxLength={4000}
@@ -92,8 +98,10 @@ function readSettings(form: FormData): SettingsFields | undefined {
   const name = String(form.get('name') ?? '').trim();
   const modelAlias = String(form.get('modelAlias') ?? '').trim();
   const instructions = String(form.get('instructions') ?? '').trim();
-  if (!name || !modelAlias) return undefined;
-  return { name, modelAlias, instructions };
+  const maxPositionAllocationPct = Number(form.get('maxPositionAllocationPct'));
+  if (!name || !modelAlias || !Number.isInteger(maxPositionAllocationPct)
+    || maxPositionAllocationPct < 5 || maxPositionAllocationPct > 20) return undefined;
+  return { name, modelAlias, instructions, maxPositionAllocationPct };
 }
 
 function readAmount(form: FormData, field: string) {
@@ -142,7 +150,7 @@ function CreatePortfolioDialog({ market, onCancel }: { market: Market; onCancel:
     const capital = readAmount(form, 'capital');
     const strategy = String(form.get('strategy') ?? '');
     if (!settings || capital === undefined || capital <= 0 || !isPortfolioStrategy(strategy)) {
-      setError('Enter a name, model alias, strategy and positive starting capital.');
+      setError('Enter a name, model alias, a 5%–20% allocation cap, strategy and positive starting capital.');
       return;
     }
 
@@ -272,7 +280,7 @@ function SettingsForm({ portfolio, disabled, submit }: {
     const form = new FormData(event.currentTarget);
     const settings = readSettings(form);
     if (!settings) {
-      setError('Enter a name and model alias.');
+      setError('Enter a name, model alias, and a 5%–20% allocation cap.');
       return;
     }
     setError('');
@@ -561,7 +569,7 @@ function PortfolioDetails({ id, market }: { id: string; market?: Market }) {
         <h2>Settings</h2><p className="portfolio-muted">This portfolio is archived and read-only.</p>
         <p className="portfolio-instructions">{portfolio.instructions}</p>
       </section> : <>
-          <SettingsForm key={JSON.stringify([portfolio.name, portfolio.instructions, portfolio.modelAlias])}
+          <SettingsForm key={JSON.stringify([portfolio.name, portfolio.instructions, portfolio.modelAlias, portfolio.maxPositionAllocationPct])}
             portfolio={portfolio} disabled={disabled || settingsConflict}
             submit={data => { void mutate(() => savePortfolioSettings(id, data), 'Settings saved.', { settings: true }); }} />
         {portfolio.strategy === 'long_swing' && <PortfolioCalendarSettings key={id} id={id} market={portfolio.market}

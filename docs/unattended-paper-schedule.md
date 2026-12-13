@@ -1,6 +1,6 @@
 # Running the portfolio-bound paper scheduler
 
-MarketEdge SQL owns the opt-in, verified exchange calendar, paper portfolios and run history. The **native ZeroClaw daemon** is the only clock on `market-edge-claw-01` (`MARKETEDGE_NATIVE_CRON=1`). Config → Agents → the market agent → Cron lists one watchlist job and two paper jobs. Paper jobs run at fixed regular-session times on weekdays, not every five minutes. The former independent dispatcher is retired; do not install parallel workers.
+MarketEdge SQL owns the opt-in, verified exchange calendar, paper portfolios and run history. The **native ZeroClaw daemon** is the only clock on `market-edge-claw-01` (`MARKETEDGE_NATIVE_CRON=1`). Config → Agents → the market agent → Cron lists one watchlist job and one recurring paper job per market: two schedule definitions per market, four total when India and US are both enabled. The paper job wakes every five minutes on weekdays; the API decides whether a verified completed candle can be evaluated. The former independent dispatcher is retired; do not install parallel workers.
 
 The [paired owner dashboard](claw-container-access.md#owner-checks-after-deployment) also supports native job management in **Automations** without granting general configuration or admin access. Pausing/deleting a job or disabling the native scheduler can stop automatic wakes. Existing agent command/tool restrictions remain in force; the portfolio's SQL opt-in gates native paper jobs.
 
@@ -8,8 +8,27 @@ The [paired owner dashboard](claw-container-access.md#owner-checks-after-deploym
 |---|---|
 | India watchlist | 22:00 IST on each Indian trading day |
 | US watchlist | 05:00 IST the morning after each US trading session |
-| India paper morning / afternoon | 09:45 / 15:00 Asia/Kolkata, Monday–Friday |
-| US paper morning / afternoon | 10:00 / 15:30 America/New_York, Monday–Friday |
+| India paper evaluation | Every five minutes, 09:00–15:55 Asia/Kolkata, Monday–Friday |
+| US paper evaluation | Every five minutes, 09:00–16:55 America/New_York, Monday–Friday |
+
+Cron wakes can occur before the open or after an early close; those are successful no-op checks, not paper receipts. The API evaluates one completed five-minute candle per tick, never runs model inference for the check, and deduplicates by portfolio/session/candle. It accepts the final candle at the verified close for up to five minutes after close. India and US regular sessions therefore include the closing candle; a missed candle is not backfilled.
+
+### One-time paper-trade reset
+
+`deploy/ResetSwingPaperState.sql` is a separate data-only operation, not part of DACPAC or API deployment. It defaults to a locked preview (`@ExecuteReset = 0`). Review the per-portfolio counts and take an approved production backup before changing the flag and running it through the production SQL change process. It preserves plans and watchlist rows/statuses, settings, schedule history, original opening capital and Telegram delivery audit; it clears trade positions/fills/marks/ticks, trade ledger entries, trade activity and position commands, and detaches old position references from saved theses. Already-delivered Telegram messages cannot be recalled.
+
+### Deploying the allocation-cap and five-minute evaluator
+
+The allocation column uses an isolated DACPAC scope. Preview first; review the complete generated SQL and its SHA-256 before publishing with a fresh report path:
+
+```powershell
+.\deploy\deploy-database.ps1 -UseEntra -PortfolioAllocationOnly -ReportOnly -ReportPath <fresh-preview.xml>
+.\deploy\deploy-database.ps1 -UseEntra -PortfolioAllocationOnly -ReportPath <fresh-publish.xml> -ApprovedScriptHash <reviewed-sha256>
+.\deploy\deploy-api.ps1
+.\deploy\deploy-claw.ps1
+```
+
+The publish accepts only the portfolio allocation column/check-constraint change or a no-op, rejects report alerts and partial/unrelated operations, and requires the complete generated SQL to match the reviewed hash. This is separate from the one-time paper-state reset above; neither deployment script executes that reset.
 
 **Watchlist triggers always execute:** a scheduled wake or the dashboard's **Run** action starts the native review-and-selection workflow with a fresh invocation ID. It is not admitted only during the five-minute nightly SQL slot. The enabled native job controls automatic watchlist wakes; the SQL paper schedule opt-in is not a manual watchlist gate. Non-trading-day wakes can review the next verified session. Normal per-run model-budget, data, portfolio-binding and selection checks remain; this does not force trades or fabricate a trading session. Results and failures appear in native run history and SQL watchlist activity, not as SQL scheduled watchlist claims.
 
@@ -39,9 +58,9 @@ Use the isolated database scope rather than a full-model deployment, which may c
 
 The database scope accepts only the complete seven-operation upgrade or a no-op, rejects report alerts and partial/unrelated changes, and requires the complete generated SQL to match the reviewed hash before publishing. It disables table recreation, dropping unrelated objects, seeds and pre/post-deployment scripts. Use another fresh preview afterward to verify a no-op. A gateway replacement may require browser re-pairing.
 
-These paper triggers are open+30 / close−30 for **regular sessions**. The US timezone follows daylight saving automatically. Fixed cron does not skip exchange holidays or move the afternoon trigger on an early-close day: a closed market returns `market_closed` without trading writes. There is no extra early-close wake, by design. Native catch-up is off by default; turning it on can dispatch overdue native jobs, but cannot fabricate historical fills.
+The SQL morning and afternoon windows remain open+30 / close−30 **schedule checkpoints** for claim and status reporting; they are not the paper evaluation cadence. The recurring native cron wakes every five minutes in the market's local timezone, which follows US daylight saving automatically. Cron does not skip exchange holidays or shorten itself on an early-close day; the API returns a successful no-op when no verified session/candle is available. Native catch-up is off by default; turning it on can dispatch overdue native jobs against current data, but cannot fabricate historical fills.
 
-**Manual runs:** `Run paper trading now` in the paired gateway or linked owner Telegram, and **Run** on a native paper automation, can be requested repeatedly outside the two scheduled slots. The API has no manual run quota or open+30/close−30 admission gate. It selects the latest completed five-minute candle during a verified open session and retains authentication, portfolio binding, paper-only execution, fresh-data/risk checks and per-candle fill idempotency. Repeating the same candle returns `already_processed`; a later completed candle can produce another evaluation. Native paper jobs still honor the portfolio's schedule opt-in; direct owner chat/Telegram commands do not require that opt-in.
+**Manual runs:** `Run paper trading now` in the paired gateway or linked owner Telegram, and **Run** on a native paper automation, can be requested repeatedly. The API has no manual run quota or open+30/close−30 admission gate. It selects the latest completed five-minute candle in a verified session (including the final candle during its five-minute close grace) and retains authentication, portfolio binding, paper-only execution, fresh-data/risk checks and per-candle fill idempotency. Repeating the same candle returns `already_processed`; a later completed candle can produce another evaluation. Native paper jobs still honor the portfolio's schedule opt-in; direct owner chat/Telegram commands do not require that opt-in.
 
 Native paper calls carry the SQL schedule version read before dispatch. The API checks that the setting is still enabled at that exact version both before collecting candles and inside the locked fill transaction. Disabling or changing the schedule cannot turn a refused slot claim into an unfenced automatic evaluation. Direct owner chat/Telegram paper commands omit this native guard and remain usable when unattended scheduling is off.
 
