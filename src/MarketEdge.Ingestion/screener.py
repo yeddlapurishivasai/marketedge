@@ -36,17 +36,19 @@ the handful of symbols that just reported.
 from __future__ import annotations
 
 import logging
+import math
 import random
 import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 
 import requests
 from lxml import html as lxml_html
 
 from config import Config
+from quarterly import Quarter
 
 logger = logging.getLogger("ingestion.screener")
 
@@ -92,7 +94,8 @@ def _parse_number(text: str) -> float | None:
     if not cleaned or cleaned in {"-", "—", "–"}:
         return None
     try:
-        return float(cleaned)
+        value = float(cleaned)
+        return value if math.isfinite(value) else None
     except ValueError:
         return None
 
@@ -101,11 +104,11 @@ def _quarter_end(label: str) -> date | None:
     """'Jun 2025' -> date(2025, 6, 30): the END of that reporting month."""
     if not label:
         return None
-    m = re.search(r"([A-Za-z]{3})[a-z]*\s*(\d{4})", label.replace("\xa0", " ").strip())
+    m = re.fullmatch(r"([A-Za-z]{3})[a-z]*\s+(\d{4})", label.replace("\xa0", " ").strip())
     if not m:
         return None
     month = _MONTHS.get(m.group(1).lower())
-    if not month:
+    if month not in {3, 6, 9, 12}:
         return None
     year = int(m.group(2))
     if month == 12:
@@ -135,9 +138,10 @@ class ScreenerQuarterly:
     # so these fill the *actual* EPS slots only — never estimate/surprise.
     eps_quarters: list[tuple[date, float]] = field(default_factory=list)
     consolidated: bool = True
+    quarters: list[Quarter] = field(default_factory=list)
 
     def has_financials(self) -> bool:
-        return self.revenue is not None or self.net_profit is not None
+        return any(v is not None for v in (self.revenue, self.operating_profit, self.net_profit))
 
 
 # --- throttling primitives ----------------------------------------------------------- #
@@ -321,6 +325,9 @@ def _parse_quarters(doc, symbol: str, consolidated: bool) -> ScreenerQuarterly |
     if not tables:
         return None
     table = tables[0]
+    headings = doc.xpath('//section[@id="quarters"]//h2')
+    if headings and "quarterly" not in headings[0].text_content().lower():
+        return None
 
     headers = [(_t.text_content() or "").strip() for _t in table.xpath(".//thead//th")]
     # First header cell is the row-label column.
@@ -349,10 +356,14 @@ def _parse_quarters(doc, symbol: str, consolidated: bool) -> ScreenerQuarterly |
     # number from the WRONG quarter, manufacturing a plausible-looking but fake YoY move.
     # Everything is therefore matched on the parsed quarter-end date instead.
     col_dates = [_quarter_end(lbl) for lbl in quarter_labels]
+    col_dates = [d if d is not None and d <= date.today() else None for d in col_dates]
 
     latest_idx = None
     for i in range(min(len(col_dates), n) - 1, -1, -1):
-        if col_dates[i] is not None:
+        if col_dates[i] is not None and any(
+            i < len(rows.get(key, [])) and rows[key][i] is not None
+            for key in ("revenue", "operating_profit", "net_profit")
+        ):
             latest_idx = i
             break
     if latest_idx is None:
@@ -391,6 +402,20 @@ def _parse_quarters(doc, symbol: str, consolidated: bool) -> ScreenerQuarterly |
         return None if v is None else v * CRORE
 
     out = ScreenerQuarterly(symbol=symbol, consolidated=consolidated)
+    captured = datetime.now(timezone.utc).replace(tzinfo=None)
+    source_url = f"{BASE_URL}/company/{symbol}/" + ("consolidated/" if consolidated else "")
+    for i, end in enumerate(col_dates):
+        if end is None:
+            continue
+        quarter = Quarter(
+            quarter_end=end,
+            reporting_basis="consolidated" if consolidated else "standalone",
+            revenue=money("revenue", i), operating_profit=money("operating_profit", i),
+            net_profit=money("net_profit", i), eps=at("eps", i),
+            source_url=source_url, captured_at=captured,
+        )
+        if quarter.valid():
+            out.quarters.append(quarter)
     out.latest_quarter_end = latest_date
     out.revenue = money("revenue", idx_latest)
     out.revenue_prev_q = money("revenue", idx_prev_q)
@@ -438,7 +463,9 @@ def fetch_quarterly(symbol: str) -> ScreenerQuarterly | None:
             continue
         try:
             doc = lxml_html.fromstring(resp.content)
-            parsed = _parse_quarters(doc, sym, consolidated)
+            actual_url = getattr(resp, "url", None) or url
+            actual_consolidated = "/consolidated/" in actual_url
+            parsed = _parse_quarters(doc, sym, actual_consolidated)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Screener parse failed for %s: %s", sym, exc)
             parsed = None

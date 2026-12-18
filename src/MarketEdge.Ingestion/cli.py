@@ -35,6 +35,9 @@ import pandas as pd
 import db
 import fetch
 import screener
+import index_membership
+import index_pe
+from quarterly import statement_quarters
 from config import Config
 from observability import configure_logging
 
@@ -234,12 +237,66 @@ def _apply_earnings_window_filter(conn, args, universe: list[dict]) -> list[dict
     if _parse_symbols(getattr(args, "symbols", None)):
         return universe
     due = db.get_due_earnings_tickers(conn, args.market, date.today(), int(window))
+    if args.market == "india":
+        history = db.get_quarterly_history_symbols(conn)
+        due.update(u["symbol"].upper() for u in universe if u["symbol"].upper() not in history)
     filtered = [u for u in universe if u["symbol"].upper() in due]
     logger.info(
         "Earnings window (+/-%sd): %s of %s tickers are due and will be processed.",
         window, len(filtered), len(universe),
     )
     return filtered
+
+
+def _index_membership_requested(args) -> bool:
+    hard_scope = (
+        getattr(args, "limit", None) is not None
+        or _parse_sectors(getattr(args, "sectors", None))
+        or getattr(args, "test_sample", False)
+    )
+    return bool(
+        args.market == "india" and not hard_scope
+        and (getattr(args, "include_index_members", False)
+             or not _parse_symbols(getattr(args, "symbols", None)))
+    )
+
+
+def _fundamentals_universe(conn, args) -> list[dict]:
+    membership_requested = _index_membership_requested(args)
+    include_members = membership_requested and getattr(args, "include_index_members", False)
+    worker_index_only = include_members and not _parse_symbols(getattr(args, "symbols", None))
+    universe = [] if worker_index_only else _resolve_universe(conn, args)
+    if getattr(args, "backfill_history", False):
+        filtered = universe
+    else:
+        filtered = _apply_missing_filter(conn, args, universe, "fundamentals")
+        filtered = _apply_earnings_window_filter(conn, args, filtered)
+    if not membership_requested:
+        return filtered
+    members = _index_member_symbols(conn)
+    candidates = (db.get_universe(conn, "india", symbols=sorted(members))
+                  if include_members and members else universe)
+    selected = {u["symbol"].upper(): u for u in filtered}
+    for candidate in candidates:
+        symbol = candidate["symbol"].upper()
+        if symbol in members:
+            selected.setdefault(symbol, candidate)
+    return sorted(selected.values(), key=lambda u: u["symbol"])
+
+
+def _index_member_symbols(conn, *, require_mapped=False) -> set[str]:
+    members = set()
+    for code in index_membership.COUNTS:
+        latest = db.get_latest_index_members(conn, code)
+        if require_mapped and not latest:
+            raise ValueError(f"{code}: verified membership is required for the nightly refresh")
+        if latest:
+            index_membership.validate(code, latest)
+            if require_mapped and any(m["stock_id"] is None or not m.get("symbol") for m in latest):
+                raise ValueError(f"{code}: unmapped constituents prevent a complete nightly refresh")
+            members.update(m["symbol"] for m in latest
+                           if m["stock_id"] is not None and m.get("symbol"))
+    return members
 
 
 def _seed(conn, market: str, universe: list[dict]) -> None:
@@ -428,7 +485,8 @@ def cmd_ingest_technical(args) -> int:
     return 0
 
 
-def _process_symbol_fundamentals(conn, market, symbol, yf, today, market_caps) -> dict:
+def _process_symbol_fundamentals(conn, market, symbol, yf, today, market_caps,
+                                 *, force_reported=False, require_history=False) -> dict:
     """Run all per-symbol fundamentals work (analyst / EPS / earnings / valuation / signals).
 
     Self-contained so it can run on a worker thread with its own DB ``conn``. Returns the
@@ -441,6 +499,7 @@ def _process_symbol_fundamentals(conn, market, symbol, yf, today, market_caps) -
         "valuation_ok": 0, "valuation_skipped": 0, "valuation_failed": 0,
         "earnings_ok": 0, "earnings_skipped": 0,
         "signals_ok": 0, "signals_skipped": 0,
+        "index_required": int(require_history), "index_failed": 0,
     }
     yf_symbol = fetch.to_yfinance_symbol(symbol, market)
     try:
@@ -448,6 +507,7 @@ def _process_symbol_fundamentals(conn, market, symbol, yf, today, market_caps) -
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not open ticker %s: %s", symbol, exc)
         c["analyst_failed"] += 1
+        c["index_failed"] = int(require_history)
         return c
 
     if _try_analyst_snapshot(conn, market, symbol, ticker, today):
@@ -458,9 +518,12 @@ def _process_symbol_fundamentals(conn, market, symbol, yf, today, market_caps) -
         logger.warning("EPS ingestion failed for %s: %s", symbol, exc)
         c["eps_failed"] += 1
 
+    history_ok = False
     try:
-        if _try_earnings_fundamentals(conn, market, symbol, ticker, today):
+        if _try_earnings_fundamentals(conn, market, symbol, ticker, today,
+                                      force_reported=force_reported, require_history=require_history):
             c["earnings_ok"] += 1
+            history_ok = True
         else:
             c["earnings_skipped"] += 1
     except Exception as exc:  # noqa: BLE001
@@ -468,15 +531,21 @@ def _process_symbol_fundamentals(conn, market, symbol, yf, today, market_caps) -
         c["earnings_skipped"] += 1
 
     mc = market_caps.get(symbol)
-    if mc is None:
+    cap_ok = False
+    if mc is None or mc <= 0:
         c["valuation_skipped"] += 1
     else:
         try:
             db.upsert_market_cap(conn, market, symbol, today, mc)
             c["valuation_ok"] += 1
+            cap_ok = True
         except Exception as exc:  # noqa: BLE001
             logger.warning("Market-cap upsert failed for %s: %s", symbol, exc)
             c["valuation_failed"] += 1
+    if require_history and (not history_ok or not cap_ok):
+        c["index_failed"] = 1
+        logger.error("Required index refresh incomplete for %s: quarterly_history=%s market_cap=%s; earlier captures retained",
+                     symbol, history_ok, cap_ok)
 
     try:
         if _try_stock_signals(conn, market, symbol, ticker, today):
@@ -523,15 +592,39 @@ def cmd_ingest_fundamentals(args) -> int:
         "valuation_ok": 0, "valuation_skipped": 0, "valuation_failed": 0,
         "earnings_ok": 0, "earnings_skipped": 0,
         "signals_ok": 0, "signals_skipped": 0,
+        "index_required": 0, "index_failed": 0,
         "tickers": 0,
     }
 
     conn = db.get_connection()
+    membership_ok = True
+    pe_ok = True
+    refresh_indices = _index_membership_requested(args) and getattr(args, "include_index_members", False)
     try:
-        universe = _resolve_universe(conn, args)
-        universe = _apply_missing_filter(conn, args, universe, "fundamentals")
-        universe = _apply_earnings_window_filter(conn, args, universe)
+        if args.market == "india":
+            try:
+                db.require_index_fundamentals_schema(conn)
+                if _index_membership_requested(args):
+                    membership_ok = index_membership.refresh(conn, force=getattr(args, "force", False) or refresh_indices)
+            except Exception:
+                conn.rollback()
+                logger.exception("India index fundamentals schema/status unavailable; publish the additive dacpac")
+                return 1
+        if refresh_indices:
+            pe_ok = index_pe.refresh(conn, backfill=getattr(args, "backfill_history", False))
+        universe = _fundamentals_universe(conn, args)
+        if args.market == "india" and universe:
+            db.seed_tickers(conn, args.market, universe)
+        force_reported = getattr(args, "force", False) or getattr(args, "backfill_history", False)
+        required_indices = _index_member_symbols(conn, require_mapped=True) if refresh_indices and universe else set()
         symbols = [u["symbol"] for u in universe]
+        if refresh_indices and membership_ok and not required_indices:
+            logger.error("No verified mapped index constituents available for the required refresh")
+            return 1
+        missing_indices = required_indices - {symbol.upper() for symbol in symbols}
+        if missing_indices:
+            logger.error("Required index members are missing from the refresh universe: %s", sorted(missing_indices))
+            return 1
         counts["tickers"] = len(symbols)
         today = date.today()
         reporter = _progress_reporter(args, conn, len(symbols))
@@ -555,7 +648,9 @@ def cmd_ingest_fundamentals(args) -> int:
             for idx, symbol in enumerate(symbols):
                 reporter.update(idx)
                 _aggregate(_process_symbol_fundamentals(
-                    conn, args.market, symbol, yf, today, market_caps))
+                    conn, args.market, symbol, yf, today, market_caps,
+                    force_reported=force_reported or symbol.upper() in required_indices,
+                    require_history=symbol.upper() in required_indices))
         else:
             # One DB connection per worker (pyodbc connections are not thread-safe to share).
             pool: Queue = Queue()
@@ -567,19 +662,24 @@ def cmd_ingest_fundamentals(args) -> int:
                 wc = pool.get()
                 try:
                     return _process_symbol_fundamentals(
-                        wc, args.market, sym, yf, today, market_caps)
+                        wc, args.market, sym, yf, today, market_caps,
+                        force_reported=force_reported or sym.upper() in required_indices,
+                        require_history=sym.upper() in required_indices)
                 finally:
                     pool.put(wc)
 
             done = 0
             try:
                 with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futures = [ex.submit(_task, s) for s in symbols]
+                    futures = {ex.submit(_task, s): s for s in symbols}
                     for fut in as_completed(futures):
                         try:
                             _aggregate(fut.result())
                         except Exception as exc:  # noqa: BLE001 - never abort the whole run
                             logger.warning("Fundamentals worker failed: %s", exc)
+                            if futures[fut].upper() in required_indices:
+                                counts["index_required"] += 1
+                                counts["index_failed"] += 1
                         done += 1
                         reporter.update(done)
             finally:
@@ -619,7 +719,10 @@ def cmd_ingest_fundamentals(args) -> int:
             )
     finally:
         conn.close()
-    return 0
+    if counts["index_failed"]:
+        logger.error("Index fundamentals refresh failed for %s of %s required companies",
+                     counts["index_failed"], counts["index_required"])
+    return 0 if membership_ok and pe_ok and not counts["index_failed"] else 1
 
 
 def _safe_num(value):
@@ -948,6 +1051,8 @@ def _screener_refresh_due(conn, market: str, symbol: str) -> bool:
     unknown source, DB hiccup) resolves to True so we fetch rather than serve stale data.
     """
     try:
+        if market == "india" and not db.has_quarterly_history(conn, symbol):
+            return True
         state = db.get_reported_source_state(conn, market, symbol)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Screener cache check failed for %s: %s", symbol, exc)
@@ -970,7 +1075,8 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def _try_earnings_fundamentals(conn, market, symbol, ticker, as_of) -> bool:
+def _try_earnings_fundamentals(conn, market, symbol, ticker, as_of,
+                               *, force_reported=False, require_history=False) -> bool:
     """Compute reported quarterly earnings fundamentals and upsert.
 
     Reported financials (revenue / operating profit / net profit, current + previous +
@@ -986,6 +1092,7 @@ def _try_earnings_fundamentals(conn, market, symbol, ticker, as_of) -> bool:
     latest_q_end = None
     screener_eps: list[tuple] = []
     used_screener = False
+    history_rows = []
 
     # A symbol whose stored Screener financials are still current needs no reported-
     # financials refresh at all this run — not from Screener and not from Yahoo. Leaving every
@@ -993,7 +1100,7 @@ def _try_earnings_fundamentals(conn, market, symbol, ticker, as_of) -> bool:
     # ``preserve_on_null`` in db.upsert_earnings_fundamentals); re-fetching from Yahoo
     # instead would quietly overwrite good Screener numbers with weaker ones.
     refresh_reported = True
-    if screener.is_enabled(market):
+    if screener.is_enabled(market) and not force_reported and not require_history:
         refresh_reported = _screener_refresh_due(conn, market, symbol)
 
     # --- Reported financials, primary source: Screener.in (India only) ------------------
@@ -1011,6 +1118,7 @@ def _try_earnings_fundamentals(conn, market, symbol, ticker, as_of) -> bool:
             # (date, estimate, actual, surprise) — Screener has no estimate/surprise.
             screener_eps = [(d, None, v, None) for d, v in scr.eps_quarters]
             used_screener = True
+            history_rows = scr.quarters
 
     # --- Reported financials, fallback: yfinance quarterly income statement -------------
     # Skipped entirely when Screener already supplied a complete set; it is Yahoo's
@@ -1072,6 +1180,26 @@ def _try_earnings_fundamentals(conn, market, symbol, ticker, as_of) -> bool:
                 latest_q_end = stmt.columns[0].date()
             except Exception:  # noqa: BLE001
                 latest_q_end = None
+
+    if market == "india" and refresh_reported:
+        if not history_rows and stmt is not None:
+            history_rows = statement_quarters(stmt, symbol)
+        if history_rows:
+            try:
+                written = db.upsert_quarterly_fundamentals(conn, symbol, history_rows)
+                if require_history and not written:
+                    raise ValueError(f"No quarterly history persisted for required index member {symbol}")
+            except Exception:
+                conn.rollback()
+                logger.exception("Quarterly history write failed for %s", symbol)
+                if require_history:
+                    raise
+        else:
+            logger.warning(
+                "No dated quarterly history retained for %s: Screener unavailable/empty, "
+                "or Yahoo statement lacks explicit quarterly INR/reporting-basis metadata", symbol)
+            if require_history:
+                raise ValueError(f"Verified quarterly history unavailable for required index member {symbol}")
 
     if used_screener and used_yfinance_financials:
         reported_source = "mixed"
@@ -1493,6 +1621,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optimized daily run: only process tickers whose NextEarningsDate is within "
              "+/- N days (or not yet captured). Bypassed by --force or --symbols.",
     )
+    fundamentals.add_argument(
+        "--backfill-history", action="store_true",
+        help="Refetch dated quarterly history within the selected universe, bypassing "
+             "reported-data cache, --missing and earnings-window filters (India only).",
+    )
+    fundamentals.add_argument(
+        "--include-index-members", action="store_true",
+        help="India worker integration: include verified mapped index members alongside "
+             "worker-supplied Stage 2 --symbols; never widens limit/sectors/test-sample scopes.",
+    )
     _add_progress_args(fundamentals)
     fundamentals.set_defaults(func=cmd_ingest_fundamentals)
 
@@ -1502,6 +1640,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "backfill_history", False) and args.market != "india":
+        parser.error("--backfill-history is supported only for --market india")
 
     resource = getattr(args, "resource", None) or args.command
     market = getattr(args, "market", None)

@@ -8,6 +8,14 @@ public static class OptionsModelConfiguration
 {
     public static void ConfigureOptions(this ModelBuilder builder)
     {
+        builder.Entity<IndexAnalysisRun>().HasIndex(x => new { x.UserKey, x.IndexCode, x.Slot })
+            .IsUnique().HasFilter("[Status] = N'running'");
+        builder.Entity<OptionChainSnapshot>().HasIndex(x => new { x.UserKey, x.BrokerUserId, x.LoginAt, x.IndexCode })
+            .IsUnique().HasFilter("[Status] IN (N'queued', N'running')");
+        builder.Entity<IndexMembership>().HasOne<IndianStock>().WithMany()
+            .HasForeignKey(x => x.StockId).OnDelete(DeleteBehavior.NoAction);
+        builder.Entity<StockQuarterlyFundamentals>().HasOne<IndianStock>().WithMany()
+            .HasForeignKey(x => x.StockId).OnDelete(DeleteBehavior.NoAction);
         builder.Entity<StrangleRun>().HasIndex(x => new { x.UserKey, x.IndexCode, x.Action })
             .IsUnique().HasFilter("[Status] IN (N'queued', N'running')");
         builder.Entity<StrangleRun>().HasIndex(x => new { x.UserKey, x.GeneratedAt }).HasDatabaseName("IX_StrangleRuns_UserHistory");

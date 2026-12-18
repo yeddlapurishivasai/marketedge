@@ -230,6 +230,7 @@ public class IngestionService : IIngestionService
                 ["force"] = force,
                 ["missingOnly"] = missingOnly,
                 ["triggeredBy"] = triggeredBy,
+                ["indexFundamentalsRefresh"] = market == "india" && universe == "stage2" ? "fresh-v1" : null,
             }),
             CreatedAt = now,
         };

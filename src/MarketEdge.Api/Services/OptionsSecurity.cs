@@ -14,6 +14,16 @@ public sealed class OptionsSettings
     public string KiteRedirectUrl { get; set; } = "";
     public string TokenEncryptionKey { get; set; } = "";
     public bool AiEnabled { get; set; } = true;
+    public decimal? RiskFreeRate { get; set; }
+    public decimal? DividendYield { get; set; }
+    public decimal? CostPerLeg { get; set; }
+    public DateOnly? CostOverrideAsOf { get; set; }
+    public DateOnly? PricingOverrideAsOf { get; set; }
+    public string? PricingOverrideIndex { get; set; }
+    public string? PricingSource { get; set; }
+    public DateOnly? PricingAsOf { get; set; }
+    public bool EnableSpreadReferences { get; set; }
+    internal OptionsSettings Copy() => (OptionsSettings)MemberwiseClone();
     public bool StrangleAiEnabled { get; set; } = true;
     public string MetadataAdminRole { get; set; } = "Options.MetadataAdmin";
     public bool Configured => !string.IsNullOrWhiteSpace(KiteApiKey) &&
@@ -26,6 +36,11 @@ public sealed class OptionsSettings
         config.GetSection("Options").Bind(result);
         result.KiteApiKey = Environment.GetEnvironmentVariable("MARKETEDGE_KITE_API_KEY") ?? result.KiteApiKey;
         result.TokenEncryptionKey = Environment.GetEnvironmentVariable("MARKETEDGE_OPTIONS_TOKEN_KEY") ?? result.TokenEncryptionKey;
+        result.RiskFreeRate = config.GetValue<decimal?>("MARKETEDGE_OPTIONS_RISK_FREE_RATE") ?? result.RiskFreeRate;
+        result.DividendYield = config.GetValue<decimal?>("MARKETEDGE_OPTIONS_DIVIDEND_YIELD") ?? result.DividendYield;
+        result.CostPerLeg = config.GetValue<decimal?>("MARKETEDGE_OPTIONS_COST_PER_LEG") ?? result.CostPerLeg;
+        if (result.RiskFreeRate is < -0.05m or > 1m || result.DividendYield is < 0 or > 1m || result.CostPerLeg < 0)
+            throw new InvalidOperationException("Invalid index option rate, yield or cost per leg.");
         return result;
     }
 

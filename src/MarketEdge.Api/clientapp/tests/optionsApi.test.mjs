@@ -7,7 +7,7 @@ import ts from 'typescript';
 function loadApi(authFetch = () => { throw new Error('Unexpected network request'); }) {
   const source = readFileSync(new URL('../src/optionsApi.ts', import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const sandbox = { exports: {}, require: () => ({ authFetch }), URLSearchParams };
+  const sandbox = { exports: {}, require: () => ({ authFetch }), URLSearchParams, performance };
   vm.runInNewContext(compiled, sandbox);
   return sandbox.exports;
 }
@@ -22,6 +22,71 @@ function fixture() {
     }],
   };
 }
+test('index fundamentals is an authenticated read scoped by index and optional financial quarter', async () => {
+  const calls = [];
+  const api = loadApi(async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ indexCode: 'SENSEX', companies: [] }));
+  });
+  await api.fetchIndexFundamentals('NIFTY50');
+  await api.fetchIndexFundamentals('SENSEX', '2026-09-30');
+  assert.equal(calls[0].url, '/api/india/options/fundamentals?indexCode=NIFTY50');
+  assert.equal(calls[1].url, '/api/india/options/fundamentals?indexCode=SENSEX&quarterEnd=2026-09-30');
+  assert.ok(calls.every(call => !call.init?.method || call.init.method === 'GET'));
+});
+test('index technicals reads all selected-index paired history without chart-period parameters', async () => {
+  const calls = [];
+  const api = loadApi(async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ indexCode: 'SENSEX', range: 'all', points: [] }));
+  });
+  await api.fetchIndexTechnicals('NIFTY50');
+  await api.fetchIndexTechnicals('SENSEX');
+  assert.equal(calls[0].url, '/api/india/options/technicals?indexCode=NIFTY50');
+  assert.equal(calls[1].url, '/api/india/options/technicals?indexCode=SENSEX');
+  assert.ok(calls.every(call => !call.init?.method || call.init.method === 'GET'));
+});
+test('level refresh makes a single no-store request for the selected index', async () => {
+  const calls = [];
+  const api = loadApi(async (url, init) => {
+    calls.push([url, init?.method, init?.cache]);
+    return new Response(JSON.stringify({ status: 'completed', levels: { charts: [], expiries: [] } }));
+  });
+  await api.refreshOptionChain('SENSEX');
+  assert.deepEqual(calls, [['/api/india/options/chain/refresh?indexCode=SENSEX', 'POST', 'no-store']]);
+});
+test('analysis submits only the selected slot, scope, request ID and optional displayed date; history is a read', async () => {
+  const calls = [];
+  const api = loadApi(async (url, init) => {
+    calls.push({ url, init });
+    return Response.json(init.method === 'POST' ? { prediction: { source: 'calculated' }, error: 'AI unavailable' } : { items: [] });
+  });
+  const requestId = 'c0d59705-807e-4167-9960-b3fe73e84bd0';
+  const { signal } = new AbortController();
+  const result = await api.runIndexAnalysis('SENSEX', 'W2', requestId, '2026-12-24', signal);
+  assert.equal(result.prediction.source, 'calculated');
+  assert.equal(result.error, 'AI unavailable');
+  assert.equal(result.receipt.serverDate, null);
+  await api.runIndexAnalysis('NIFTY50', 'M1', requestId, undefined, signal);
+  await api.fetchAnalysisHistory('SENSEX', 'W2', signal);
+  assert.deepEqual(calls.map(({ url }) => url), ['/api/india/options/analysis', '/api/india/options/analysis',
+    '/api/india/options/analysis/history?indexCode=SENSEX&slot=W2']);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { indexCode: 'SENSEX', slot: 'W2', requestId, expectedExpiry: '2026-12-24' });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { indexCode: 'NIFTY50', slot: 'M1', requestId });
+  assert.ok(calls.every(({ init }) => init.signal === signal && init.cache === 'no-store'));
+  assert.equal(calls[2].init.method ?? 'GET', 'GET');
+  assert.equal(calls[2].init.body, undefined);
+});
+test('analysis records the server response clock separately from the original prediction', async () => {
+  const prediction = { generatedAt: '2026-12-14T05:00:10Z', stops: [{ validUntil: '2026-12-14T05:00:30Z' }] };
+  const date = 'Mon, 14 Dec 2026 05:00:20 GMT';
+  const api = loadApi(async () => Response.json({ prediction }, { headers: { Date: date } }));
+  const before = performance.now();
+  const result = await api.runIndexAnalysis('NIFTY50', 'W1', 'test');
+  assert.deepEqual(result.prediction, prediction);
+  assert.equal(result.receipt.serverDate, Date.parse(date));
+  assert.ok(result.receipt.monotonicTime >= before && result.receipt.monotonicTime <= performance.now());
+});
 test('deleteForecast uses authenticated DELETE and accepts an empty 204 without creating work', async () => {
   const calls = [];
   const api = loadApi(async (url, init) => {

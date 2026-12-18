@@ -12,6 +12,331 @@ export interface BrokerConnection {
   expiresAt?: string | null;
   lastError?: string | null;
 }
+export interface OiPeak {
+  strike: number;
+  openInterest: number;
+}
+export interface OptionExpiryLevels {
+  expiry: string;
+  nearest: boolean;
+  monthly: boolean;
+  support: number | null;
+  resistance: number | null;
+  highestCallOi: OiPeak | null;
+  highestPutOi: OiPeak | null;
+}
+export interface ChartLevels {
+  timeframe: '5m' | '1D' | '1W';
+  support: number | null;
+  resistance: number | null;
+  lastBarAt: string | null;
+  barCount: number;
+}
+export interface MarketInputQuote {
+  instrument: string;
+  expiry: string | null;
+  observedAt: string;
+  lastPrice: number;
+  previousClose: number | null;
+  changePct: number | null;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  delayed: boolean;
+}
+export interface OptionLevelSummary {
+  spot: number;
+  spotObservedAt: string;
+  basis: 'live' | 'last-session';
+  fromDailyClose?: boolean;
+  indiaVix: MarketInputQuote | null;
+  crudeOil: MarketInputQuote | null;
+  charts: ChartLevels[];
+  warnings: string[];
+  expiries: OptionExpiryLevels[];
+}
+export type SlotId = 'W1' | 'W2' | 'M1' | 'M2' | 'M3';
+export interface AnalysisSlot {
+  id: SlotId;
+  fundamentalPct: number;
+  expiry: string | null;
+  targetAt: string | null;
+  sessions: number | null;
+  overlap: string | null;
+  unavailableReason: string | null;
+}
+export interface OptionGreeks {
+  delta: number;
+  gamma: number;
+  theta: number;
+  vega: number;
+  rho: number;
+}
+export interface OptionMetric {
+  premium: number;
+  ivPct: number | null;
+  greeks: OptionGreeks | null;
+}
+export interface ExpiryMetrics {
+  expiry: string;
+  atmStrike: number | null;
+  call: OptionMetric | null;
+  put: OptionMetric | null;
+  straddle: number | null;
+  premiumDifference: number | null;
+  forward: number | null;
+  atmIvPct: number | null;
+  impliedMove: number | null;
+  impliedMovePct: number | null;
+  skewIvPoints: number | null;
+  wingPriceDifference: number | null;
+  futureSymbol: string | null;
+  futureExpiry: string | null;
+  futurePrice: number | null;
+  basisPoints: number | null;
+  observedAt: string | null;
+  priceBasis: string;
+  limitation: string | null;
+}
+export interface AnalysisMarket {
+  levels: OptionLevelSummary;
+  cutoff: string;
+  dayTarget: string | null;
+  dayLabel: string;
+  slots: AnalysisSlot[];
+  derivatives: ExpiryMetrics[];
+  statistics: {
+    atr14: number | null;
+    realisedVolPct: number | null;
+    gapPct: number | null;
+    openingLow: number | null;
+    openingHigh: number | null;
+    intradayChangePct: number | null;
+    return1Pct?: number | null;
+    return5Pct?: number | null;
+    return20Pct?: number | null;
+    completedBars?: number;
+    openingBreak?: 'above' | 'below' | 'inside' | null;
+    gapFilled?: boolean | null;
+    recentMovePct?: number | null;
+    reversal?: boolean | null;
+  };
+  warnings: string[];
+}
+export interface OptionChainResult {
+  indexCode: IndexCode;
+  status: 'disconnected' | 'completed';
+  levels: OptionLevelSummary | null;
+  market: AnalysisMarket | null;
+}
+export interface PriceBand {
+  low: number;
+  high: number;
+}
+export interface RangeOutlook {
+  role: 'day' | 'expiry' | 'day-expiry';
+  label: string;
+  targetAt: string;
+  travel: PriceBand;
+  close: PriceBand;
+  direction: 'Bullish' | 'Neutral' | 'Bearish';
+  samples: number | null;
+}
+export interface FuturesExit {
+  symbol: string;
+  expiry: string;
+  lower: number;
+  upper: number;
+  candleMinutes: number;
+  exitBy: string;
+}
+export interface ManualExitPlan {
+  intradayExitBy: string;
+  carryExitBy: string | null;
+  intraday: FuturesExit | null;
+  carry: FuturesExit | null;
+  planningOnly: boolean;
+  limitation: string | null;
+}
+export interface SpreadEstimate {
+  shortSymbol: string;
+  sell: number;
+  hedgeSymbol: string;
+  buy: number;
+  lotSize: number;
+  netCredit: number;
+  reward: number;
+  stressedLoss: number;
+  rewardRisk: number;
+  maxLoss: number;
+  estimatedCosts: number;
+  method: string;
+}
+export interface SpreadSide {
+  side: 'PE' | 'CE';
+  pair: SpreadEstimate | null;
+  reason: string | null;
+}
+export interface StopSide {
+  level: number;
+  basis: 'spot' | 'future';
+  status: 'confirmed' | 'provisional' | 'planning' | 'breached' | 'stale' | 'expired' | 'missing' | 'conflict';
+  code: string;
+  reason: string | null;
+  spread?: SpreadSide | null;
+}
+export interface TargetStops {
+  role: RangeOutlook['role'];
+  symbol: string | null;
+  futureExpiry: string | null;
+  candleMinutes: number;
+  exitBy: string;
+  validUntil: string | null;
+  put: StopSide;
+  call: StopSide;
+}
+export interface SellingReference {
+  legs: { symbol: string; action: string; type: string; strike: number }[];
+  lotSize: number;
+  grossCredit: number;
+  grossMaxLoss: number;
+  estimatedCosts: number | null;
+  netCredit: number | null;
+  netMaxLoss: number | null;
+  lowerBreakeven: number;
+  upperBreakeven: number;
+  intraday: FuturesExit;
+  carry: FuturesExit | null;
+  planningOnly: boolean;
+  instructions: string;
+}
+export interface ReferenceAnalytics {
+  legs: OptionMetric[];
+  netGreeks: OptionGreeks;
+}
+export interface PredictionOutput {
+  indexCode: IndexCode;
+  slot: SlotId;
+  expiry: string | null;
+  asOf: string;
+  generatedAt: string;
+  fundamentalPct: number;
+  effectiveFundamentalPct: number;
+  outlooks: RangeOutlook[];
+  calculatedOutlooks?: RangeOutlook[] | null;
+  manualExits?: ManualExitPlan | null;
+  stops?: TargetStops[] | null;
+  pricingSource?: string | null;
+  pricingAsOf?: string | null;
+  reference: SellingReference | null;
+  referenceLimitation: string | null;
+  reasons: string[];
+  limitations: string[];
+  source: 'ai' | 'calculated';
+  model: string;
+  rulesVersion: string;
+  promptVersion: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+}
+export interface AnalysisResponse {
+  disconnected?: boolean;
+  market: AnalysisMarket | null;
+  prediction: PredictionOutput | null;
+  analytics: ReferenceAnalytics | null;
+  error: string | null;
+  replayed: boolean;
+}
+export interface AnalysisReceipt {
+  serverDate: number | null;
+  wallTime: number;
+  monotonicTime: number;
+}
+export interface FundamentalGrowth {
+  value: number | null;
+  comparable: number;
+  negativeBases: number;
+  currentValue?: number | null;
+  previousValue?: number | null;
+}
+export interface IndexPePoint {
+  date: string;
+  pe: number | null;
+  unavailableReason: string | null;
+  close: number | null;
+  capturedAt: string;
+  sourceUrl: string;
+}
+export interface IndexTechnicals {
+  indexCode: IndexCode;
+  range: 'all' | '1m' | '3m' | '6m' | '1y';
+  from: string;
+  to: string;
+  latestPe: number | null;
+  asOf: string | null;
+  capturedAt: string | null;
+  sourceUrl: string | null;
+  status: string;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  historyFrom: string | null;
+  points: IndexPePoint[];
+  warnings: string[];
+  latestClose: number | null;
+  knownAt: string;
+}
+export interface IndexFundamentalCompany {
+  isin: string;
+  symbol: string | null;
+  companyName: string;
+  status: 'reported' | 'not-reported' | 'unmapped';
+  reportedAt: string | null;
+  reportingBasis: string | null;
+  source: string | null;
+  sourceUrl: string | null;
+  capturedAt: string | null;
+  sales: FundamentalGrowth;
+  operatingProfit: FundamentalGrowth;
+  pat: FundamentalGrowth;
+  eps: FundamentalGrowth;
+  growing: boolean | null;
+  marketCap: number | null;
+  marketCapAsOf: string | null;
+}
+export interface IndexFundamentals {
+  indexCode: IndexCode;
+  quarterEnd: string;
+  comparisonQuarterEnd: string;
+  quarters: string[];
+  membershipStatus: string;
+  membershipAsOf: string | null;
+  membershipCapturedAt: string | null;
+  lastAttemptAt: string | null;
+  membershipError: string | null;
+  membershipSources: string[];
+  summary: {
+    total: number;
+    reported: number;
+    reportedPct: number | null;
+    growing: number;
+    growthUnknown: number;
+    growingPct: number | null;
+    sales: FundamentalGrowth;
+    operatingProfit: FundamentalGrowth;
+    pat: FundamentalGrowth;
+    eps: FundamentalGrowth;
+  };
+  companies: IndexFundamentalCompany[];
+  warnings: string[];
+  refresh?: {
+    enabled: boolean;
+    hourIst: number;
+    status: string;
+    completedAt: string | null;
+    lastSuccessfulAt: string | null;
+  };
+}
 export interface OptionLeg {
   exchange: string;
   tradingSymbol: string;
@@ -369,7 +694,7 @@ export class OptionsApiError extends Error {
     this.name = 'OptionsApiError';
   }
 }
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
   const response = await authFetch(`${BASE}${path}`, init);
   if (!response.ok) {
     const text = await response.text();
@@ -382,6 +707,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ? 'Application sign-in is required. Sign in, then retry; broker login is separate.'
       : message || `Options request failed (${response.status}).`);
   }
+  return response;
+}
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await requestResponse(path, init);
   if (response.status === 204) return undefined as T;
   return response.json();
 }
@@ -391,6 +720,30 @@ function jsonBody(value: unknown): RequestInit {
 export const fetchOptionsConnection = () => request<BrokerConnection>('/connection');
 export const startOptionsLogin = () => request<{ loginUrl: string }>('/connection/login', { method: 'POST' });
 export const disconnectOptions = () => request<void>('/connection', { method: 'DELETE' });
+export const refreshOptionChain = (indexCode: IndexCode, signal?: AbortSignal) =>
+  request<OptionChainResult>(`/chain/refresh?${new URLSearchParams({ indexCode })}`, { method: 'POST', cache: 'no-store', signal });
+export async function runIndexAnalysis(indexCode: IndexCode, slot: SlotId, requestId: string, expectedExpiry?: string, signal?: AbortSignal) {
+  const response = await requestResponse('/analysis', {
+    ...jsonBody({ indexCode, slot, requestId, expectedExpiry }), cache: 'no-store', signal,
+  });
+  const serverDate = Date.parse(response.headers.get('Date') ?? '');
+  const receipt: AnalysisReceipt = {
+    serverDate: Number.isFinite(serverDate) ? serverDate : null,
+    wallTime: Date.now(), monotonicTime: globalThis.performance?.now() ?? 0,
+  };
+  const analysis: AnalysisResponse = await response.json();
+  return { ...analysis, receipt };
+}
+export const fetchAnalysisHistory = (indexCode: IndexCode, slot: SlotId, signal?: AbortSignal) =>
+  request<{ items: PredictionOutput[] }>(`/analysis/history?${new URLSearchParams({ indexCode, slot })}`, {
+    cache: 'no-store', signal,
+  });
+export const fetchIndexFundamentals = (indexCode: IndexCode, quarterEnd?: string) =>
+  request<IndexFundamentals>(`/fundamentals?${new URLSearchParams({
+    indexCode, ...(quarterEnd ? { quarterEnd } : {}),
+  })}`);
+export const fetchIndexTechnicals = (indexCode: IndexCode) =>
+  request<IndexTechnicals>(`/technicals?${new URLSearchParams({ indexCode })}`);
 export const fetchOptionsMetadata = () => request<OptionsMetadata>('/metadata');
 export const importOptionsMetadata = (data: OptionsMetadataImport) => request<unknown>('/metadata', jsonBody(data));
 export const createOptionsForecast = (indexCode: IndexCode, mode: ForecastMode, requestId: string) =>

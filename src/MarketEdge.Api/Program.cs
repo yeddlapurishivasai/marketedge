@@ -75,6 +75,21 @@ builder.Services.AddHttpClient<IManualYahooCandle, ManualYahooCandle>(c => {
 }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
     .RemoveAllLoggers();
 builder.Services.AddScoped<OptionsWorkspaceService>();
+builder.Services.AddScoped<IndexFundamentalsService>();
+builder.Services.AddScoped<IndexTechnicalsService>();
+builder.Services.AddScoped<IndexAnalysisService>();
+builder.Services.AddScoped<IndexAiForecaster>();
+builder.Services.AddScoped<IndexAnalysisHistory>();
+builder.Services.AddHttpClient<OptionChainService>(client =>
+    {
+        client.Timeout = TimeSpan.FromSeconds(25);
+        client.MaxResponseContentBufferSize = 48 * 1024 * 1024;
+    })
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
+    }).RemoveAllLoggers();
 builder.Services.AddScoped<StrangleService>();
 builder.Services.AddScoped<StrangleAiSelector>();
 builder.Services.AddHostedService<StrangleAiProcessor>();

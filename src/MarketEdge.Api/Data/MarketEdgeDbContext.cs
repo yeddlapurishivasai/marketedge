@@ -17,8 +17,16 @@ public class MarketEdgeDbContext : DbContext
     public DbSet<StrangleRun> StrangleRuns => Set<StrangleRun>();
     public DbSet<StrangleStrategy> StrangleStrategies => Set<StrangleStrategy>();
     public DbSet<BrokerConnection> OptionsConnections => Set<BrokerConnection>();
+    public DbSet<OptionChainSnapshot> OptionChainSnapshots => Set<OptionChainSnapshot>();
+    public DbSet<IndexAnalysisRun> IndexAnalysisRuns => Set<IndexAnalysisRun>();
     public DbSet<OptionsMarketIndex> OptionsIndices => Set<OptionsMarketIndex>();
     public DbSet<IndexConstituentHistory> OptionsConstituents => Set<IndexConstituentHistory>();
+    public DbSet<IndexMembership> IndexMemberships => Set<IndexMembership>();
+    public DbSet<IndexMembershipSource> IndexMembershipSources => Set<IndexMembershipSource>();
+    public DbSet<StockQuarterlyFundamentals> StockQuarterlyFundamentals => Set<StockQuarterlyFundamentals>();
+    public DbSet<IndexPeObservation> IndexPeHistory => Set<IndexPeObservation>();
+    public DbSet<IndexPeSource> IndexPeSources => Set<IndexPeSource>();
+    public DbSet<IndexValuationObservation> IndexValuationObservations => Set<IndexValuationObservation>();
     public DbSet<OptionsExchangeSession> OptionsSessions => Set<OptionsExchangeSession>();
     public DbSet<OptionsDerivativeInstrument> OptionsInstruments => Set<OptionsDerivativeInstrument>();
     public DbSet<OptionsSnapshotBatch> OptionsSnapshotBatches => Set<OptionsSnapshotBatch>();

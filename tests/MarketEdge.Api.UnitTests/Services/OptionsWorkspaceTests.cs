@@ -285,7 +285,7 @@ public sealed class OptionsWorkspaceTests
     {
         using var db = new MarketEdgeDbContext(new DbContextOptionsBuilder<MarketEdgeDbContext>()
             .UseSqlServer("Server=unused;Database=unused;Trusted_Connection=True;TrustServerCertificate=True").Options);
-        db.Model.GetEntityTypes().Count(x => x.GetSchema() == "options").Should().Be(16);
+        db.Model.GetEntityTypes().Count(x => x.GetSchema() == "options").Should().Be(24);
         db.Model.FindEntityType(typeof(OptionsDerivativeInstrument))!.FindPrimaryKey()!.Properties
             .Select(x => x.Name).Should().Equal("Exchange", "TradingSymbol");
         db.Model.FindEntityType(typeof(OptionsAiSelection))!.GetIndexes().Should()

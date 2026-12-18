@@ -97,6 +97,8 @@ def _build_args(cli: str, step: str, market: str, payload: dict,
         if isinstance(symbols, (list, tuple)):
             symbols = ",".join(str(s) for s in symbols)
         args += ["--symbols", str(symbols)]
+    if step == "fundamentals" and market == "india" and payload.get("includeIndexMembers"):
+        args.append("--include-index-members")
     if step == "bars" and payload.get("historyDays") is not None:
         args += ["--history-days", str(int(payload["historyDays"]))]
     # Let the step report live in-band progress straight to its JobRun row.
@@ -381,12 +383,13 @@ def run_stock_refresh_job(payload: dict) -> None:
 
 
 def run_fundamentals_job(payload: dict) -> None:
-    """Fundamentals-only refresh for the stage2 universe, or for an explicit symbol list.
+    """Fundamentals refresh for stage2 plus India's indices, or explicit symbols.
 
     Resolves the same stage2 symbol set the pre-close scan uses, then runs only the
     ``fundamentals`` ingestion step for those symbols (analyst snapshots, EPS forecasts,
     earnings fundamentals, market cap). Bars and the technical snapshot are intentionally
     left to the pre-close scan; this job just keeps fundamentals current overnight.
+    Normal India stage2 runs include verified index members, even with no stage2 stocks.
 
     When the payload carries an explicit ``symbols`` list — the per-stock "Recalculate
     fundamentals" action in the stock popup — universe resolution is skipped entirely and
@@ -401,6 +404,7 @@ def run_fundamentals_job(payload: dict) -> None:
         [str(s).strip().upper() for s in requested if str(s).strip()]
         if isinstance(requested, (list, tuple)) else []
     )
+    include_index_members = market == "india" and universe == "stage2" and not explicit_symbols
 
     cli = _resolve_cli()
     cli_dir = os.path.dirname(cli)
@@ -431,7 +435,7 @@ def run_fundamentals_job(payload: dict) -> None:
                         run_id, market, universe, len(symbols))
             tracker.complete("resolve", detail=f"{len(symbols)} symbols")
 
-        if not symbols:
+        if not symbols and not include_index_members:
             metrics = {"market": market, "universe": universe, "symbols": 0,
                        "output": "no symbols in universe"}
             tracker.skip("fundamentals", detail="no symbols in universe")
@@ -443,8 +447,7 @@ def run_fundamentals_job(payload: dict) -> None:
             # An explicitly requested recalculate must always refetch.
             step_payload = {**payload, "symbols": symbols, "force": True}
         elif universe == "stage2":
-            # Scope the fundamentals step to just the stage2 symbols.
-            step_payload = {**payload, "symbols": symbols}
+            step_payload = {**payload, "symbols": symbols, "includeIndexMembers": include_index_members}
         else:
             # Full-market refresh ("all"): let the CLI iterate the whole market and bypass
             # the earnings-window filter via --force. Passing thousands of --symbols would

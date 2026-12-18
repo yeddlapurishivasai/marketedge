@@ -6,36 +6,59 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { createOptionsFixture } from './optionsWorkspace.fixture.mjs';
 
 const require = createRequire(import.meta.url);
-function loadDisplay({ hooks, document, api = {}, router = {}, timers = {} } = {}) {
-  const source = readFileSync(new URL('../src/pages/OptionsPage.tsx', import.meta.url), 'utf8')
-    + '\nexport { Analysis, CandidateDetail, Strategies, Constituents, OptionalInputsNotice, WeightProvenance, BrokerBar, ForecastComposer, ForecastWarnings, AiSelection, SnapshotInputStatus, RangeForecast, ForecastViews, WorkspaceTabs, MarketContext, Reconciliation, StructuralFundamentalRange, InfoPopover, MarketMetrics, MetricCard, metricSemantics, metricGroups, IndexExitRule, SelectedSellingPlan, History, ConfirmForecastDelete, forecastDeletionReason, forecastAfterRemoval, timestamp };';
-  const compiled = ts.transpileModule(source + '\nexport { isWorking };', {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const sandbox = { exports: {}, Error, URL, URLSearchParams, document, ...timers, require: name => name === 'react' && hooks ? { ...React, ...hooks }
-    : name === 'lucide-react' ? new Proxy({}, { get: () => () => null })
-    : name === 'react-router-dom' ? router : name.startsWith('.') ? api : require(name) };
-  vm.runInNewContext(compiled, sandbox);
-  return sandbox.exports;
+const compiled = new Map();
+function loadDisplay({ hooks, api = {}, router = {}, window, timers = {}, technical = false, chain = false, analysis = false } = {}) {
+  const charts = new Map();
+  const chartModule = new Proxy({}, { get: (_, name) => {
+    if (!charts.has(name)) {
+      const component = ({ children }) => React.createElement('div', { 'data-chart': String(name) }, children);
+      component.displayName = String(name);
+      charts.set(name, component);
+    }
+    return charts.get(name);
+  } });
+  function load(file) {
+    if (!compiled.has(file)) {
+      const source = readFileSync(new URL(`../src/pages/${file}`, import.meta.url), 'utf8')
+        + (file === 'OptionsPage.tsx' ? '\nexport { BrokerBar, Fundamentals, Growth, timestamp };'
+          : file === 'OptionsAnalysis.tsx' ? '\nexport { AnalysisHistory, Forecast, TargetRows };' : '');
+      compiled.set(file, ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+      }).outputText);
+    }
+    const sandbox = { exports: {}, Error, URL, URLSearchParams, AbortController, crypto, window,
+      requestAnimationFrame: fn => fn(), document: { getElementById: () => null }, ...timers, require: name => {
+      if (name === 'react' && hooks) return { ...React, ...hooks };
+      if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
+      if (name === 'react-router-dom') return router;
+      if (name === 'recharts') return chartModule;
+      if (name === '../optionsApi') return api;
+      if (name === './optionsFormat' || name === './useOptionsWorkspace') return load(`${name}.ts`);
+      if (name === './OptionsGreeks') return load(`${name}.tsx`);
+      if (name.startsWith('.')) return { default: function OptionsSectionStub() { return null; } };
+      return require(name);
+    } };
+    vm.runInNewContext(compiled.get(file), sandbox);
+    return sandbox.exports;
+  }
+  return load(analysis ? 'OptionsAnalysis.tsx' : chain ? 'OptionsChain.tsx' : technical ? 'OptionsTechnicals.tsx' : 'OptionsPage.tsx');
 }
-
-function findElements(node, predicate) {
-  if (Array.isArray(node)) return node.flatMap(item => findElements(item, predicate));
+function elements(node, predicate) {
+  if (Array.isArray(node)) return node.flatMap(item => elements(item, predicate));
   if (!node || typeof node !== 'object') return [];
-  return [...(predicate(node) ? [node] : []), ...findElements(node.props?.children, predicate)];
+  return [...(predicate(node) ? [node] : []), ...elements(node.props?.children, predicate)];
 }
-function elementText(node) {
-  if (Array.isArray(node)) return node.map(elementText).join('');
-  return node && typeof node === 'object' ? elementText(node.props?.children) : node == null || typeof node === 'boolean' ? '' : String(node);
+function text(node) {
+  if (Array.isArray(node)) return node.map(text).join('');
+  return node && typeof node === 'object' ? text(node.props?.children) : node == null || typeof node === 'boolean' ? '' : String(node);
 }
-function hookRenderer(name, props = {}, api = {}) {
-  const slots = [], pending = [], timers = new Map();
-  let cursor = 0, dirty = true, tree, timerId = 0;
-  const changed = (a, b) => !a || !b || a.length !== b.length || a.some((value, i) => !Object.is(value, b[i]));
+function hookRenderer(name, props = {}, { api = {}, search = '', assign = () => {}, technical = false, chain = false, analysis = false, environment = {} } = {}) {
+  const slots = [], pending = [], intervals = new Map(), searches = [];
+  let cursor = 0, dirty = true, tree, intervalId = 0;
   const hooks = {
+    useRef(initial) { const i = cursor++; return slots[i] ||= { current: initial }; },
     useState(initial) {
       const i = cursor++;
       if (!slots[i]) {
@@ -47,1080 +70,831 @@ function hookRenderer(name, props = {}, api = {}) {
       }
       return [slots[i].value, slots[i].set];
     },
-    useRef(initial) { const i = cursor++; return slots[i] ||= { current: initial }; },
-    useId() { const i = cursor++; return `test-${i}`; },
-    useCallback(callback, deps) {
-      const i = cursor++;
-      if (!slots[i] || changed(slots[i].deps, deps)) slots[i] = { value: callback, deps };
-      return slots[i].value;
-    },
     useEffect(effect, deps) {
       const i = cursor++;
-      if (!slots[i] || changed(slots[i].deps, deps)) {
+      if (!slots[i] || deps.some((value, j) => !Object.is(value, slots[i].deps[j]))) {
         const previous = slots[i];
         slots[i] = { deps };
         pending.push(() => { previous?.cleanup?.(); slots[i].cleanup = effect(); });
       }
     },
   };
-  const ui = loadDisplay({ hooks, api, router: { useSearchParams: () => [new URLSearchParams(), () => {}] },
-    timers: { setInterval: () => ++timerId, clearInterval: () => {},
-      setTimeout: callback => { const id = ++timerId; timers.set(id, callback); return id; },
-      clearTimeout: id => timers.delete(id) } });
+  const ui = loadDisplay({ hooks, api, technical, chain, analysis,
+    router: { NavLink: () => null, useSearchParams: () => [new URLSearchParams(search), value => searches.push(value)] },
+    window: { location: { assign } },
+    timers: { setInterval: callback => { const id = ++intervalId; intervals.set(id, callback); return id; },
+      clearInterval: id => intervals.delete(id), clearTimeout: id => intervals.delete(id),
+      setTimeout: callback => { const id = ++intervalId; intervals.set(id, callback); return id; }, ...environment } });
   const render = () => {
-    cursor = 0; dirty = false;
-    tree = ui[name](props);
+    cursor = 0; dirty = false; tree = ui[name](props);
     pending.splice(0).forEach(effect => effect());
     return tree;
   };
   render();
   return {
-    ui, timers, render, get tree() { return tree; },
-    get view() { return findElements(tree, item => item.type === ui.ForecastViews)[0]?.props; },
+    ui, render, intervals, searches, get tree() { return tree; },
+    get broker() { return elements(tree, item => item.type === ui.BrokerBar)[0]?.props; },
+    get fundamentals() { return elements(tree, item => item.type === ui.Fundamentals)[0]?.props; },
+    get analysis() { return elements(tree, item => item.props?.run && item.props.current)[0]?.props; },
     async flush() {
       for (let i = 0; i < 15; i++) { await Promise.resolve(); if (dirty) render(); }
-      assert.equal(dirty, false, 'component state settled');
+      assert.equal(dirty, false);
     },
     dispose() { slots.forEach(slot => slot.cleanup?.()); },
   };
 }
-class FixtureOptionsError extends Error {
-  constructor(status, text) { super(text); this.status = status; }
-}
-function deletionWorkspace({ ids = [3, 2], deleteStatus, detailMissing = false, initialReadError = false } = {}) {
-  const records = ids.map(id => ({ ...createOptionsFixture(), id }));
-  const calls = [];
-  let firstRead = true;
-  const api = {
-    OptionsApiError: FixtureOptionsError,
-    fetchOptionsConnection: async () => ({ status: 'disconnected' }),
-    fetchOptionsMetadata: async () => ({}),
-    fetchOptionsForecasts: async () => { calls.push('list'); return { items: records }; },
-    fetchOptionsForecast: async id => {
-      calls.push(`get:${id}`);
-      if (firstRead && initialReadError) { firstRead = false; throw new FixtureOptionsError(503, 'Detail temporarily unavailable'); }
-      if (detailMissing && id === 3) throw new FixtureOptionsError(404, 'Not found');
-      return records.find(item => item.id === id);
-    },
-    deleteForecast: async id => {
-      calls.push(`delete:${id}`);
-      if (deleteStatus) throw new FixtureOptionsError(deleteStatus, `Server detail ${deleteStatus}`);
-      records.splice(records.findIndex(item => item.id === id), 1);
-    },
-    createOptionsForecast: () => assert.fail('Deletion must not generate a forecast or AI call'),
+const growth = (value = null, comparable = value == null ? 0 : 1, negativeBases = 0) => ({ value, comparable, negativeBases });
+function fixture(indexCode = 'NIFTY50', quarterEnd = '2026-09-30') {
+  return {
+    indexCode, quarterEnd, comparisonQuarterEnd: '2025-09-30', quarters: ['2026-09-30', '2026-06-30'],
+    membershipStatus: 'available', membershipAsOf: '2026-12-13', membershipCapturedAt: '2026-12-13T04:30:00Z',
+    membershipError: null, membershipSources: ['https://example.test/members'], warnings: [],
+    summary: { total: 50, reported: 1, reportedPct: 2, growing: 1, growthUnknown: 49, growingPct: 2,
+      sales: growth(18.8), operatingProfit: growth(20.2), pat: growth(21.3), eps: growth(21.5) },
+    companies: [
+      { isin: 'TEST1', symbol: 'SYNTHETIC', companyName: 'Synthetic Reported Company', status: 'reported',
+        reportedAt: '2026-10-30', reportingBasis: 'consolidated', source: 'test',
+        sourceUrl: 'https://example.test/result', capturedAt: '2026-12-13T04:30:00Z',
+        sales: growth(18.8), operatingProfit: growth(20.2), pat: growth(21.3), eps: growth(21.5),
+        marketCap: 123450000000, marketCapAsOf: '2026-12-12T10:00:00Z' },
+      { isin: 'TEST2', symbol: null, companyName: 'Synthetic Unreported Company', status: 'not-reported',
+        reportedAt: null, reportingBasis: null, source: null, sourceUrl: null, capturedAt: null,
+        sales: growth(), operatingProfit: growth(), pat: growth(), eps: growth(), marketCap: null, marketCapAsOf: null },
+    ],
   };
-  return { renderer: hookRenderer('default', {}, api), calls };
+}
+function pageApi(overrides = {}) {
+  const calls = [];
+  const api = new Proxy({
+    fetchOptionsConnection: async () => { calls.push('connection'); return { configured: true, status: 'disconnected' }; },
+    fetchIndexFundamentals: async (index, quarter) => { calls.push(['fundamentals', index, quarter]); return fixture(index, quarter); },
+    startOptionsLogin: async () => { calls.push('login'); return { loginUrl: 'https://kite.zerodha.com/connect/login?v=3' }; },
+    disconnectOptions: async () => { calls.push('disconnect'); },
+    ...overrides,
+  }, { get(target, key) {
+    if (key in target) return target[key];
+    throw new Error(`Unexpected dependency on removed feature: ${String(key)}`);
+  } });
+  return { api, calls };
 }
 
-test('history deletion requires confirmation, supports cancel/Escape and invokes delete only on explicit confirm', async () => {
+test('two workspace tabs default to Market Data without restoring old feature requests or making AI calls', async () => {
+  const { api, calls } = pageApi();
+  const page = hookRenderer('default', {}, { api, search: 'tab=strangle-selling' });
+  await page.flush();
+  assert.deepEqual(calls, ['connection', ['fundamentals', 'NIFTY50', undefined]]);
+  assert.equal(page.fundamentals.data.indexCode, 'NIFTY50');
+  const tabs = elements(page.tree, node => node.props?.role === 'tab');
+  assert.deepEqual(tabs.map(text), ['Market Data', 'AI Analysis']);
+  assert.equal(tabs[0].props['aria-selected'], true);
+  assert.doesNotMatch(text(page.tree), /Get Forecast|Strategies|Strangle/);
+  tabs[1].props.onClick();
+  await page.flush();
+  assert.equal(page.analysis.connected, false);
+  const { default: Analysis } = loadDisplay({ analysis: true });
+  const markup = renderToStaticMarkup(React.createElement(Analysis, page.analysis));
+  assert.equal(markup.match(/disabled="">Run AI analysis/g)?.length, 5);
+  assert.equal(markup.match(/aria-haspopup="dialog"/g)?.length, 5);
+  page.broker.refresh();
+  await page.flush();
+  assert.deepEqual(calls, ['connection', ['fundamentals', 'NIFTY50', undefined], 'connection']);
+  page.dispose();
+  assert.equal(page.intervals.size, 0);
+});
+
+test('index/quarter selection ignores late responses and does not request forecasts or ingestion', async () => {
   const requests = [];
-  let restored = 0;
-  const row = { ...createOptionsFixture(), id: 3 };
-  const history = hookRenderer('History', { items: [row], selectedId: 3, open: () => {}, onDelete: id => requests.push(id) });
-  const clickDelete = () => findElements(history.tree, node => node.props?.['aria-label'] === 'Delete forecast #3')[0]
-    .props.onClick({ currentTarget: { isConnected: true, focus: () => restored++ } });
-  clickDelete(); await history.flush();
-  assert.equal(requests.length, 0);
-  let dialog = hookRenderer('ConfirmForecastDelete', findElements(history.tree, node => node.type === history.ui.ConfirmForecastDelete)[0].props);
-  assert.match(elementText(dialog.tree), /cannot be undone/);
-  findElements(dialog.tree, node => node.type === 'button' && elementText(node) === 'Cancel')[0].props.onClick();
-  await history.flush(); dialog.dispose();
-  assert.equal(findElements(history.tree, node => node.type === history.ui.ConfirmForecastDelete).length, 0);
-  assert.equal(requests.length, 0);
-  assert.equal(restored, 1);
-  clickDelete(); await history.flush();
-  dialog = hookRenderer('ConfirmForecastDelete', findElements(history.tree, node => node.type === history.ui.ConfirmForecastDelete)[0].props);
-  findElements(dialog.tree, node => node.props?.role === 'alertdialog')[0].props.onKeyDown({ key: 'Escape', preventDefault() {} });
-  await history.flush(); dialog.dispose();
-  assert.equal(requests.length, 0);
-  clickDelete(); await history.flush();
-  dialog = hookRenderer('ConfirmForecastDelete', findElements(history.tree, node => node.type === history.ui.ConfirmForecastDelete)[0].props);
-  findElements(dialog.tree, node => node.type === 'button' && elementText(node) === 'Delete permanently')[0].props.onClick();
-  await history.flush(); dialog.dispose(); history.dispose();
-  assert.deepEqual(requests, [3]);
+  const { api } = pageApi({ fetchIndexFundamentals: (index, quarter) => new Promise(resolve => requests.push({ index, quarter, resolve })) });
+  const page = hookRenderer('default', {}, { api });
+  const select = () => elements(page.tree, node => node.type === 'select');
+  select()[0].props.onChange({ target: { value: 'SENSEX' } });
+  await page.flush();
+  requests[1].resolve(fixture('SENSEX'));
+  await page.flush();
+  assert.equal(page.fundamentals.data.indexCode, 'SENSEX');
+  requests[0].resolve(fixture());
+  await page.flush();
+  assert.equal(page.fundamentals.data.indexCode, 'SENSEX');
+  select()[1].props.onChange({ target: { value: '2026-06-30' } });
+  await page.flush();
+  assert.equal(requests[2].index, 'SENSEX');
+  assert.equal(requests[2].quarter, '2026-06-30');
+  assert.equal(page.fundamentals, undefined);
+  requests[2].resolve(fixture('SENSEX', '2026-06-30'));
+  await page.flush();
+  assert.equal(page.fundamentals.data.quarterEnd, '2026-06-30');
+  page.dispose();
 });
 
-test('known active forecast, AI and job states disable deletion without treating absent AI as pending', () => {
-  const { forecastDeletionReason, History } = loadDisplay();
-  const complete = { ...createOptionsFixture(), ai: null };
-  assert.equal(forecastDeletionReason(complete), '');
-  for (const item of [
-    { ...complete, status: 'queued' }, { ...complete, status: 'running' },
-    { ...complete, aiStatus: 'pending' }, { ...complete, ai: { status: 'running' } },
-    { ...complete, jobStatus: 'running' }, { ...complete, jobRunStatus: 'queued' },
-  ]) {
-    assert.ok(forecastDeletionReason(item));
-    const markup = renderToStaticMarkup(React.createElement(History, { items: [item], selectedId: null, open() {}, onDelete() {} }));
-    assert.match(markup, /aria-label="Delete forecast #[^"]+"[^>]*disabled/);
-  }
-  assert.ok(forecastDeletionReason(complete, { ...complete, ai: { status: 'pending' } }));
-  assert.ok(forecastDeletionReason(complete, null, { status: 'running' }));
-  const deleting = renderToStaticMarkup(React.createElement(History, { items: [complete], selectedId: null, open() {}, onDelete() {}, deletingId: complete.id }));
-  assert.match(deleting, /aria-label="Deleting forecast #[^"]+"[^>]*disabled/);
-});
-
-test('selected deletion loads the latest remaining saved version and final deletion clears all selected detail', async () => {
-  const { renderer, calls } = deletionWorkspace();
-  await renderer.flush();
-  assert.equal(renderer.view.detail.id, 3);
-  await renderer.view.onDelete(3); await renderer.flush();
-  assert.deepEqual(Array.from(renderer.view.history, item => item.id), [2]);
-  assert.equal(renderer.view.selectedId, 2);
-  assert.equal(renderer.view.detail.id, 2);
-  assert.deepEqual(calls, ['list', 'get:3', 'delete:3', 'get:2']);
-  await renderer.view.onDelete(2); await renderer.flush();
-  assert.equal(renderer.view.history.length, 0);
-  assert.equal(renderer.view.selectedId, null);
-  assert.equal(renderer.view.detail, null);
-  assert.equal(renderer.view.job, null);
-  assert.match(elementText(renderer.tree), /Forecast #2 deleted/);
-  assert.deepEqual(calls.filter(call => call.startsWith('delete:')), ['delete:3', 'delete:2']);
-  renderer.dispose();
-});
-
-test('unselected deletion preserves the currently viewed immutable detail', () => {
-  const { forecastAfterRemoval } = loadDisplay();
-  const rows = [3, 2, 1].map(id => ({ id }));
-  const next = forecastAfterRemoval(rows, 3, 2);
-  assert.equal(next.selectedId, 3);
-  assert.deepEqual(Array.from(next.history, row => row.id), [3, 1]);
-  assert.deepEqual(rows.map(row => row.id), [3, 2, 1]);
-});
-
-test('stale DELETE and detail GET 404 evict locally, refresh history and never fetch the deleted ID again', async () => {
-  for (const options of [{ deleteStatus: 404 }, { detailMissing: true }]) {
-    const { renderer, calls } = deletionWorkspace(options);
-    await renderer.flush();
-    if (!options.detailMissing) { await renderer.view.onDelete(3); await renderer.flush(); }
-    assert.equal(renderer.view.selectedId, 2);
-    assert.equal(renderer.view.detail.id, 2);
-    assert.deepEqual(Array.from(renderer.view.history, item => item.id), [2]);
-    assert.equal(calls.filter(call => call === 'get:3').length, 1);
-    assert.equal(renderer.timers.size, 0, 'no stale-detail retry timer');
-    assert.match(elementText(renderer.tree), /deleted or is no longer available.*History refreshed/);
-    assert.equal(findElements(renderer.tree, node => node.props?.role === 'alert').length, 0);
-    renderer.dispose();
-  }
-});
-
-test('403 and 409 remain specific and visible after refresh, without removing history or automatically retrying DELETE', async () => {
-  for (const status of [403, 409]) {
-    const { renderer, calls } = deletionWorkspace({ deleteStatus: status });
-    await renderer.flush();
-    await renderer.view.onDelete(3); await renderer.flush();
-    assert.equal(renderer.view.detail.id, 3);
-    assert.equal(renderer.view.selectedId, 3);
-    assert.equal(renderer.view.history.length, 2);
-    const alerts = findElements(renderer.tree, node => node.props?.role === 'alert').map(elementText).join(' ');
-    assert.match(alerts, status === 403 ? /do not have permission/ : /AI selection or its job is active/);
-    assert.match(alerts, new RegExp(`Server detail ${status}`));
-    assert.equal(calls.filter(call => call.startsWith('delete:')).length, 1);
-    renderer.dispose();
-  }
-});
-
-test('removing the final stale version clears its earlier read error and cancels pending detail retries', async () => {
-  const { renderer, calls } = deletionWorkspace({ ids: [3], deleteStatus: 404, initialReadError: true });
-  await renderer.flush();
-  assert.equal(renderer.timers.size, 1);
-  assert.match(elementText(renderer.tree), /Detail temporarily unavailable/);
-  await renderer.view.onDelete(3); await renderer.flush();
-  assert.equal(renderer.view.history.length, 0);
-  assert.equal(renderer.view.selectedId, null);
-  assert.equal(renderer.view.detail, null);
-  assert.equal(renderer.timers.size, 0);
-  assert.equal(findElements(renderer.tree, node => node.props?.role === 'alert').length, 0);
-  assert.equal(calls.filter(call => call === 'get:3').length, 1);
-  renderer.dispose();
-});
-
-const quoteOnly = {
-  id: 'quote-only', side: 'selling', riskTier: 'high', strategy: 'put-credit-spread',
-  expiry: '2026-11-10', lotSize: 75, netPremium: 1000, maxProfit: null, maxLoss: null,
-  costEstimate: null, capitalBasis: null, rewardRisk: null, probabilityOfProfit: null,
-  probabilityType: 'unavailable', scenarioIds: ['base'], estimatedStopLoss: null,
-  targetProfit: null, grossMaxLoss: 6500, grossMaxProfit: 1000, grossTargetProfit: 500,
-  warnings: ['Gross before charges only'], technicalStop: { lower: 24900, upper: null },
-  legs: [
-    { exchange: 'NFO', tradingSymbol: 'SELL', direction: 'sell', quantity: 75, strike: 25000 },
-    { exchange: 'NFO', tradingSymbol: 'BUY', direction: 'buy', quantity: 75, strike: 24900 },
-  ],
-};
-
-test('epoch sentinels, blank and invalid observation times are unavailable while valid source precision is preserved', () => {
-  const { timestamp } = loadDisplay();
-  for (const value of [undefined, null, '', '   ', '0', '1970-01-01', '1970-01-01T00:00:00Z',
-    '1970-01-01T05:30:00+05:30', '1970-01-01T00:00:00+05:30', 'invalid date', '2026-02-30'])
-    assert.equal(timestamp(value), 'Unavailable', String(value));
-  assert.equal(timestamp('2026-11-09'), '2026-11-09 (source date)');
-  assert.equal(timestamp(' 2026-11-09 '), '2026-11-09 (source date)');
-  assert.match(timestamp('2026-11-09T12:05:06Z'), /9 Nov 2026, 5:35 pm IST/);
-});
-
-test('legacy epoch quote times never appear as real dates or receive fresh replacements in saved display fields', () => {
-  const { ForecastViews, CandidateDetail } = loadDisplay();
-  const detail = createOptionsFixture();
-  const epoch = '1970-01-01T00:00:00Z';
-  detail.analysis.spotObservedAt = epoch;
-  detail.analysis.quoteAsOf = epoch;
-  detail.analysis.snapshotPolicy.quoteAsOf = epoch;
-  detail.analysis.executionStatus = 'unavailable';
-  detail.analysis.snapshotPolicy.executionStatus = 'unavailable';
-  const original = JSON.stringify(detail);
-  const markup = renderToStaticMarkup(React.createElement(ForecastViews, {
-    tab: 'Analysis', onTabChange() {}, detail, history: [detail], selectedId: detail.id,
-    open() {}, openCandidate() {}, clock: Date.parse('2026-11-10T02:00:00Z'), job: null,
-  }));
-  assert.match(markup, /Quotes observed Unavailable/);
-  assert.match(markup, /Underlying quote observed<\/dt><dd>Unavailable/);
-  assert.equal((markup.match(/.{0,70}1970.{0,70}/g) || []).join('\n'), '');
-  const candidate = { ...quoteOnly, quoteAsOf: epoch,
-    legs: quoteOnly.legs.map(leg => ({ ...leg, quoteObservedAt: epoch })) };
-  const legs = renderToStaticMarkup(React.createElement(CandidateDetail, { candidate }));
-  assert.match(legs, /Quote reference: Unavailable/);
-  assert.doesNotMatch(legs, /1970/);
-  const history = hookRenderer('History', {
-    items: [{ ...detail, targetAt: 'invalid date', generatedAt: epoch }], selectedId: detail.id, open() {},
+test('fundamentals errors are visible/retryable and broker failures do not hide stored fundamentals', async () => {
+  let attempts = 0;
+  const { api } = pageApi({
+    fetchOptionsConnection: async () => { throw new Error('Connection unavailable'); },
+    fetchIndexFundamentals: async () => { if (!attempts++) throw new Error('Publish schema'); return fixture(); },
   });
-  findElements(history.tree, node => node.type === 'input' && node.props.type === 'date')[0].props.onChange({ target: { value: '2026-11-09' } });
-  history.render();
-  assert.match(elementText(history.tree), /No forecasts match/);
-  history.dispose();
-  assert.equal(JSON.stringify(detail), original, 'immutable source epoch remains untouched');
+  const page = hookRenderer('default', {}, { api });
+  await page.flush();
+  assert.match(text(page.tree), /Publish schema/);
+  elements(page.tree, node => node.type === 'button' && text(node) === 'Retry fundamentals')[0].props.onClick();
+  await page.flush();
+  assert.equal(page.broker.error, 'Connection unavailable');
+  assert.ok(page.fundamentals);
+  page.dispose();
 });
 
-test('quote-only alternatives display gross payoffs separately and never turn missing fees into net values', () => {
-  const { CandidateDetail, Strategies } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(Strategies, { side: 'selling', candidates: [quoteOnly] }));
-  assert.match(markup, /quote-only/);
-  assert.doesNotMatch(markup, /withheld/);
-  assert.match(markup, /Gross expiry loss \/ reward \(before charges\)/);
-  assert.match(markup, /Charges are unavailable/);
-  assert.match(markup, /no fee-inclusive loss cap/);
-  assert.match(markup, /₹6,500/);
-  const detail = renderToStaticMarkup(React.createElement(CandidateDetail, { candidate: quoteOnly }));
-  for (const label of ['Maximum loss', 'Maximum profit', 'Estimated costs', 'Capital basis', 'Profit target'])
-    assert.ok(detail.includes(`<dt>${label}</dt><dd>Unavailable</dd>`), label);
-  assert.match(detail, /Estimated stop loss \(not guaranteed\)<\/dt><dd>Unavailable/);
+test('summary is initially collapsed and can reveal all constituents including unreported rows', async () => {
+  const data = fixture();
+  const view = hookRenderer('Fundamentals', { data });
+  const button = () => elements(view.tree, node => node.type === 'button' && node.props['aria-controls'])[0];
+  const panel = () => elements(view.tree, node => node.props.id === 'options-fundamental-companies')[0];
+  assert.equal(button().props['aria-expanded'], false);
+  assert.equal(panel().props.hidden, true);
+  button().props.onClick();
+  await view.flush();
+  assert.equal(button().props['aria-expanded'], true);
+  assert.equal(panel().props.hidden, false);
+  assert.match(text(panel()), /Synthetic Reported Company/);
+  assert.match(text(panel()), /Synthetic Unreported Company/);
+  assert.match(text(panel()), /Not reported/);
+  assert.match(text(panel()), /Unavailable/);
+  assert.match(text(view.tree), /Median EPS/);
+  assert.match(text(view.tree), /49 unknown/);
+  button().props.onClick();
+  await view.flush();
+  assert.equal(panel().props.hidden, true);
 });
 
-test('leg observation times remain explicit and never fall back to forecast or aggregate quote times', () => {
-  const { CandidateDetail } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(CandidateDetail, { candidate: {
-    ...quoteOnly, quoteAsOf: '2026-11-10T10:00:00Z',
-    legs: [{ ...quoteOnly.legs[0], quoteObservedAt: '2026-11-09T10:00:00Z' }, quoteOnly.legs[1]],
-  } }));
-  assert.match(markup, /<th>Quote observed<\/th>/);
-  assert.match(markup, /9 Nov 2026/);
-  assert.match(markup, /<\/td><td>Unavailable<\/td><\/tr>/);
+test('financial display labels loss bases and coverage, keeps dates honest and rejects unsafe source links', () => {
+  const { Fundamentals, Growth, timestamp } = loadDisplay();
+  const data = fixture();
+  data.companies[0].sourceUrl = 'javascript:alert(1)';
+  data.membershipSources.push('http://unsafe.test');
+  data.membershipError = 'Membership refresh failed';
+  const markup = renderToStaticMarkup(React.createElement(Fundamentals, { data }));
+  assert.match(markup, /₹12,345 Cr/);
+  assert.match(markup, /2026-10-30 \(source date\)/);
+  assert.match(markup, /current minus prior/);
+  assert.match(markup, /role="alert"/);
+  assert.doesNotMatch(markup, /javascript:|unsafe\.test/);
+  const loss = renderToStaticMarkup(React.createElement(Growth, { metric: growth(50, 1, 1), total: 50, aggregate: true }));
+  assert.match(loss, /Loss base: 1/);
+  assert.match(loss, /1 \/ 50 comparable/);
+  assert.match(loss, /\+50%/);
+  for (const invalid of ['', '0', '1970-01-01', 'invalid']) assert.equal(timestamp(invalid), 'Unavailable');
 });
 
-test('planning v4 premiums identify references and last-traded books without claiming entry fills or outcome P&L', () => {
-  const { CandidateDetail, Reconciliation } = loadDisplay();
-  const candidate = { ...quoteOnly, executionStatus: 'planning-only', requiresLiveRevalidation: true,
-    legs: quoteOnly.legs.map(leg => ({ ...leg, entryPrice: 42, priceBasis: 'last-traded-reference', quoteObservedAt: '2026-11-09T10:00:00Z' })) };
-  const markup = renderToStaticMarkup(React.createElement(CandidateDetail, { candidate }));
-  assert.match(markup, /Reference premium \(signed credit\/debit, before charges\)/);
-  assert.match(markup, /Last-traded reference · no executable book/);
-  assert.match(markup, /Reference premiums only, not entry fills/);
-  assert.doesNotMatch(markup, /<th>Entry estimate|Entry premium \(/);
-  const detail = workspaceFixture();
-  detail.analysis.candidates = [candidate];
-  detail.strategyOutcomes = [{ candidateId: candidate.id, status: 'unavailable', payload: {
-    status: 'unavailable', netHypotheticalPnl: 111, grossHypotheticalPnl: 123, exitAt: '2026-11-10T10:00:00Z',
-  } }];
-  const outcome = renderToStaticMarkup(React.createElement(Reconciliation, { detail }));
-  assert.match(outcome, /Recorded net hypothetical P&amp;L<\/dt><dd>Unavailable/);
-  assert.match(outcome, /Recorded gross hypothetical P&amp;L \(before charges\)<\/dt><dd>Unavailable/);
-  assert.match(outcome, /Observed exit time<\/dt><dd>Unavailable/);
+test('missing membership displays unavailable counts, not a successful zero-company index', () => {
+  const { Fundamentals } = loadDisplay();
+  const data = fixture();
+  data.membershipStatus = 'unavailable';
+  data.membershipCapturedAt = null;
+  data.membershipSources = [];
+  data.companies = [];
+  data.warnings = ['Verified membership is unavailable.'];
+  data.summary = { total: 0, reported: 0, reportedPct: null, growing: 0, growthUnknown: 0,
+    growingPct: null, sales: growth(), operatingProfit: growth(), pat: growth(), eps: growth() };
+  const markup = renderToStaticMarkup(React.createElement(Fundamentals, { data }));
+  assert.match(markup, /Verified membership is unavailable/);
+  assert.doesNotMatch(markup, />0 \/ 0</);
+  assert.match(markup, /disabled=""/);
 });
 
-test('unknown-cost long calls are not misrepresented as having known unbounded net rewards', () => {
-  const { CandidateDetail } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(CandidateDetail, {
-    candidate: { ...quoteOnly, strategy: 'long-call', side: 'buying', grossMaxProfit: null },
-  }));
-  assert.match(markup, /Maximum profit<\/dt><dd>Unavailable/);
-  assert.match(markup, /Unbounded gross at expiry \(before charges\)/);
-  const legacy = { ...quoteOnly, costEstimate: 2, maxLoss: 6502, maxProfit: null, strategy: 'long-call' };
-  const legacyMarkup = renderToStaticMarkup(React.createElement(CandidateDetail, { candidate: legacy }));
-  assert.match(legacyMarkup, /Unbounded at expiry \(not a promised return\)/);
+test('PAT exposes actual comparison amounts and the nightly check never hides a failed refresh', () => {
+  const { Fundamentals } = loadDisplay();
+  const data = fixture();
+  data.summary.pat = { ...growth(-11.66), currentValue: 255934e7, previousValue: 289723e7 };
+  data.refresh = { enabled: true, hourIst: 20, status: 'failed',
+    completedAt: '2026-12-14T15:00:00Z', lastSuccessfulAt: '2026-12-11T15:00:00Z' };
+  const markup = renderToStaticMarkup(React.createElement(Fundamentals, { data }));
+  assert.match(markup, /-11.66%/);
+  assert.match(markup, /Current: ₹2,55,934 Cr/);
+  assert.match(markup, /Year-ago: ₹2,89,723 Cr/);
+  assert.match(markup, /weekdays at 20:00 IST/);
+  assert.match(markup, /latest refresh did not complete successfully/);
+  assert.match(markup, /not adjusted earnings/);
 });
 
-test('normal workspace has no admin import/editor; missing source facts still point to automatic refresh', () => {
-  const { Constituents } = loadDisplay();
-  const source = readFileSync(new URL('../src/pages/OptionsPage.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /MetadataImport|importOptionsMetadata|validateMetadataImport|type="file"|Metadata JSON|override JSON template/);
-  const constituents = renderToStaticMarkup(React.createElement(Constituents, { items: [] }));
-  assert.match(constituents, /Automatic public-reference refresh is pending or unavailable/);
-  assert.doesNotMatch(constituents, /manual import|admin override/);
-  assert.doesNotMatch(constituents, /Import authoritative/);
-});
-
-test('request notice explicitly makes model and cost configuration nonblocking with metric limitations', () => {
-  const { OptionalInputsNotice } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(OptionalInputsNotice));
-  assert.match(markup, /configuration are optional; they do not block forecasts/);
-  assert.match(markup, /IV, Greeks, model probabilities, future repricing and model-derived stop-loss estimates are unavailable/);
-  assert.match(markup, /only gross payoffs before charges are available/);
-  assert.match(markup, /net profit, net profit probabilities and fee-inclusive maximum loss are unavailable/);
-  assert.match(markup, /No missing value is assumed to be zero/);
-});
-
-const proxyWeights = {
-  sourceType: 'etf-holdings-proxy', sourceDate: '2026-10-31',
-  sourceUrl: 'https://example.org/nippon-holdings.xlsx',
-  method: 'Normalize disclosed equity holdings to one hundred percent', rawEquityNavPct: 99.87,
-};
-const proxyValuation = {
-  symbol: 'FIXTURE', companyName: 'Synthetic fixture', weightPct: 5.25,
-  weightSource: 'auto:nippon-niftybees-etf-holdings-proxy', weightAsOf: '2026-10-31',
-  fairBase: null, method: 'Unavailable',
-};
-
-test('analysis and constituent views prominently disclose dated ETF proxy weights, not official/live weights', () => {
-  const { Analysis, Constituents } = loadDisplay();
-  const analysis = renderToStaticMarkup(React.createElement(Analysis, { data: {
-    dimensions: [], scenarios: [], constituents: [proxyValuation], referenceData: { weights: proxyWeights },
-  } }));
-  const constituents = renderToStaticMarkup(React.createElement(Constituents, {
-    items: [proxyValuation], weights: proxyWeights,
-  }));
-  for (const markup of [analysis, constituents]) {
-    const visible = markup.split('<details')[0];
-    assert.match(visible, /ETF proxy weight provenance/);
-    assert.match(visible, /Nippon NiftyBeES ETF holdings proxy/);
-    assert.match(visible, /As of 2026-10-31/);
-    assert.match(visible, /not official or live index weights/);
-    assert.match(markup, /Normalize disclosed equity holdings/);
-    assert.match(markup, /99\.87%/);
-    assert.match(markup, /href="https:\/\/example.org\/nippon-holdings.xlsx"/);
-  }
-  assert.match(constituents, /5\.25% equity-normalized ETF proxy weight/);
-  assert.match(constituents, /Weight as of: 2026-10-31/);
-  assert.match(constituents, /Weight source: auto:nippon-niftybees-etf-holdings-proxy/);
-  assert.doesNotMatch(constituents, /5\.25% index weight/);
-});
-
-test('valuation provenance remains visible without reference metadata and legacy snapshots never imply official weights', () => {
-  const { Constituents, WeightProvenance } = loadDisplay();
-  const fallback = renderToStaticMarkup(React.createElement(Constituents, { items: [proxyValuation] }));
-  assert.match(fallback, /Nippon NiftyBeES ETF holdings proxy/);
-  assert.match(fallback, /As of 2026-10-31/);
-  const legacy = { ...proxyValuation };
-  delete legacy.weightSource;
-  delete legacy.weightAsOf;
-  const original = JSON.stringify(legacy);
-  const legacyMarkup = renderToStaticMarkup(React.createElement(Constituents, { items: [legacy] }));
-  assert.doesNotMatch(legacyMarkup, /Nippon NiftyBeES|% index weight/);
-  assert.match(legacyMarkup, /Weight source: Unavailable in original snapshot/);
-  assert.match(legacyMarkup, /Weight as of: Unavailable/);
-  assert.equal(JSON.stringify(legacy), original);
-  const unsafe = renderToStaticMarkup(React.createElement(WeightProvenance, {
-    weights: { sourceType: 'etf-holdings-proxy', sourceUrl: 'javascript:alert(1)' },
-  }));
-  assert.doesNotMatch(unsafe, /href=/);
-  assert.match(unsafe, /As of Unavailable/);
-});
-
-function elements(node, predicate) {
-  if (Array.isArray(node)) return node.flatMap(child => elements(child, predicate));
-  if (!React.isValidElement(node)) return [];
-  return [...(predicate(node) ? [node] : []), ...elements(node.props.children, predicate)];
-}
-const composerProps = {
-  indexCode: 'NIFTY50', mode: 'daily', dailyLabel: "Today's Forecast",
-  connected: true, runState: 'idle', missingCalendar: false, changeSelection() {}, generate() {},
-};
-
-test('one forecast action includes final AI and exposes accessible disconnected and pipeline states', () => {
-  const { ForecastComposer } = loadDisplay();
-  for (const [runState, connected, disabled, label] of [
-    ['idle', true, false, 'Get Forecast'], ['idle', false, true, 'Get Forecast'],
-    ['submitting', true, true, 'Starting forecast…'], ['running', true, true, 'Running forecast…'],
-    ['selecting', true, true, 'Final AI selection…'],
-  ]) {
-    const tree = ForecastComposer({ ...composerProps, runState, connected });
-    const buttons = elements(tree, node => node.type === 'button');
-    assert.equal(buttons.length, 1);
-    assert.equal(buttons[0].props.disabled, disabled);
-    assert.equal(buttons[0].props['aria-busy'], runState !== 'idle');
-    const markup = renderToStaticMarkup(tree);
-    assert.ok(markup.includes(label));
-    assert.match(markup, /automatic final AI selection/);
-    if (!connected) assert.match(markup, /Broker connection required for a new run/);
-    for (const select of elements(tree, node => node.type === 'select'))
-      assert.equal(select.props.disabled, runState !== 'idle');
-    assert.match(markup, /aria-label="About Forecast rules &amp; optional inputs"/);
-    assert.match(markup, /aria-expanded="false"/);
-    assert.doesNotMatch(markup, /<details[^>]*open=/);
-  }
-});
-
-test('index/horizon controls preserve callbacks and only explicit forecast action generates', () => {
-  const { ForecastComposer } = loadDisplay();
-  const calls = [];
-  const tree = ForecastComposer({
-    ...composerProps, changeSelection: (...args) => calls.push(args), generate: () => calls.push('generate'),
-  });
-  assert.deepEqual(calls, []);
-  const [index, horizon] = elements(tree, node => node.type === 'select');
-  index.props.onChange({ target: { value: 'SENSEX' } });
-  horizon.props.onChange({ target: { value: 'weekly' } });
-  assert.deepEqual(calls, [['SENSEX', 'daily'], ['NIFTY50', 'weekly']]);
-  elements(tree, node => node.type === 'button')[0].props.onClick();
-  assert.equal(calls.at(-1), 'generate');
-});
-
-test('broker bar uses secondary controls and leaves expiry/login failures visible, details collapsed', () => {
+test('broker control states preserve expiry, configuration and callback errors without old forecast copy', () => {
   const { BrokerBar } = loadDisplay();
-  const props = {
-    connection: { configured: true, status: 'connected', brokerUserId: 'DEMO', expiresAt: '2026-11-10T00:30:00Z' },
-    error: '', callbackStatus: null, busy: false, clock: Date.parse('2026-11-09T12:00:00Z'),
-    login() {}, disconnect() {}, refresh() {},
-  };
+  const props = { connection: { configured: true, status: 'connected', brokerUserId: 'DEMO', expiresAt: '2026-12-14T00:30:00Z' },
+    error: '', callbackStatus: null, busy: false, clock: Date.parse('2026-12-13T10:00:00Z'),
+    login() {}, disconnect() {}, refresh() {} };
   const connected = renderToStaticMarkup(React.createElement(BrokerBar, props));
   assert.match(connected, /Connected/);
-  assert.match(connected, /Account DEMO/);
-  assert.match(connected, /Expires /);
-  assert.doesNotMatch(connected, /btn-primary|<details[^>]*open=/);
-  const expired = renderToStaticMarkup(React.createElement(BrokerBar, {
-    ...props, clock: Date.parse('2026-11-11T00:00:00Z'), error: 'Broker rejected credentials',
+  assert.match(connected, /Re-login/);
+  assert.match(connected, /Disconnect Zerodha/);
+  const expired = renderToStaticMarkup(React.createElement(BrokerBar, { ...props, clock: Date.parse('2026-12-15T00:00:00Z') }));
+  assert.match(expired, /Session expired/);
+  assert.doesNotMatch(expired, /Disconnect Zerodha/);
+  const unconfigured = renderToStaticMarkup(React.createElement(BrokerBar, {
+    ...props, connection: { configured: false, status: 'disconnected' }, callbackStatus: 'error',
   }));
-  const visible = expired.replace(/<details[\s\S]*?<\/details>/g, '');
-  assert.match(visible, /Session expired/);
-  assert.match(visible, /Re-login to run a new forecast/);
-  assert.match(visible, /role="alert"[^>]*>Broker rejected credentials/);
-  assert.match(visible, /Re-login/);
+  assert.match(unconfigured, /Broker setup required/);
+  assert.match(unconfigured, /Broker login failed/);
+  assert.doesNotMatch(unconfigured, /forecast|saved data/i);
 });
 
-test('routine assumptions are collapsed but model limitations, actionable and unknown warnings remain visible', () => {
-  const { ForecastWarnings } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(ForecastWarnings, { items: [
-    'Daily-only technicals: opening range unavailable', 'Rate/dividend yield unavailable: no model metrics',
-    'Underlying quote is stale; all candidates suppressed', 'Underlying quote is stale; all candidates suppressed',
-    'Unexpected source failure',
-  ] }));
-  const [visible, notes] = markup.split('<details');
-  assert.match(visible, /Underlying quote is stale/);
-  assert.match(visible, /Unexpected source failure/);
-  assert.equal((visible.match(/Underlying quote is stale/g) || []).length, 1);
-  assert.doesNotMatch(visible, /Daily-only technicals/);
-  assert.match(visible, /Rate\/dividend/);
-  assert.match(visible, /Model &amp; source limitations/);
-  assert.match(notes, /Model assumptions &amp; technical notes/);
-  assert.match(notes, /Daily-only technicals/);
-  assert.doesNotMatch(markup, /<details[^>]*open=/);
+test('login accepts only the existing official HTTPS broker host and failures remain visible', async () => {
+  for (const loginUrl of ['http://kite.zerodha.com/connect/login', 'https://kite.zerodha.com.attacker.test',
+    'https://user:pass@kite.zerodha.com/connect/login', 'javascript:alert(1)', 'https://kite.zerodha.com/connect/login?v=3']) {
+    const assigned = [];
+    const { api } = pageApi({ startOptionsLogin: async () => ({ loginUrl }) });
+    const page = hookRenderer('default', {}, { api, assign: value => assigned.push(value) });
+    await page.flush();
+    await page.broker.login();
+    await page.flush();
+    if (loginUrl === 'https://kite.zerodha.com/connect/login?v=3') assert.deepEqual(assigned, [loginUrl]);
+    else { assert.equal(assigned.length, 0); assert.match(page.broker.error, /official HTTPS Zerodha/); }
+    page.dispose();
+  }
 });
 
-test('pending AI does not render six repeated empty warnings and never provides another run action', () => {
-  const { AiSelection } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(AiSelection, {
-    detail: { status: 'completed', ai: { status: 'pending' }, analysis: { candidates: [], scenarios: [] } },
-    openCandidate() {},
-  }));
-  assert.match(markup, /AI selection is pending/);
-  assert.doesNotMatch(markup, /options-selection |Get Forecast|Run AI|Re-run/);
-  assert.match(markup, /no separate paid AI rerun/);
+test('disconnect refreshes broker state only and callback refresh removes feedback without navigating tabs', async () => {
+  const { api, calls } = pageApi();
+  const page = hookRenderer('default', {}, { api, search: 'connection=connected' });
+  await page.flush();
+  await page.broker.disconnect();
+  await page.flush();
+  assert.deepEqual(calls, ['connection', ['fundamentals', 'NIFTY50', undefined], 'disconnect', 'connection']);
+  page.broker.refresh();
+  await page.flush();
+  assert.equal(page.searches[0].has('connection'), false);
+  assert.equal(page.searches[0].has('tab'), false);
+  page.dispose();
 });
 
-test('disabled AI is terminal, does not block generation or deletion and remains explicit', () => {
-  const { isWorking, forecastDeletionReason, AiSelection } = loadDisplay();
-  const detail = { ...createOptionsFixture(),
-    ai: { status: 'skipped', selection: null, errorMessage: 'AI selection is disabled by configuration.' } };
-  assert.equal(isWorking(detail), false);
-  assert.equal(forecastDeletionReason(detail, detail), '');
-  const markup = renderToStaticMarkup(React.createElement(AiSelection, { detail, openCandidate() {} }));
-  assert.match(markup, /AI selection is disabled by configuration/);
-  assert.doesNotMatch(markup, /AI selection is pending|Final AI selection in progress/);
-});
-
-test('snapshot indicators keep model and gross/net limitations visible without duplicating the provenance section', () => {
-  const { SnapshotInputStatus } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(SnapshotInputStatus, { data: {
-    modelInputs: { riskFreeRate: null, dividendYield: null, roundTripCostPerLeg: null },
-    candidates: [], warnings: [], referenceData: { weights: proxyWeights },
-  } }));
-  assert.match(markup, /Model metrics unavailable · optional inputs missing/);
-  assert.match(markup, /Gross before charges · net loss cap unavailable/);
-  assert.doesNotMatch(markup, /ETF proxy/);
-  assert.doesNotMatch(markup, /<details/);
-});
-
-test('AI shortlist shows gross expiry risk instead of a fabricated net cap and only opens saved strategies', () => {
-  const { AiSelection } = loadDisplay();
-  const calls = [];
-  const detail = {
-    status: 'completed', analysis: { candidates: [quoteOnly], scenarios: [{ id: 'base', label: 'Base', low: 24800, high: 25200 }] },
-    ai: { status: 'completed', selection: { scenarioId: 'base', recommendations: [
-      { side: 'selling', riskTier: 'high', candidateId: quoteOnly.id, reason: 'Gross payoff comparison only' },
-    ] } },
-  };
-  const tree = AiSelection({ detail, openCandidate: candidate => calls.push(candidate.id) });
-  const markup = renderToStaticMarkup(tree);
-  assert.match(markup, /Gross expiry loss ₹6,500 before charges\. Net loss cap unavailable/);
-  assert.doesNotMatch(markup, /Net max loss ₹|₹0/);
-  const buttons = elements(tree, node => node.type === 'button');
-  assert.equal(buttons.length, 1);
-  assert.deepEqual(calls, []);
-  buttons[0].props.onClick();
-  assert.deepEqual(calls, ['quote-only']);
-});
-
-test('hundreds of common contract warnings become counted summaries with every unique original accessible', () => {
-  const { ForecastWarnings } = loadDisplay();
-  const quoteWarnings = Array.from({ length: 266 }, (_, index) => {
-    const reason = index < 200 ? 'stale/future quote' : index < 240 ? 'zero/missing executable quote'
-      : index < 260 ? 'wide spread' : 'invalid tick size';
-    return `${index % 2 ? 'BFO:SENSEX' : 'NFO:NIFTY'}UI${index}CE: ${reason}`;
-  });
-  const important = [
-    'NFO:AUTHCE: broker authentication failed; re-login required',
-    'NFO:ARBITRAGECE: arbitrage-invalid executable quote',
-    'ETF holdings proxy dated 2026-10-31; not official/live index weights',
-    'Rate/dividend yield unavailable: IV and Greeks unavailable',
-    'Round-trip charges unavailable: gross before charges only',
-    'Underlying quote stale; all actionable candidates suppressed',
-  ];
-  const originals = [...quoteWarnings, quoteWarnings[0], ...important];
-  const originalCopy = JSON.stringify(originals);
-  const markup = renderToStaticMarkup(React.createElement(ForecastWarnings, { items: originals }));
-  const [visible, fullDetails] = markup.split('<details');
-  assert.match(visible, /266 contracts affected/);
-  assert.match(visible, /Stale or future-dated quotes <strong>200<\/strong>/);
-  assert.match(visible, /Missing or zero bid\/ask <strong>40<\/strong>/);
-  assert.match(visible, /Wide spreads <strong>20<\/strong>/);
-  assert.match(visible, /Invalid tick metadata <strong>6<\/strong>/);
-  assert.doesNotMatch(visible, /NFO:NIFTYUI0CE|BFO:SENSEXUI1CE/);
-  for (const warning of important) assert.ok(visible.includes(warning), warning);
-  assert.match(fullDetails, /View 266 distinct contract warnings/);
-  assert.match(fullDetails, /tabindex="0" role="region" aria-label="Full contract quote warnings"/);
-  for (const warning of quoteWarnings) assert.ok(fullDetails.includes(warning), warning);
-  assert.equal((markup.match(/NFO:NIFTYUI0CE: stale\/future quote/g) || []).length, 1);
-  assert.doesNotMatch(markup, /<details[^>]*open=/);
-  assert.equal(JSON.stringify(originals), originalCopy);
-});
-
-test('quote grouping never absorbs global stale warnings, unknown failures or instrument authentication errors', () => {
-  const { ForecastWarnings } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(ForecastWarnings, { items: [
-    'NFO:TESTCE: stale/future quote', 'NFO:TESTCE: wide spread',
-    'NFO:TESTCE: invalid access token', 'BFO:TESTPE: unknown quote failure',
-    'Underlying quote is stale/future-dated; all actionable candidates suppressed.',
-  ] }));
-  const [visible, details] = markup.split('<details');
-  assert.match(visible, /1 contract affected/);
-  assert.match(visible, /invalid access token/);
-  assert.match(visible, /unknown quote failure/);
-  assert.match(visible, /all actionable candidates suppressed/);
-  assert.match(details, /View 2 distinct contract warnings/);
-});
-
-function workspaceFixture() {
-  const scenarios = [
-    { id: 'narrow', label: 'Narrow', low: 25011.37, high: 25121.49 },
-    { id: 'base', label: 'Baseline', low: 24901.23, high: 25231.87 },
-    { id: 'wide', label: 'Wide', low: 24791.11, high: 25341.99 },
-  ].map(item => ({ ...item, probability: null, probabilityType: 'unavailable', targetAt: '2026-11-11T10:00:00Z' }));
-  const selling = { ...quoteOnly, id: 'only-selling', executionStatus: 'planning-only', quoteAsOf: '2026-11-09T10:00:00Z' };
-  const buying = { ...quoteOnly, id: 'only-buying', side: 'buying', strategy: 'long-call', grossMaxProfit: null,
-    executionStatus: 'planning-only', quoteObservedAt: '2026-11-09T10:00:00Z', legs: [{ ...quoteOnly.legs[0], direction: 'buy', optionType: 'CE' }] };
+function peFixture(indexCode = 'NIFTY50') {
   return {
-    id: 501, indexCode: 'NIFTY50', mode: 'daily', status: 'completed', generatedAt: '2026-11-10T00:00:00Z',
-    targetAt: '2026-11-11T10:00:00Z', ai: { status: 'completed', selection: { scenarioId: null, recommendations: [] } },
-    analysis: {
-      schemaVersion: 'options.v1', spot: 25050, bias: 'neutral', scenarios,
-      dimensions: [{ key: 'technicals', label: 'Technicals', score: 55, coverage: 1, scale: 'Bearish to bullish', indicators: [] }],
-      candidates: [selling, buying], constituents: [proxyValuation], referenceData: { weights: proxyWeights },
-      executionStatus: 'planning-only', quoteAsOf: '2026-11-09T10:00:00Z',
-      warnings: ['NFO:NIFTYQUOTECE: stale/future quote', 'Rate/dividend yield unavailable: no IV/Greeks'],
-    },
+    indexCode, range: 'all', from: '2024-12-13', to: '2026-12-13', latestPe: indexCode === 'SENSEX' ? 21.51 : 21.11,
+    latestClose: indexCode === 'SENSEX' ? 84605.19 : 25921.8, knownAt: '2026-12-13T04:30:00Z',
+    asOf: '2026-12-11', capturedAt: '2026-12-13T04:30:00Z', sourceUrl: 'https://example.test/official.csv',
+    status: 'ready', lastCheckedAt: '2026-12-13T04:30:00Z', lastError: null, historyFrom: '2025-12-15',
+    points: [{ date: '2024-12-09', pe: 21, unavailableReason: null, close: null,
+      capturedAt: '2026-12-12T04:30:00Z', sourceUrl: 'https://example.test/legacy.csv' },
+      { date: '2026-12-10', pe: null, unavailableReason: 'Publisher unavailable', close: 25000,
+        capturedAt: '2026-12-13T04:30:00Z', sourceUrl: 'https://example.test/na.csv' },
+      { date: '2026-12-11', pe: indexCode === 'SENSEX' ? 21.51 : 21.11, unavailableReason: null,
+        close: indexCode === 'SENSEX' ? 84605.19 : 25921.8,
+        capturedAt: '2026-12-13T04:30:00Z', sourceUrl: 'https://example.test/latest.csv' }], warnings: [],
   };
 }
 
-test('controlled tab callbacks render exclusive real panels with matching accessible tab/panel semantics', () => {
-  const { ForecastViews, WorkspaceTabs } = loadDisplay();
-  const detail = workspaceFixture();
-  let selected = 'Analysis';
-  let actions = 0;
-  const props = { detail, history: [detail], selectedId: 501, job: null, clock: Date.parse('2026-11-10T00:00:00Z'),
-    open() { actions++; }, openCandidate() { actions++; }, onTabChange(next) { selected = next; } };
-  const expected = {
-    Analysis: 'Forecast price ranges', Constituents: 'Constituent valuations',
-    'Selling Strategies': 'Selling strategy alternatives', 'Buying Strategies': 'Buying strategy alternatives',
-    History: 'Original prediction versus observed outcome',
-  };
-  for (const [tab, heading] of Object.entries(expected)) {
-    const tabs = WorkspaceTabs({ tab: selected, onChange: props.onTabChange, historyCount: 1 });
-    const target = elements(tabs, node => node.props.role === 'tab' && node.props.id === `options-tab-${tab.toLowerCase().replaceAll(' ', '-')}`)[0];
-    target.props.onClick();
-    assert.equal(selected, tab);
-    const tree = ForecastViews({ ...props, tab: selected });
-    const panels = elements(tree, node => node.props.role === 'tabpanel');
-    assert.equal(panels.length, 1);
-    assert.equal(target.props['aria-controls'], panels[0].props.id);
-    const markup = renderToStaticMarkup(panels[0]);
-    assert.ok(markup.includes(heading), `${tab}: ${heading}`);
-    for (const [other, otherHeading] of Object.entries(expected))
-      if (other !== tab) assert.ok(!markup.includes(otherHeading), `${tab} leaked ${other}`);
-    const selectedTabs = elements(WorkspaceTabs({ tab: selected, onChange: props.onTabChange, historyCount: 1 }),
-      node => node.props.role === 'tab' && node.props['aria-selected']);
-    assert.equal(selectedTabs.length, 1);
-    if (tab !== 'Analysis') {
-      assert.doesNotMatch(markup, /NFO:NIFTYQUOTECE|Data quality &amp; model limitations|Forecast price ranges/);
-      assert.doesNotMatch(renderToStaticMarkup(tree), /NFO:NIFTYQUOTECE|Data quality &amp; model limitations/);
-    }
-    if (tab === 'Selling Strategies') {
-      assert.match(markup, /only-selling/);
-      assert.doesNotMatch(markup, /only-buying|Buying AI selection/);
-      assert.match(markup, /Selling AI selection/);
-      assert.match(markup, /1 selling alternative/);
-      assert.match(markup, /NOT currently executable/);
-      assert.match(markup, /No selling alternative was selected by AI/);
-      assert.doesNotMatch(markup, /options-selection is-no-trade/);
-    }
-    if (tab === 'Buying Strategies') {
-      assert.match(markup, /only-buying|Buying AI selection/);
-      assert.match(markup, /1 buying alternative/);
-      assert.doesNotMatch(markup, /only-selling|Selling AI selection/);
-    }
-  }
-  assert.equal(actions, 0, 'Changing tabs must never create a forecast or select a strategy');
+test('paired chart shows all history without period buttons and uses separate labelled axes with truthful gaps', async () => {
+  const calls = [];
+  const page = hookRenderer('default', { indexCode: 'NIFTY50' }, {
+    technical: true, api: { fetchIndexTechnicals: async (...args) => { calls.push(args); return peFixture(); } },
+  });
+  await page.flush();
+  assert.deepEqual(calls, [['NIFTY50']]);
+  const selected = elements(page.tree, node => node.type === 'button' && node.props['aria-pressed']);
+  assert.equal(selected.length, 0);
+  const markup = renderToStaticMarkup(page.tree);
+  assert.match(markup, /21.11x/);
+  assert.doesNotMatch(markup, /21.11%/);
+  assert.match(markup, /11 Dec 2026/);
+  assert.match(markup, /Official source/);
+  assert.match(markup, /Publisher unavailable/);
+  assert.match(markup, /25,921.8 pts/);
+  assert.match(markup, /Captured at/);
+  assert.match(markup, /Later backfills were not known/);
+  const chart = elements(page.tree, node => node.type?.displayName === 'LineChart')[0];
+  assert.equal(chart.props.data.length, 3);
+  assert.equal(chart.props.data[1].pe, null);
+  assert.equal(chart.props.data[0].close, null);
+  assert.equal(chart.props.data[0].date, '2024-12-09');
+  const lines = elements(page.tree, node => node.type?.displayName === 'Line');
+  assert.deepEqual(lines.map(line => line.props.dataKey), ['pe', 'close']);
+  assert.ok(lines.every(line => line.props.connectNulls === false && line.props.type === 'linear'));
+  const axes = elements(page.tree, node => node.type?.displayName === 'YAxis');
+  assert.deepEqual(axes.map(axis => axis.props.yAxisId), ['pe', 'close']);
+  assert.equal(axes[1].props.orientation, 'right');
+  assert.match(markup, /Left: P\/E \(x\)/);
+  assert.match(markup, /Right: close \(pts\)/);
+  page.dispose();
 });
 
-test('tab keyboard callbacks change controlled state and focus without triggering forecast work', () => {
-  const { WorkspaceTabs } = loadDisplay();
-  let current = 'Analysis', focused = '', prevented = false;
-  const tabs = WorkspaceTabs({ tab: current, historyCount: 0, onChange(next) { current = next; } });
-  const first = elements(tabs, node => node.props.role === 'tab')[0];
-  const event = key => ({ key, preventDefault() { prevented = true; }, currentTarget: { parentElement: {
-    querySelector(selector) { return { focus() { focused = selector; } }; },
-  } } });
-  first.props.onKeyDown(event('ArrowRight'));
-  assert.equal(current, 'Constituents');
-  assert.equal(focused, '#options-tab-constituents');
-  assert.equal(prevented, true);
-  first.props.onKeyDown(event('End'));
-  assert.equal(current, 'History');
-  first.props.onKeyDown(event('Home'));
-  assert.equal(current, 'Analysis');
-});
-
-test('actual numeric scenario bounds remain prominent without probabilities and before dimensions/warnings', () => {
-  const { Analysis, RangeForecast } = loadDisplay();
-  const detail = workspaceFixture();
-  const markup = renderToStaticMarkup(React.createElement(Analysis, { data: detail.analysis, targetAt: detail.targetAt }));
-  const rangeIndex = markup.indexOf('Forecast price ranges');
-  assert.ok(rangeIndex >= 0 && rangeIndex < markup.indexOf('Analysis dimensions'));
-  assert.ok(rangeIndex < markup.indexOf('Data quality &amp; model limitations'));
-  for (const bounds of ['25,011.37 – 25,121.49', '24,901.23 – 25,231.87', '24,791.11 – 25,341.99'])
-    assert.ok(markup.includes(bounds), bounds);
-  assert.match(markup, /11 Nov 2026/);
-  assert.match(markup, /neutral bias/);
-  const range = renderToStaticMarkup(React.createElement(RangeForecast, { data: detail.analysis, targetAt: detail.targetAt }));
-  assert.equal((range.match(/Descriptive range · probability unavailable/g) || []).length, 3);
-  assert.doesNotMatch(range, /<details/);
-  const invalid = { ...detail.analysis, scenarios: [{ id: 'base', label: 'Baseline', low: 30000, high: 20000, probability: null }] };
-  assert.match(renderToStaticMarkup(React.createElement(RangeForecast, { data: invalid })), /Unavailable/);
-});
-
-test('persisted Daily and Weekly baseline bands remain visible with null probabilities and zero candidates', () => {
-  const { Analysis, AiSelection, Strategies } = loadDisplay();
-  for (const [mode, low, high, targetAt, expected] of [
-    ['daily', 24712.12586914313, 25381.648545489905, '2026-11-11T10:00:00Z', '24,712.13 – 25,381.65'],
-    ['weekly', 24330.199699536726, 25780.079956945166, '2026-11-17T10:00:00Z', '24,330.2 – 25,780.08'],
-  ]) {
-    const detail = workspaceFixture();
-    detail.mode = mode;
-    detail.analysis.candidates = [];
-    detail.analysis.scenarios = [{ id: 'base', label: 'Baseline', low, high, probability: null, probabilityType: 'unavailable', targetAt }];
-    const analysis = renderToStaticMarkup(React.createElement(Analysis, { data: detail.analysis }));
-    assert.ok(analysis.includes(expected), mode);
-    assert.match(analysis.split('<details')[0], /Descriptive range · probability unavailable/);
-    for (const side of ['selling', 'buying']) {
-      const ai = renderToStaticMarkup(React.createElement(AiSelection, { detail, side, openCandidate() {} }));
-      assert.match(ai, /completed/);
-      assert.match(ai, /snapshot contains no candidates for this side/);
-      assert.doesNotMatch(ai, /options-shortlist-grid|No scenario selected|options-selection has-candidate/);
-      const strategies = renderToStaticMarkup(React.createElement(Strategies, { side, candidates: [] }));
-      assert.match(strategies, /No broker-quote-supported/);
-      assert.doesNotMatch(strategies, /<table|<select/);
-    }
-  }
-});
-
-test('dated crude/news data render only from supplied observations and reject unsafe links', () => {
-  const { MarketContext } = loadDisplay();
-  const data = workspaceFixture().analysis;
-  data.dimensions.push({ key: 'macro', indicators: [{ key: 'brent', label: 'Brent crude', value: 74.2, unit: 'USD/barrel', reason: 'Captured 2026-11-09' }] });
-  data.marketContext = { news: [
-    { title: 'Synthetic dated market headline', url: 'https://example.org/news', publishedAt: '2026-11-09T10:00:00Z' },
-    { title: 'Unsafe fixture link', url: 'javascript:alert(1)', publishedAt: null },
-  ], evidence: { source: 'Synthetic fixture' } };
-  const markup = renderToStaticMarkup(React.createElement(MarketContext, { data }));
-  assert.match(markup, /Brent crude/);
-  assert.match(markup, /74\.2/);
-  assert.match(markup, /Synthetic dated market headline/);
-  assert.match(markup, /9 Nov 2026/);
-  assert.match(markup, /href="https:\/\/example.org\/news"/);
-  assert.doesNotMatch(markup, /href="javascript/);
-  assert.match(markup, /Unsafe fixture link/);
-});
-
-test('real context contract exposes dated alternative crude price without inventing a live timestamp', () => {
-  const { MarketContext } = loadDisplay();
-  const data = workspaceFixture().analysis;
-  data.dimensions.push({ key: 'macro', indicators: [{ key: 'crude-change', label: 'Brent crude futures daily close', value: -1,
-    unit: '%', source: 'Yahoo Finance via yfinance', asOf: '2026-11-09T23:59:59Z' }] });
-  data.marketContext = { news: [], evidence: { crude: {
-    name: 'Brent crude futures daily close (MCX alternative)', price: 74.2, previousClose: 75, changePct: -1,
-    unit: 'USD/barrel', source: 'Yahoo Finance via yfinance', sourceUrl: 'https://example.org/brent',
-    quoteType: 'last-session', isAlternative: true, asOfPrecision: 'session-date', sessionDate: '2026-11-09',
-    asOf: '2026-11-09T23:59:59Z', asOfMeaning: 'End of source session date; not an observed quote/settlement timestamp.',
-  } } };
-  const markup = renderToStaticMarkup(React.createElement(MarketContext, { data }));
-  assert.match(markup, /74\.2 USD\/barrel/);
-  assert.match(markup, /last-session/);
-  assert.match(markup, /Alternative benchmark · not an MCX quote/);
-  assert.match(markup, /Source session date<\/dt><dd>2026-11-09/);
-  assert.match(markup, /not an observed quote\/settlement timestamp/);
-  assert.match(markup, /No dated news items were supplied/);
-});
-
-test('v4 macro wrapping preserves dimension explanation and only three dated headlines are expanded', () => {
-  const { MarketContext } = loadDisplay();
-  const data = workspaceFixture().analysis;
-  data.marketContext = { dimension: { key: 'macro', indicators: [], reason: 'Oil change is contextual only; no calibrated index impact.' },
-    news: Array.from({ length: 5 }, (_, i) => ({ title: `Dated headline ${i + 1}`, url: `https://example.org/news/${i}`,
-      publishedAt: '2026-11-09T10:00:00Z', source: 'Example dated feed', untrustedText: true })),
-    evidence: { crude: { name: 'MCX crude', price: 6700, currency: 'INR', previousClose: 6750, changePct: -0.74,
-      asOf: '2026-11-09T10:00:00Z', source: 'Zerodha Kite', quoteType: 'delayed-observation' } } };
-  const markup = renderToStaticMarkup(React.createElement(MarketContext, { data }));
-  const visible = markup.split('title="More dated headlines')[0];
-  assert.match(visible, /Oil change is contextual only/);
-  assert.match(visible, /6,700 INR/);
-  assert.match(visible, /Zerodha Kite/);
-  assert.match(visible, /not a scheduled-event calendar/);
-  assert.equal((visible.match(/Dated headline \d/g) || []).length, 3);
-  assert.match(markup, /More dated headlines \(2\)/);
-  assert.match(markup, /Dated headline 5/);
-});
-
-test('structural fundamentals remain separate from market run-target ranges with honest weighted source coverage', () => {
-  const { ForecastViews, StructuralFundamentalRange } = loadDisplay();
-  const detail = workspaceFixture();
-  detail.analysis.fundamentalRange = { status: 'partial', low: 23000, base: 26000, high: 29000, coverage: 0.7,
-    aiCoverage: 0.3, analystCoverage: 0.2, mathematicalCoverage: 0.2, uncoveredWeightPct: 30,
-    horizon: 'structural-not-run-target', sensitivityOnly: true, reason: 'Uncovered constituents held at captured prices, not assigned neutral valuations.' };
-  detail.analysis.dimensions.push({ key: 'fundamentals', label: 'Fundamental-only score', score: 60, indicators: [] });
-  const props = { detail, history: [detail], selectedId: detail.id, onTabChange() {}, open() {}, openCandidate() {}, clock: 0, job: null };
-  const market = renderToStaticMarkup(React.createElement(ForecastViews, { ...props, tab: 'Analysis' }));
-  assert.match(market, /<h2>Forecast price ranges<\/h2>/);
-  assert.doesNotMatch(market, /<h2>Structural fundamental range<\/h2>|<h3>Fundamental-only score<\/h3>/);
-  const fundamental = renderToStaticMarkup(React.createElement(ForecastViews, { ...props, tab: 'Constituents' }));
-  assert.match(fundamental, /<h2>Structural fundamental range<\/h2>/);
-  assert.match(fundamental, /NOT a Daily\/Weekly target/);
-  assert.match(fundamental, /Covered constituent weight<\/dt><dd>70%/);
-  assert.match(fundamental, /Stored analyst-target coverage<\/dt><dd>20%/);
-  assert.match(fundamental, /Uncovered constituents held at captured prices/);
-  assert.doesNotMatch(fundamental, /<h2>Forecast price ranges<\/h2>/);
-  assert.equal(renderToStaticMarkup(React.createElement(StructuralFundamentalRange, {})), '');
-  const invalid = renderToStaticMarkup(React.createElement(StructuralFundamentalRange, { value: {
-    status: 'unavailable', low: null, base: null, high: null, coverage: 0,
-  } }));
-  assert.equal((invalid.match(/class="options-range-value">Unavailable/g) || []).length, 3);
-});
-
-test('constituent inputs retain stored AI and analyst sources, dates, distinct forecast horizons and contributions', () => {
-  const { Constituents } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(Constituents, { items: [{
-    ...proxyValuation, method: 'stored-stock-AI-valuation', valuationSource: 'existing-ai',
-    valuationAsOf: '2026-11-09T10:00:00Z', aiModel: 'Stored fixture model',
-    aiPriceForecasts: [{ horizon: '3m', low: 90, base: 100, high: 110 }, { horizon: '1y', low: 110, base: 120, high: 130 }],
-    indexContributions: { low: -10, base: 0, high: 10 },
-  }, { ...proxyValuation, symbol: 'ANALYST', method: 'stored-analyst-12m-targets', valuationSource: 'analyst-consensus', analystCount: 7 }] }));
-  assert.match(markup, /Valuation source: existing-ai/);
-  assert.match(markup, /Stored analyst count: 7 · twelve-month targets/);
-  assert.match(markup, /Stored stock-AI forecasts · separate horizons/);
-  assert.match(markup, /<th scope="row">3m<\/th>/);
-  assert.match(markup, /<th scope="row">1y<\/th>/);
-  assert.match(markup, /Structural index-point contribution/);
-  assert.doesNotMatch(markup, /Fair values are models, not analyst targets/);
-});
-
-test('AI range explanations select existing deterministic endpoints and support legacy records without explanations', () => {
-  const { RangeForecast } = loadDisplay();
-  const data = workspaceFixture().analysis;
-  const ai = { status: 'completed', selection: { scenarioId: 'wide', scenarioReason: 'Wider bands reflect uncertainty across the captured inputs.', recommendations: [] } };
-  const markup = renderToStaticMarkup(React.createElement(RangeForecast, { data, ai }));
-  assert.match(markup, /AI-selected range: Wide/);
-  assert.match(markup, /Wider bands reflect uncertainty across the captured inputs/);
-  assert.match(markup, /Wide scenario <span class="options-status is-pending">AI selected/);
-  assert.match(markup, /24,791\.11 – 25,341\.99/);
-  assert.match(markup, /AI selects and explains supplied ranges; it does not generate their endpoints/);
-  const legacy = renderToStaticMarkup(React.createElement(RangeForecast, { data, ai: { ...ai, selection: { scenarioId: 'base', recommendations: [] } } }));
-  assert.match(legacy, /AI-selected range: Baseline/);
-  assert.match(legacy, /No qualitative range explanation was stored/);
-  const unsafe = renderToStaticMarkup(React.createElement(RangeForecast, { data, ai: { ...ai, selection: { ...ai.selection, scenarioReason: 'Guaranteed endpoint 30000' } } }));
-  assert.doesNotMatch(unsafe, /Guaranteed endpoint 30000/);
-  assert.match(unsafe, /24,791\.11 – 25,341\.99/);
-});
-
-test('FII/DII cash evidence preserves crore units, date-only precision and partial missingness without a direction vote', () => {
-  const { MarketContext } = loadDisplay();
-  const data = workspaceFixture().analysis;
-  data.marketContext = { dimension: { key: 'macro', indicators: [{ key: 'fii-cash-net', label: 'FII net cash', value: -50,
-    unit: 'INR crore', contribution: null, asOf: '2026-11-09', sessionDate: '2026-11-09',
-    reason: 'Raw last-reported end-of-day cash activity; no calibrated direction weight.' }] }, evidence: { flows: {
-    status: 'partial', source: 'NSE', sourceUrl: 'https://www.nseindia.com/api/fiidiiTradeReact?csv=true',
-    asOf: '2026-11-09', sessionDate: '2026-11-09', unit: 'INR crore', quoteType: 'last-reported-end-of-day',
-    asOfPrecision: 'session-date', fii: { buy: 200, sell: 250, net: -50 }, dii: null,
-    unitBasis: 'Official CSV explicitly labels values in INR crore.',
-  } } };
-  const markup = renderToStaticMarkup(React.createElement(MarketContext, { data }));
-  assert.match(markup, /FII \/ DII cash activity/);
-  assert.match(markup, /source session <strong>2026-11-09<\/strong> · INR crore/);
-  assert.match(markup, /<th scope="row">FII<\/th><td>200<\/td><td>250<\/td><td>-50<\/td>/);
-  assert.match(markup, /<th scope="row">DII<\/th><td>Unavailable<\/td><td>Unavailable<\/td><td>Unavailable<\/td>/);
-  assert.match(markup, /do not change the oil-only macro score/);
-  assert.match(markup, /Source session: 2026-11-09/);
-  assert.doesNotMatch(markup, /5:30 am IST/);
-  data.marketContext.evidence.flows.status = 'unavailable';
-  const missing = renderToStaticMarkup(React.createElement(MarketContext, { data }));
-  assert.doesNotMatch(missing, /<th>Institution<\/th>/);
-});
-
-test('dated post-close quote observations remain distinct from official closing prints and trade windows', () => {
-  const { ForecastViews } = loadDisplay();
-  const detail = workspaceFixture();
-  detail.analysis.spotObservedAt = '2026-11-09T12:05:06Z';
-  detail.analysis.quoteAsOf = '2026-11-09T12:05:06Z';
-  detail.analysis.snapshotPolicy = { executionStatus: 'planning-only', sessionDate: '2026-11-09',
-    quoteAsOf: '2026-11-09T12:05:06Z', windowStart: '2026-11-09T09:45:00Z',
-    windowEnd: '2026-11-09T18:29:59Z', tradeWindowEnd: '2026-11-09T10:15:00Z',
-    reason: 'Dated post-close updates are reference observations, not a closing print or entry.' };
-  const markup = renderToStaticMarkup(React.createElement(ForecastViews, { tab: 'Analysis', detail,
-    history: [detail], selectedId: detail.id, onTabChange() {}, open() {}, openCandidate() {}, clock: 0, job: null }));
-  assert.match(markup, /not official closing prints/);
-  assert.match(markup, /Underlying quote observed<\/dt><dd>9 Nov 2026, 5:35 pm IST/);
-  assert.match(markup, /Reference policy<\/dt><dd>Dated post-close updates/);
-  assert.match(markup, /Quote observation window ends<\/dt><dd>9 Nov 2026, 11:59 pm IST/);
-  assert.match(markup, /Last-trade reference window ends<\/dt><dd>9 Nov 2026, 3:45 pm IST/);
-});
-
-test('critical auth errors remain global while noncritical diagnostics are confined to Analysis', () => {
-  const { ForecastViews } = loadDisplay();
-  const detail = workspaceFixture();
-  detail.analysis.warnings.push('Broker authentication failed; re-login required');
-  const tree = ForecastViews({ tab: 'Constituents', onTabChange() {}, detail, history: [detail], selectedId: 501,
-    open() {}, openCandidate() {}, clock: Date.parse('2026-11-10T00:00:00Z'), job: null });
-  const markup = renderToStaticMarkup(tree);
-  assert.match(markup, /role="alert"[^>]*>Broker authentication failed; re-login required/);
-  assert.doesNotMatch(markup, /NFO:NIFTYQUOTECE|Analysis dimensions|Forecast price ranges|Selling AI selection/);
-});
-
-test('individual metric semantics require explicit direction and never turn volatility/strength/OI/liquidity into index votes', () => {
-  const { metricSemantics } = loadDisplay();
-  assert.equal(metricSemantics({ key: 'sma20', value: 24900, direction: 'bullish' }, 'technicals').tone, 'bullish');
-  assert.equal(metricSemantics({ key: 'sma50', value: 25100, direction: 'bearish' }, 'technicals').tone, 'bearish');
-  assert.equal(metricSemantics({ key: 'ema20', value: 24950 }, 'technicals').tone, 'context');
-  assert.equal(metricSemantics({ key: 'macd', value: -5, direction: 'bullish' }, 'technicals').tone, 'bullish', 'raw sign is not invented direction');
-  for (const [key, category] of [['india-vix', 'volatility'], ['adx14', 'technicals'], ['window-oi-pcr', 'derivatives'],
-    ['basis-2026-11-17', 'derivatives'], ['validBooks', 'liquidity'], ['fii-cash-net', 'macro']]) {
-    const result = metricSemantics({ key, value: -10, direction: 'bullish' }, category);
-    assert.equal(result.tone, 'context', key);
-    assert.match(result.label, /Non-directional/);
-  }
-  assert.equal(metricSemantics({ key: 'sma20', value: null, direction: 'bearish' }, 'technicals').tone, 'unavailable');
-});
-
-test('individual metric cards show bounded relative positions and signed raw units without percentage/weight inventions', () => {
-  const { MetricCard } = loadDisplay();
-  const group = createOptionsFixture().analysis.dimensions[0];
-  const render = metric => renderToStaticMarkup(React.createElement(MetricCard, { metric, group, capturedAt: '2026-11-10T01:50:00Z' }));
-  const rsi = render(group.indicators.find(item => item.key === 'rsi14'));
-  assert.match(rsi, /RSI 14 relative position, not probability/);
-  assert.match(rsi, /aria-valuemin="0" aria-valuemax="100" aria-valuenow="62"/);
-  assert.match(rsi, /signed raw contribution, not aggregate weight/);
-  const sma = render(group.indicators[0]);
-  assert.doesNotMatch(sma, /class="options-metric-relative"/);
-  assert.match(sma, /Raw model vote: \+1 model units/);
-  const contraryContribution = render({ ...group.indicators[0], contribution: -1 });
-  assert.match(contraryContribution, /↑ Bullish/);
-  assert.match(contraryContribution, /options-contribution is-negative/);
-  const adx = render(group.indicators.find(item => item.key === 'adx14'));
-  assert.match(adx, /options-metric is-context/);
-  assert.match(adx, /Non-directional context/);
-  const missingTime = render({ key: 'unknown', label: 'No observation timestamp', value: 0 });
-  assert.match(missingTime, /Snapshot captured: 10 Nov 2026, 7:20 am IST · metric observation time not supplied/);
-  assert.doesNotMatch(missingTime, /<small>Observed:/);
-});
-
-test('market metric preparation preserves immutable values and exposes missing core inputs explicitly', () => {
-  const { metricGroups, MarketMetrics } = loadDisplay();
-  const detail = createOptionsFixture(), before = JSON.stringify(detail);
-  const groups = metricGroups(detail.analysis);
-  assert.equal(JSON.stringify(detail), before);
-  for (const label of ['SMA 20', 'SMA 50', 'SMA 200', 'RSI 14', 'MACD 12/26', 'ADX 14', 'India VIX',
-    'OI put/call ratio', 'Futures basis November', 'FII cash net', 'DII cash net']) {
-    assert.ok(groups.some(group => group.indicators.some(metric => metric.label === label)), label);
-  }
-  const missing = metricGroups({ dimensions: [], warnings: [] });
-  assert.equal(missing.flatMap(group => group.indicators).length, 6);
-  assert.ok(missing.flatMap(group => group.indicators).every(metric => metric.value === null));
-  const markup = renderToStaticMarkup(React.createElement(MarketMetrics, { data: detail.analysis }));
-  assert.match(markup, /Metric direction legend/);
-  assert.doesNotMatch(markup, /options-score/);
-});
-
-test('information popovers provide unique controls, closed dialogs and explicit keyboard/touch-capable buttons', () => {
-  const { InfoPopover } = loadDisplay();
-  const markup = renderToStaticMarkup(React.createElement(React.Fragment, null,
-    React.createElement(InfoPopover, { label: 'First evidence' }, 'First explanation'),
-    React.createElement(InfoPopover, { label: 'Second evidence' }, 'Second explanation')));
-  const controls = [...markup.matchAll(/aria-controls="([^"]+)"/g)].map(match => match[1]);
-  assert.equal(new Set(controls).size, 2);
-  for (const id of controls) assert.ok(markup.includes(`id="${id}"`));
-  assert.equal((markup.match(/aria-expanded="false"/g) || []).length, 2);
-  assert.equal((markup.match(/role="dialog"/g) || []).length, 2);
-  assert.equal((markup.match(/ hidden=""/g) || []).length, 2);
-  assert.match(markup, /aria-label="Close First evidence"/);
-});
-
-test('info handlers open via keyboard/click and dismiss via Escape, close and outside touch with focus/listener cleanup', () => {
-  let open = false, refIndex = 0, effect, cleanup, panelFocus = 0, triggerFocus = 0, prevented = 0;
-  const listeners = new Map();
-  const refs = [
-    { current: { contains: target => target === 'inside' } },
-    { current: { focus() { triggerFocus++; } } },
-    { current: { focus() { panelFocus++; } } },
-  ];
-  const { InfoPopover } = loadDisplay({ hooks: {
-    useState() { return [open, value => { open = typeof value === 'function' ? value(open) : value; }]; },
-    useRef() { return refs[refIndex++]; },
-    useId() { return 'controlled-info'; },
-    useEffect(callback) { effect = callback; },
-  }, document: {
-    addEventListener(name, callback) { listeners.set(name, callback); },
-    removeEventListener(name, callback) { if (listeners.get(name) === callback) listeners.delete(name); },
+test('paired history rejects late previous-index results without separate chart-period state', async () => {
+  const requests = [], props = { indexCode: 'NIFTY50' };
+  const page = hookRenderer('default', props, { technical: true, api: {
+    fetchIndexTechnicals: index => new Promise(resolve => requests.push({ index, resolve })),
   } });
-  const render = () => {
-    cleanup?.(); refIndex = 0;
-    const tree = InfoPopover({ label: 'Test evidence', children: 'Methodology' });
-    cleanup = effect();
-    return tree;
+  props.indexCode = 'SENSEX';
+  page.render();
+  await page.flush();
+  assert.deepEqual(requests.map(({ index }) => index), ['NIFTY50', 'SENSEX']);
+  requests[1].resolve(peFixture('SENSEX'));
+  await page.flush();
+  requests[0].resolve(peFixture());
+  await page.flush();
+  assert.match(text(page.tree), /21.51x/);
+  assert.doesNotMatch(text(page.tree), /21.11x/);
+  page.dispose();
+});
+
+test('P/E API failures are explicit and retryable; source failures retain dated earlier observations', async () => {
+  let attempts = 0;
+  const data = peFixture();
+  data.status = 'refresh-failed';
+  data.lastError = 'Official source timed out';
+  data.warnings = ['Earlier observations retained'];
+  data.sourceUrl = 'javascript:alert(1)';
+  const page = hookRenderer('default', { indexCode: 'NIFTY50' }, { technical: true, api: {
+    fetchIndexTechnicals: async () => { if (!attempts++) throw new Error('Database unavailable'); return data; },
+  } });
+  await page.flush();
+  assert.match(text(page.tree), /Database unavailable/);
+  elements(page.tree, node => node.type === 'button' && text(node) === 'Retry P\/E history')[0].props.onClick();
+  await page.flush();
+  const markup = renderToStaticMarkup(page.tree);
+  assert.match(markup, /21.11x/);
+  assert.match(markup, /Official source timed out/);
+  assert.match(markup, /Earlier observations retained/);
+  assert.doesNotMatch(markup, /javascript:/);
+  page.dispose();
+});
+
+test('P/E unavailable values are not zero or replaced by an older/current-other-index quote', async () => {
+  const data = peFixture('SENSEX');
+  data.latestPe = null;
+  data.latestClose = null;
+  data.status = 'unavailable';
+  data.points = [{ date: '2026-12-11', pe: null, unavailableReason: 'Not meaningful', close: null,
+    capturedAt: '2026-12-13T04:30:00Z', sourceUrl: 'https://example.test/na.csv' }];
+  const page = hookRenderer('default', { indexCode: 'SENSEX' }, {
+    technical: true, api: { fetchIndexTechnicals: async () => data },
+  });
+  await page.flush();
+  assert.match(text(page.tree), /Unavailable/);
+  assert.match(text(page.tree), /No published P\/E or index closing levels/);
+  assert.doesNotMatch(text(page.tree), /0x|21.11x/);
+  assert.equal(elements(page.tree, node => node.type?.displayName === 'LineChart').length, 0);
+  page.dispose();
+});
+
+const connection = { status: 'connected', configured: true, brokerUserId: 'TEST',
+  loginAt: '2026-12-14T03:00:00Z', expiresAt: '2099-12-15T00:00:00Z' };
+const capture = (spot, cutoff = '2026-12-14T05:00:00Z', expiry = '2026-12-15') => ({
+  cutoff, levels: { spot, spotObservedAt: cutoff, basis: 'live', charts: [], expiries: [], warnings: [] },
+  slots: [{ id: 'W1', expiry, sessions: 2, fundamentalPct: 5, overlap: 'M1' }], derivatives: [],
+});
+const prediction = (source = 'ai', slot = 'W1') => ({
+  indexCode: 'NIFTY50', slot, source, expiry: '2026-12-15', asOf: '2026-12-14T05:00:00Z',
+  generatedAt: '2026-12-14T05:00:10Z', fundamentalPct: 5, effectiveFundamentalPct: 4,
+  outlooks: [
+    { role: 'day', label: 'Today', targetAt: '2026-12-14T10:00:00Z', direction: 'Bullish',
+      travel: { low: 24900, high: 25250 }, close: { low: 25000, high: 25100 }, samples: 50 },
+    { role: 'expiry', label: 'Expiry', targetAt: '2026-12-15T10:00:00Z', direction: 'Neutral',
+      travel: { low: 24800, high: 25450 }, close: { low: 24980, high: 25050 }, samples: 200 },
+  ],
+  referenceLimitation: 'No liquid hedge', reasons: ['Test evidence'], limitations: ['Sparse observations'],
+});
+const byText = (tree, label) => elements(tree, node => node.type === 'button' && text(node).trim() === label)[0].props;
+const tab = async (page, label) => { byText(page.tree, label).onClick(); await page.flush(); };
+const renderAnalysis = page => renderToStaticMarkup(React.createElement(loadDisplay({ analysis: true }).default, page.analysis));
+
+test('View Technicals opens the latest analysis capture without another broker request and distinguishes previous data', async () => {
+  const market = capture(25123, '2026-12-16T19:20:00Z');
+  Object.assign(market.levels, { basis: 'last-session', fromDailyClose: true, spotObservedAt: '2026-12-16T10:00:00Z' });
+  market.statistics = { atr14: 225 };
+  let calls = 0;
+  const { api } = pageApi({ fetchOptionsConnection: async () => connection, runIndexAnalysis: async () => {
+    if (++calls > 1) throw new Error('No verified daily candle');
+    return { market, prediction: prediction('calculated'), error: 'Foundry unavailable' };
+  } });
+  const page = hookRenderer('default', {}, { api });
+  await page.flush();
+  assert.match(text(page.tree), /TechnicalsRefresh levels & market data or run an analysis/);
+  await tab(page, 'AI Analysis');
+  await page.analysis.run('W1');
+  await page.flush();
+  assert.match(text(page.tree), /Daily close 25,123/);
+  await tab(page, 'View Technicals');
+  assert.equal(elements(page.tree, el => el.props?.id === 'panel-market')[0].props.hidden, false);
+  assert.match(text(page.tree), /Latest Zerodha calculations/);
+  const chain = elements(page.tree, el => el.props?.result?.market)[0];
+  const chainHtml = renderToStaticMarkup(React.createElement(loadDisplay({ chain: true }).default, chain.props));
+  assert.match(chainHtml, /225 pts/);
+  assert.equal(calls, 1);
+  await tab(page, 'AI Analysis');
+  await page.analysis.run('W1');
+  await page.flush();
+  assert.match(renderAnalysis(page), /No verified daily candle/);
+  assert.doesNotMatch(text(page.tree), /Market data not updated/);
+  await tab(page, 'View Technicals');
+  const previous = elements(page.tree, el => el.type === 'details' && text(el).includes('Previous Zerodha calculations'));
+  assert.equal(previous.length, 1);
+  assert.ok(!previous[0].props.open);
+  assert.equal(calls, 2);
+  page.dispose();
+});
+
+test('explicit refresh failures retain dated results on both tabs and index switches, not across login changes', async () => {
+  let broker = connection;
+  const calls = [];
+  const { api } = pageApi({
+    fetchOptionsConnection: async () => broker,
+    refreshOptionChain: async indexCode => {
+      calls.push(indexCode);
+      if (calls.length === 2) throw new Error('Zerodha unavailable');
+      return { status: 'completed', indexCode, market: capture(indexCode === 'NIFTY50' ? 25001 : 84001) };
+    },
+  });
+  const page = hookRenderer('default', {}, { api });
+  const select = async value => {
+    elements(page.tree, node => node.type === 'select')[0].props.onChange({ target: { value } });
+    await page.flush();
   };
-  const trigger = tree => elements(tree, node => node.props['aria-label'] === 'About Test evidence')[0];
-  const keyboard = key => ({ key, repeat: false, preventDefault() { prevented++; } });
-  let tree = render();
-  assert.equal(trigger(tree).props['aria-expanded'], false);
-  trigger(tree).props.onKeyDown(keyboard('Enter'));
-  tree = render();
-  assert.equal(trigger(tree).props['aria-expanded'], true);
-  assert.equal(elements(tree, node => node.props.role === 'dialog')[0].props.hidden, false);
-  assert.equal(panelFocus, 1);
-  listeners.get('pointerdown')({ target: 'inside', pointerType: 'touch' });
-  assert.equal(open, true);
-  listeners.get('keydown')(keyboard('Escape'));
-  tree = render();
-  assert.equal(open, false);
-  assert.equal(triggerFocus, 1);
-  assert.equal(listeners.size, 0);
-  trigger(tree).props.onKeyDown(keyboard(' '));
-  tree = render();
-  assert.equal(open, true);
-  listeners.get('pointerdown')({ target: 'outside', pointerType: 'touch' });
-  tree = render();
-  assert.equal(open, false);
-  trigger(tree).props.onClick();
-  tree = render();
-  elements(tree, node => node.props['aria-label'] === 'Close Test evidence')[0].props.onClick();
-  tree = render();
-  assert.equal(trigger(tree).props['aria-expanded'], false);
-  assert.equal(triggerFocus, 2);
-  assert.equal(listeners.size, 0);
-  assert.equal(prevented, 3);
+  const refresh = async () => { await byText(page.tree, 'Refresh levels & market data').onClick(); await page.flush(); };
+  await page.flush();
+  assert.deepEqual(calls, []);
+  await refresh();
+  await refresh();
+  assert.match(text(page.tree), /Last successful market data: 14 Dec 2026/);
+  assert.match(text(page.tree), /Zerodha unavailable/);
+  assert.match(text(page.tree), /Spot 25,001/);
+  await select('SENSEX');
+  assert.doesNotMatch(text(page.tree), /25,001/);
+  await refresh();
+  await tab(page, 'AI Analysis');
+  assert.match(text(page.tree), /Spot 84,001/);
+  await select('NIFTY50');
+  assert.match(text(page.tree), /Spot 25,001/);
+  assert.deepEqual(calls, ['NIFTY50', 'NIFTY50', 'SENSEX']);
+  page.broker.refresh();
+  await page.flush();
+  assert.ok(page.analysis.current.result);
+  broker = { ...connection, loginAt: '2026-12-14T03:05:00Z' };
+  page.broker.refresh();
+  await page.flush();
+  assert.equal(page.analysis.current.result, undefined);
+  await select('SENSEX');
+  assert.equal(page.analysis.current.result, undefined);
+  page.dispose();
 });
 
-test('persisted snapshot provenance is compact and never upgrades unavailable execution or manufactures a plan', () => {
-  const { ForecastViews } = loadDisplay();
-  const detail = createOptionsFixture();
-  detail.analysis.executionStatus = 'unavailable';
-  detail.analysis.candidates = [];
-  detail.analysis.snapshotEvidence = { source: 'persisted-broker-snapshot', batchId: 42, capturedAt: '2026-11-09T12:10:00Z',
-    reason: 'Validated same-user/index last-session broker batch; not a fresh observation.' };
-  const render = () => renderToStaticMarkup(React.createElement(ForecastViews, { tab: 'Selling Strategies', detail,
-    history: [detail], selectedId: detail.id, onTabChange() {}, open() {}, openCandidate() {}, clock: 0, job: null }));
-  const markup = render();
-  assert.match(markup, /Last-session snapshot<\/span>/);
-  assert.match(markup, /As of 9 Nov 2026, 5:40 pm IST · batch capture/);
-  assert.match(markup, /aria-label="About Last-session snapshot"/);
-  assert.match(markup, /Batch capture time is not an individual quote observation/);
-  assert.match(markup, /No executable option snapshot/);
-  assert.doesNotMatch(markup, /Planning only · NOT currently executable|options-selected-legs|Exit if index/);
-  detail.analysis.snapshotEvidence.capturedAt = null;
-  assert.match(render(), /As of Unavailable · batch capture/);
-  delete detail.analysis.snapshotEvidence;
-  assert.doesNotMatch(render(), /aria-label="Snapshot source"/);
+test('only clicked slots run, duplicate clicks are ignored and late captures cannot replace newer market data', async () => {
+  const requests = [];
+  const { api } = pageApi({ fetchOptionsConnection: async () => connection,
+    runIndexAnalysis: (...args) => new Promise(resolve => requests.push({ args, resolve })) });
+  const page = hookRenderer('default', {}, { api });
+  await page.flush();
+  await tab(page, 'AI Analysis');
+  const cards = () => elements(loadDisplay({ analysis: true }).default(page.analysis), node => node.type === 'article');
+  const run = i => byText(cards()[i], 'Run AI analysis').onClick();
+  run(0); run(0); run(2);
+  await page.flush();
+  assert.deepEqual(requests.map(x => x.args.slice(0, 2)), [['NIFTY50', 'W1'], ['NIFTY50', 'M1']]);
+  assert.notEqual(requests[0].args[2], requests[1].args[2]);
+  assert.equal(requests[0].args[3], undefined);
+  assert.equal(page.analysis.current.runs.W1.pending, true);
+  requests[1].resolve({ market: capture(25003, '2026-12-14T05:01:00Z'), prediction: prediction('ai', 'M1') });
+  await page.flush();
+  requests[0].resolve({ market: capture(25002), prediction: prediction() });
+  await page.flush();
+  assert.match(text(page.tree), /Spot 25,003/);
+  assert.ok(page.analysis.current.runs.W1.ai);
+  assert.ok(page.analysis.current.runs.M1.ai);
+  assert.match(renderAnalysis(page), /Shared expiry with M1/);
+  run(0);
+  await page.flush();
+  assert.equal(requests[2].args[3], '2026-12-15');
+  requests[2].resolve({ market: capture(25004, '2026-12-14T05:02:00Z', '2026-12-22'),
+    prediction: prediction('calculated'), error: 'Foundry unavailable' });
+  await page.flush();
+  const html = renderAnalysis(page);
+  assert.match(html, /Calculated - non-AI/);
+  assert.match(html, /Earlier successful AI prediction/);
+  assert.match(html, /Foundry unavailable/);
+  assert.match(html, /Rolled from 15 Dec 2026 to 22 Dec 2026/);
+  await tab(page, 'Market Data');
+  assert.match(text(page.tree), /Spot 25,004/);
+  await tab(page, 'AI Analysis');
+  run(0);
+  await page.flush();
+  await page.broker.disconnect();
+  await page.flush();
+  assert.equal(requests[3].args[4].aborted, true);
+  requests[3].resolve({ market: capture(25005), prediction: prediction() });
+  await page.flush();
+  assert.equal(page.analysis.current.result, undefined);
+  assert.equal(page.analysis.current.runs, undefined);
+  page.dispose();
 });
 
-test('v5 weighted influence uses supplied fractions on a fixed scale; context/null metadata never becomes a vote', () => {
-  const { MetricCard } = loadDisplay();
-  const group = createOptionsFixture().analysis.dimensions[0];
-  const weighted = { ...group.indicators[0], signalContribution: 0.025, influenceRole: 'directional',
-    contributionBasis: 'One trend vote shared across covered moving averages.' };
-  const render = metric => renderToStaticMarkup(React.createElement(MetricCard, { metric, group }));
-  const markup = render(weighted);
-  assert.match(markup, /Weighted influence: \+0\.025 \(fraction\)/);
-  assert.match(markup, /data-influence-basis="coverage-adjusted"/);
-  assert.match(markup, /aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0.025"/);
-  assert.match(markup, /One trend vote shared across covered moving averages/);
-  assert.doesNotMatch(markup, /Raw model vote:/);
-  const context = render({ ...weighted, key: 'india-vix', influenceRole: 'context', signalContribution: null });
-  assert.match(context, /Non-directional context/);
-  assert.doesNotMatch(context, /data-influence-basis/);
-  const missing = render({ ...weighted, signalContribution: null });
-  assert.match(missing, /Weighted influence unavailable/);
-  assert.doesNotMatch(missing, /data-influence-basis/);
-  const invalid = render({ ...weighted, signalContribution: 2 });
-  assert.match(invalid, /Weighted influence unavailable/);
-  const legacy = render(group.indicators[0]);
-  assert.match(legacy, /Raw model vote: \+1 model units/);
-  assert.match(legacy, /data-influence-basis="legacy-raw"/);
-  assert.doesNotMatch(legacy, /Weighted influence:/);
+test('forecasts render two distinct travel and close bands, or only the combined next-session expiry', () => {
+  const { Forecast } = loadDisplay({ analysis: true });
+  const output = prediction();
+  const render = () => renderToStaticMarkup(React.createElement(Forecast, { output }));
+  const separate = render();
+  assert.equal(separate.match(/class="options-comparison"/g)?.length, 2);
+  assert.match(separate, /Today .*14 Dec 2026.*24,900 – 25,250.*25,000 – 25,100.*Bullish/);
+  assert.match(separate, /Expiry .*15 Dec 2026.*24,800 – 25,450.*24,980 – 25,050.*Neutral/);
+  assert.match(separate, /No liquid hedge/);
+  output.outlooks = [{ ...output.outlooks[1], role: 'day-expiry', label: 'Next session / Expiry' }];
+  const merged = render();
+  assert.equal(merged.match(/class="options-comparison"/g)?.length, 1);
+  assert.match(merged, /Next session \/ Expiry.*15 Dec 2026/);
+  assert.doesNotMatch(merged, /Bullish|no.trade|verdict/i);
+  output.outlooks = [prediction().outlooks[0]];
+  output.source = 'calculated';
+  output.expiry = null;
+  const partial = render();
+  assert.equal(partial.match(/class="options-comparison"/g)?.length, 1);
+  assert.match(partial, /Calculated - non-AI/);
+  assert.match(partial, /Expiry Unavailable/);
+  assert.doesNotMatch(partial, /Neutral/);
 });
 
-test('fundamental weighted indicators stay in Constituents instead of the market input panel', () => {
-  const { ForecastViews } = loadDisplay();
-  const detail = createOptionsFixture();
-  detail.analysis.dimensions.push({ key: 'fundamentals', label: 'Fundamentals', score: 60, coverage: 0.8, scale: 'Growth context',
-    indicators: ['Earnings', 'Revenue', 'Margin'].map((label, i) => ({ key: `fund-${i}`, label: `${label} weighted input`, value: 10,
-      signalContribution: 0.02, influenceRole: 'directional', contributionBasis: 'Covered weight-adjusted fundamental evidence' })) });
-  const props = { detail, history: [detail], selectedId: detail.id, onTabChange() {}, open() {}, openCandidate() {}, clock: 0, job: null };
-  const market = renderToStaticMarkup(React.createElement(ForecastViews, { ...props, tab: 'Analysis' }));
-  assert.doesNotMatch(market, /aria-label="Fundamental indicator influences"/);
-  const fundamental = renderToStaticMarkup(React.createElement(ForecastViews, { ...props, tab: 'Constituents' }));
-  assert.match(fundamental, /aria-label="Fundamental indicator influences"/);
-  for (const label of ['Earnings', 'Revenue', 'Margin']) assert.match(fundamental, new RegExp(`<h4>${label} weighted input`));
-  assert.equal((fundamental.match(/data-influence-basis="coverage-adjusted"/g) || []).length, 3);
-  assert.doesNotMatch(fundamental, /<h2>Forecast price ranges/);
+test('expiry day shows one shared futures stop row with both sides, no strike form or carry', () => {
+  const output = prediction();
+  output.outlooks = [{ ...output.outlooks[1], role: 'day-expiry', label: 'Today / Expiry',
+    travel: { low: 25685.15, high: 26229.71 } }];
+  const intradayExitBy = '2026-12-15T15:15:00+05:30';
+  const intraday = { symbol: 'NFO:NIFTY26DECFUT', expiry: '2026-12-29', lower: 25810, upper: 26020,
+    candleMinutes: 5, exitBy: intradayExitBy };
+  const plan = { intraday, intradayExitBy, carryExitBy: null, carry: null, planningOnly: true };
+  const { Forecast } = loadDisplay({ analysis: true });
+  const html = renderToStaticMarkup(React.createElement(Forecast, {
+    output: { ...output, calculatedOutlooks: output.outlooks, manualExits: plan },
+  }));
+  assert.equal(html.match(/<tfoot>/g)?.length, 1);
+  assert.match(html, /Direction.*<tfoot>.*Intraday SL.*5m close.*colSpan="2".*PE ≤ 25,810.*CE ≥ 26,020.*NFO:NIFTY26DECFUT.*15:15 IST.*Planning only.*<\/table>/i);
+  assert.doesNotMatch(html, /<input|<select|Weekly SL|Carry SL|Single short option exit/);
 });
 
-test('selected hedged Selling cards expose complete legs and index-level exits, never substitute premium stops', () => {
-  const { AiSelection, IndexExitRule } = loadDisplay();
-  const detail = createOptionsFixture();
-  const markup = renderToStaticMarkup(React.createElement(AiSelection, { detail, side: 'selling', openCandidate() {} }));
-  for (const rule of ['Exit if index ≤ 24,750', 'Exit if index ≥ 25,250']) assert.ok(markup.includes(rule), rule);
-  for (const leg of ['SELL 75 × PE 24,800', 'BUY 75 × PE 24,700', 'SELL 75 × CE 25,200', 'BUY 75 × CE 25,300'])
-    assert.ok(markup.includes(leg), leg);
-  assert.match(markup, /Time exit/);
-  assert.match(markup, /Premium reference \(before charges\)/);
-  assert.match(markup, /Net loss cap unavailable/);
-  assert.match(markup, /Manual exit rule · no automatic execution or guaranteed fill/);
-  const missing = renderToStaticMarkup(React.createElement(IndexExitRule, { candidate: { ...detail.analysis.candidates[0], technicalStop: null, estimatedStopLoss: 123 } }));
-  assert.match(missing, /Unavailable — no valid index breach level supplied/);
-  assert.doesNotMatch(missing, /Exit if index|123/);
-  detail.ai.selection.recommendations.forEach(item => { item.candidateId = null; });
-  const empty = renderToStaticMarkup(React.createElement(AiSelection, { detail, side: 'selling', openCandidate() {} }));
-  assert.doesNotMatch(empty, /options-selected-legs|Exit if index/);
+test('missing futures evidence leaves time exits visible without manufacturing a price from the forecast', () => {
+  const { Forecast } = loadDisplay({ analysis: true });
+  const output = { ...prediction('calculated'), manualExits: { intraday: null, carry: null, planningOnly: false,
+    intradayExitBy: '2026-12-14T15:15:00+05:30', carryExitBy: '2026-12-15T15:15:00+05:30',
+    limitation: 'No verified price for a same-index future.' } };
+  const html = renderToStaticMarkup(React.createElement(Forecast, { output, historical: true }));
+  assert.match(html, /Intraday SL.*Unavailable.*15:15 IST.*Historical.*Weekly SL.*Unavailable.*15:15 IST.*No verified price/);
+  assert.doesNotMatch(html, /≤|≥/);
+});
+
+test('hedged references distinguish gross planning, dated futures exits and expired capture-only metrics', () => {
+  const { Forecast } = loadDisplay({ analysis: true });
+  const output = prediction();
+  const intraday = { symbol: 'NIFTYTESTFUT', expiry: '2026-12-29', lower: 24990, upper: 25110,
+    candleMinutes: 5, exitBy: '2026-12-14T09:45:00Z' };
+  const legs = [25600, 24600, 25700, 24500].map((strike, i) => ({
+    action: i < 2 ? 'Short' : 'Long', type: i % 2 ? 'PE' : 'CE', strike, symbol: `TEST${strike}`,
+  }));
+  output.referenceLimitation = null;
+  output.asOf = '2020-01-01T05:00:00Z';
+  output.reference = { legs, lotSize: 50, grossCredit: 1000, grossMaxLoss: 4000, estimatedCosts: null,
+    lowerBreakeven: 24580, upperBreakeven: 25620, planningOnly: true, intraday,
+    carry: { ...intraday, lower: 24800, upper: 25300, candleMinutes: 15, exitBy: '2026-12-15T09:45:00Z' } };
+  const greeks = { delta: 0.15, gamma: 0.0001, theta: -1, vega: 3, rho: 0.5 };
+  const analytics = { legs: legs.map(() => ({ greeks, premium: 10, ivPct: 16 })), netGreeks: greeks };
+  const render = historical => renderToStaticMarkup(React.createElement(Forecast, { output, analytics, historical }));
+  const planning = render(false);
+  assert.match(planning, /Planning only.*Gross max loss ₹4,000 \/ lot/);
+  assert.match(planning, /Short CE.*Short PE.*Long CE.*Long PE/);
+  const tables = planning.match(/<table.*?<\/table>/g);
+  assert.match(tables[0], /Intraday SL.*5m close.*PE ≤ 24,990.*CE ≥ 25,110.*NIFTYTESTFUT/);
+  assert.match(tables[1], /Weekly SL.*15m close.*PE ≤ 24,800.*CE ≥ 25,300.*NIFTYTESTFUT/);
+  assert.doesNotMatch(tables[0], /Weekly SL/);
+  assert.doesNotMatch(tables[1], /Intraday SL/);
+  assert.match(planning, /Net risk unavailable/);
+  assert.match(planning, /Signed net \/ lot/);
+  assert.doesNotMatch(render(true), /Leg Greeks|Signed net/);
+  Object.assign(output.reference, { planningOnly: false, estimatedCosts: 0, netCredit: 1000, netMaxLoss: 4000, carry: null });
+  assert.match(render(false), /Historical only · over 60s old.*Net max loss ₹4,000/);
+  assert.doesNotMatch(render(false), /Weekly SL|Unknown/);
+});
+
+test('AI and calculated bands are paired by role and date, including a combined expiry', () => {
+  const { Forecast } = loadDisplay({ analysis: true });
+  const output = prediction();
+  output.calculatedOutlooks = output.outlooks.map(target => ({
+    ...target, travel: { low: target.role === 'day' ? 24833 : 24725, high: 25600 },
+    close: { low: 24875, high: 25060 }, direction: 'Bearish',
+  })).reverse();
+  const render = () => renderToStaticMarkup(React.createElement(Forecast, { output }));
+  const html = render();
+  assert.equal(html.match(/class="options-comparison"/g)?.length, 2);
+  assert.match(html, /Today.*AI forecast.*Calculated.*24,900 – 25,250.*24,833 – 25,600.*Bullish.*Bearish/);
+  assert.match(html, /Expiry · .*24,800 – 25,450.*24,725 – 25,600.*Neutral.*Bearish/);
+  assert.match(html, /Foundry did not see the calculated forecast/);
+  output.outlooks = [{ ...output.outlooks[1], role: 'day-expiry', label: 'Today / Expiry' }];
+  output.calculatedOutlooks = [{ ...output.calculatedOutlooks[0], role: 'day-expiry', label: 'Today / Expiry' }];
+  const merged = render();
+  assert.equal(merged.match(/class="options-comparison"/g)?.length, 1);
+  assert.match(merged, /Today \/ Expiry.*Neutral.*Bearish/);
+});
+
+test('history shows both forecasts for new successes and does not invent a baseline for legacy runs', async () => {
+  const calls = [];
+  const items = [{ ...prediction(), calculatedOutlooks: prediction().outlooks },
+    { ...prediction(), expiry: '2026-12-08', generatedAt: '2026-12-04T05:00:00Z' },
+    prediction('calculated'), prediction('ai', 'W2')];
+  const view = hookRenderer('AnalysisHistory', { indexCode: 'NIFTY50', slot: 'W1' }, { analysis: true,
+    api: { fetchAnalysisHistory: async (...args) => { calls.push(args); return { items }; } } });
+  assert.equal(calls.length, 0);
+  await byText(view.tree, 'History').onClick();
+  await view.flush();
+  assert.deepEqual(calls.map(args => args.slice(0, 2)), [['NIFTY50', 'W1']]);
+  const html = renderToStaticMarkup(view.tree);
+  assert.equal(html.match(/class="options-comparison"/g)?.length, 4);
+  assert.match(html, /AI vs calculated.*AI-selected scenario \(legacy\)/);
+  assert.match(html, /Expiry 15 Dec 2026.*Expiry 8 Dec 2026/);
+  assert.doesNotMatch(html, /Calculated - non-AI|Greek/);
+  view.dispose();
+});
+
+function spreadPrediction() {
+  const output = prediction();
+  output.calculatedOutlooks = output.outlooks;
+  output.pricingSource = 'Fixture rate and yield';
+  output.pricingAsOf = '2026-12-11';
+  const pair = { shortSymbol: 'FIX24700PE', sell: 24700, hedgeSymbol: 'FIX24600PE', buy: 24600,
+    lotSize: 50, netCredit: 1330, reward: 875, stressedLoss: 700, rewardRisk: 1.25, maxLoss: 3810,
+    estimatedCosts: 140, method: 'stress-v1' };
+  const carry = { role: 'expiry', symbol: 'FIXDECFUT', futureExpiry: '2026-12-29', candleMinutes: 15,
+    exitBy: '2026-12-15T09:45:00Z', validUntil: '2026-12-14T05:00:30Z',
+    put: { basis: 'future', level: 24790.75, status: 'confirmed', code: 'swing', spread: { side: 'PE', pair } },
+    call: { basis: 'future', level: 25320, status: 'breached', code: 'adverse-close', reason: 'Closed above trigger.',
+      spread: { side: 'CE', reason: 'Carry stop breached.' } } };
+  const day = { ...carry, role: 'day', candleMinutes: 5, exitBy: '2026-12-14T09:45:00Z',
+    put: { basis: 'future', level: 24990, status: 'provisional', code: 'opening', reason: 'Wait for four bars.',
+      spread: { side: 'PE', reason: 'Opening stop not confirmed.' } },
+    call: { basis: 'spot', level: 25250, status: 'missing', code: 'bars-missing', reason: 'No consecutive bars.',
+      spread: { side: 'CE', reason: 'No verified futures level.' } } };
+  output.stops = [carry, day];
+  return output;
+}
+
+test('the same saved output keeps opening, spot and independent carry results on narrow and wide screens', async () => {
+  const output = spreadPrediction();
+  const calls = [];
+  const api = { fetchAnalysisHistory: async (index, slot) => { calls.push([index, slot]); return { items: [output] }; } };
+  async function history(innerWidth) {
+    const page = hookRenderer('AnalysisHistory', { indexCode: 'NIFTY50', slot: 'W1' }, {
+      api, analysis: true, environment: { window: { innerWidth } },
+    });
+    await byText(page.tree, 'History').onClick();
+    await page.flush();
+    const html = renderToStaticMarkup(page.tree);
+    page.dispose();
+    return html;
+  }
+  const html = await history(360);
+  assert.equal(html, await history(1366));
+  assert.deepEqual(calls, [['NIFTY50', 'W1'], ['NIFTY50', 'W1']]);
+  const [day, carry] = html.match(/<table.*?<\/table>/g);
+  assert.match(day, /Intraday.*5m close.*PE ≤ 24,990.*Provisional opening.*Wait for four bars/);
+  assert.match(day, /CE ≥ 25,250 · Spot invalidation only.*No consecutive bars.*15:15 IST.*Historical only/);
+  assert.match(day, /Opening stop not confirmed.*No verified futures level.*bars-missing/);
+  assert.doesNotMatch(day, /Sell|Buy hedge|24,790/);
+  assert.match(carry, /Weekly carry.*15m close.*24,790.75.*25,320.*Breached.*FIXDECFUT.*29 Dec 2026/);
+  assert.match(carry, /PE spread.*INR \/ lot.*Historical only.*Sell.*24,700.*Buy hedge.*24,600.*₹1,330.*₹700.*1.25:1/);
+  assert.match(carry, /FIX24700PE.*FIX24600PE.*50 units.*₹875.*₹140.*₹3,810.*stress-v1.*CE spread.*Carry stop breached/);
+  assert.match(html, /Fixture rate and yield.*11 Dec 2026/);
+  assert.doesNotMatch(html, /Hedged reference|Snapshot until|No liquid hedge|<input|<select/);
+});
+
+test('a merged expiry has no carry, and neither planning nor a spot boundary can supply a pair', () => {
+  const output = spreadPrediction();
+  const [carry, day] = output.stops;
+  day.role = 'day-expiry';
+  output.outlooks = output.calculatedOutlooks = [{ ...output.outlooks[0], role: day.role }];
+  day.put = { ...carry.put, status: 'planning', reason: 'Previous session only.' };
+  day.call.spread = { ...carry.put.spread, side: 'CE' };
+  const { Forecast } = loadDisplay({ analysis: true });
+  const html = renderToStaticMarkup(React.createElement(Forecast, { output, historical: true }));
+  assert.equal(html.match(/class="options-spread-row"/g)?.length, 2);
+  assert.match(html, /Planning only.*Previous session only.*Spot invalidation only/);
+  assert.doesNotMatch(html, /FIX24700PE|carry|₹/);
+});
+
+test('monthly CE survives a PE conflict; calculated fallback keeps reasons and opening risk without a spread', () => {
+  const output = spreadPrediction();
+  output.slot = 'M2';
+  const [carry] = output.stops;
+  carry.call = { ...carry.put, level: 25500, spread: { side: 'CE', pair: { ...carry.put.spread.pair,
+    shortSymbol: 'FIX25600CE', sell: 25600, hedgeSymbol: 'FIX25700CE', buy: 25700 } } };
+  carry.put = { ...carry.put, status: 'conflict', reason: 'Carry not wider.', spread: { side: 'PE', reason: 'Carry not wider.' } };
+  const { Forecast } = loadDisplay({ analysis: true });
+  const render = () => renderToStaticMarkup(React.createElement(Forecast, { output, historical: true }));
+  const html = render();
+  assert.match(html, /Monthly carry.*Conflict.*PE spread.*Carry not wider.*CE spread.*25,600.*25,700.*FIX25600CE/);
+  assert.doesNotMatch(html, /FIX24700PE/);
+  output.source = 'calculated';
+  output.calculatedOutlooks = null;
+  output.limitations = ['Provisional opening outlook: fewer than four completed 5-minute index candles.'];
+  carry.call.spread = { side: 'CE', reason: 'Both forecasts required.' };
+  const fallback = render();
+  assert.match(fallback, /Calculated - non-AI.*Provisional opening outlook.*<table.*Monthly carry.*Both forecasts required/);
+  assert.doesNotMatch(fallback, /₹|Hedged reference|AI forecast/);
+});
+
+test('snapshot age uses server time, survives tab remounts and sleep, and never refreshes or re-dates a replay', async () => {
+  const output = spreadPrediction();
+  const receipt = { serverDate: Date.parse('2026-12-14T05:00:20Z'), wallTime: Date.parse('2040-01-01'), monotonicTime: 1000 };
+  let wall = receipt.wallTime, mono = receipt.monotonicTime;
+  const environment = { Date: class extends Date { static now() { return wall; } }, performance: { now: () => mono },
+    window: new EventTarget(), document: new EventTarget() };
+  let requests = 0;
+  const { api } = pageApi({ fetchOptionsConnection: async () => connection, runIndexAnalysis: async () => {
+    requests++;
+    return { market: capture(25000), prediction: output, receipt };
+  } });
+  const page = hookRenderer('default', {}, { api });
+  await page.flush();
+  await tab(page, 'AI Analysis');
+  await page.analysis.run('W1');
+  await page.flush();
+  const render = () => renderToStaticMarkup(React.createElement(loadDisplay({ analysis: true, timers: environment }).default, page.analysis));
+  const fresh = render();
+  assert.match(fresh, /Snapshot until.*10:30:30.*IST/);
+  assert.doesNotMatch(fresh, /Stale · historical only/);
+  const view = hookRenderer('TargetRows', { ...page.analysis.current.runs.W1.ai, columns: 2, stops: output.stops[0] },
+    { analysis: true, environment });
+  assert.equal(view.intervals.size, 1);
+  wall += 10000;
+  environment.document.dispatchEvent(new Event('visibilitychange'));
+  await view.flush();
+  assert.match(text(view.tree), /Stale · historical only/);
+  assert.equal(view.intervals.size, 0);
+  view.dispose();
+  await tab(page, 'Market Data');
+  mono += 10000;
+  wall -= 20000;
+  await tab(page, 'AI Analysis');
+  assert.match(render(), /Stale · historical only.*FIX24700PE/);
+  assert.equal(requests, 1);
+  mono = receipt.monotonicTime;
+  const replay = { ...page.analysis, current: { runs: { W1: { ...page.analysis.current.runs.W1, replayed: true } } } };
+  const html = renderToStaticMarkup(React.createElement(loadDisplay({ analysis: true, timers: environment }).default, replay));
+  assert.match(html, /Previously completed request.*Historical only.*FIX24700PE/);
+  assert.doesNotMatch(html, /Snapshot until/);
+  page.dispose();
+});
+
+test('OI levels and peaks change with expiry independently of 5m, 1D and 1W chart levels', async () => {
+  const expiry = { nearest: true, monthly: true, expiry: '2026-12-29', support: 24900, resistance: 25200,
+    highestCallOi: { strike: 24950, openInterest: 85000 }, highestPutOi: { strike: 25100, openInterest: 99000 } };
+  const result = { indexCode: 'NIFTY50',
+    levels: { spot: 25003, spotObservedAt: '2026-12-14T09:00:00Z', basis: 'live', warnings: [],
+      charts: [{ timeframe: '5m', support: null, resistance: null }, { timeframe: '1D', support: 24901, resistance: 25100 },
+        { timeframe: '1W', support: 24000, resistance: 26000 }],
+      expiries: [expiry, { ...expiry, expiry: '2027-01-26', nearest: false, support: 24500, resistance: null }] } };
+  const view = hookRenderer('default', { result }, { chain: true });
+  const values = () => elements(view.tree, node => node.type === 'dd').map(text);
+  const charts = () => elements(view.tree, node => node.type === 'tbody')[0];
+  assert.deepEqual(values(), ['24,900', '25,200', '99,000', '85,000']);
+  assert.match(text(view.tree), /Spot 25,003/);
+  assert.match(text(view.tree), /Strike 24,950/);
+  assert.match(text(view.tree), /Strike 25,100/);
+  const original = text(charts());
+  assert.match(original, /5 minutes——/);
+  assert.match(original, /1 day24,90125,100/);
+  assert.match(original, /1 week24,00026,000/);
+  elements(view.tree, node => node.type === 'select')[0].props.onChange({ target: { value: '2027-01-26' } });
+  await view.flush();
+  assert.deepEqual(values(), ['24,500', '—', '99,000', '85,000']);
+  assert.equal(text(charts()), original);
+  view.dispose();
+});
+
+test('market-only response selects available derivative dates with absent OI and preserves percentage and Greek units', () => {
+  const market = capture(25000);
+  market.statistics = { atr14: 245, intradayChangePct: 0, gapPct: -0.2 };
+  market.derivatives = [{ expiry: '2026-12-15', atmStrike: 25000, atmIvPct: 12.5, impliedMove: 105,
+    impliedMovePct: 0.42, call: { premium: 65, ivPct: 12, greeks: { delta: 0.41, gamma: 0.0000321 } },
+    put: null, futureSymbol: 'TESTFUT', futureExpiry: '2026-12-29', futurePrice: 25014, basisPoints: 14,
+    priceBasis: 'European mid', limitation: 'No usable put' }];
+  const { default: Chain } = loadDisplay({ chain: true });
+  const html = renderToStaticMarkup(React.createElement(Chain, { result: { indexCode: 'NIFTY50', market, levels: null } }));
+  assert.match(html, /12.5%.*105 pts · 0.42%/);
+  assert.match(html, /TESTFUT · 29 Dec 2026 · 25,014 pts/);
+  assert.match(html, /No usable put.*0.41.*0.0000321/);
+  assert.match(html, /Intraday change.*0%/);
+  assert.doesNotMatch(html, /undefined|NaN/);
+});
+
+test('market inputs show annualised India VIX, dated MCX contract and same-instrument percentage changes', () => {
+  const { default: ChainData } = loadDisplay({ chain: true });
+  const quote = { observedAt: '2026-12-16T10:00:00Z', delayed: true, lastPrice: 15.75, changePct: 5,
+    previousClose: 15, open: 15.1, high: 16, low: 14.9, instrument: 'NSE:INDIA VIX', expiry: null };
+  const result = { indexCode: 'SENSEX', levels: {
+    spot: 84000, basis: 'last-session', spotObservedAt: quote.observedAt, warnings: [], charts: [], expiries: [],
+    indiaVix: quote, crudeOil: { instrument: 'MCX:CRUDEOIL27JANFUT', expiry: '2027-01-18', observedAt: '2026-12-16T15:00:00Z',
+      delayed: false, lastPrice: 6272, changePct: -2, previousClose: 6400, open: 6390, low: 6200, high: 6400 },
+  } };
+  const render = () => renderToStaticMarkup(React.createElement(ChainData, { result }));
+  const html = render();
+  assert.match(html, /15.75%/);
+  assert.match(html, /\+5% vs previous close/);
+  assert.match(html, /NIFTY-derived/);
+  assert.match(html, /Dated reference/);
+  assert.match(html, /₹6,272 \/ barrel/);
+  assert.match(html, /-2% vs previous close/);
+  assert.match(html, /MCX:CRUDEOIL27JANFUT · Expires 18 Jan 2027/);
+  assert.match(html, /₹6,200/);
+  result.levels.crudeOil = null;
+  result.levels.indiaVix.changePct = null;
+  assert.match(render(), /Unavailable from Zerodha/);
+  assert.doesNotMatch(render(), /vs previous close|₹6,272|Brent/);
 });

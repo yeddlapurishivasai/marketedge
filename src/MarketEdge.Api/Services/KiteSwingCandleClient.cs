@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using static MarketEdge.Api.Services.KiteRead;
 
 namespace MarketEdge.Api.Services;
 
@@ -30,9 +31,6 @@ internal static class KiteSwingCandleRegistration
 
 public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleClient
 {
-    private const string Origin = "https://api.kite.trade";
-    private const int MaxBodyBytes = 32 * 1024;
-    private static readonly TimeSpan Ist = TimeSpan.FromMinutes(330);
     private static readonly TimeSpan Bar = TimeSpan.FromMinutes(5);
 
     // The caller supplies owner-bound credentials, an NSE trading symbol and a nonfuture end.
@@ -55,7 +53,7 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
         deadline.CancelAfter(TimeSpan.FromSeconds(15)); // Covers both requests, including their bodies.
         try
         {
-            var quotes = await GetDataAsync($"{Origin}/quote/ohlc?i={Uri.EscapeDataString(key)}", auth, deadline.Token);
+            var quotes = await GetDataAsync(http, $"{Origin}/quote/ohlc?i={Uri.EscapeDataString(key)}", auth, deadline.Token);
             var quote = Property(quotes, key); // Kite omits the requested key when no quote exists.
             if (quote.ValueKind == JsonValueKind.Undefined) return null;
             var token = Property(quote, "instrument_token");
@@ -67,7 +65,7 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
             // Kite's second-resolution "to" is inclusive. Do not request the next, possibly live bar.
             var url = FormattableString.Invariant(
                 $"{Origin}/instruments/historical/{id}/5minute?from={QueryTime(start)}&to={QueryTime(end.AddSeconds(-1))}");
-            var history = await GetDataAsync(url, auth, deadline.Token);
+            var history = await GetDataAsync(http, url, auth, deadline.Token);
             return ReadBar(Property(history, "candles"), start);
         }
         catch (OperationCanceledException)
@@ -82,29 +80,41 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
         }
     }
 
-    private static bool CredentialPart(string? s) => s is { Length: > 0 and <= 512 } &&
+}
+
+internal static class KiteRead
+{
+    internal const string Origin = "https://api.kite.trade";
+    internal static readonly TimeSpan Ist = TimeSpan.FromMinutes(330);
+    internal static bool CredentialPart(string? s) => s is { Length: > 0 and <= 512 } &&
         s.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '~' or '+' or '/' or '=');
 
-    private static string QueryTime(DateTimeOffset t) =>
+    internal static string QueryTime(DateTimeOffset t) =>
         Uri.EscapeDataString(t.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
 
-    private async Task<JsonElement> GetDataAsync(string url, AuthenticationHeaderValue auth, CancellationToken ct)
+    internal static async Task<JsonElement> GetDataAsync(HttpClient http, string url, AuthenticationHeaderValue auth,
+        CancellationToken ct, int maxBytes = 32 * 1024)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = auth;
         request.Headers.Add("X-Kite-Version", "3");
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        return await ReadDataAsync(response, maxBytes, ct);
+    }
+
+    internal static async Task<JsonElement> ReadDataAsync(HttpResponseMessage response, int maxBytes, CancellationToken ct)
+    {
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new KiteCandleException(KiteCandleException.ReloginRequired);
         var fallback = response.StatusCode == HttpStatusCode.Forbidden
             ? KiteCandleException.QuotePermissionDenied : KiteCandleException.ProviderUnavailable;
         try
         {
-            if (response.Content.Headers.ContentLength > MaxBodyBytes) throw new KiteCandleException(fallback);
+            if (response.Content.Headers.ContentLength > maxBytes) throw new KiteCandleException(fallback);
             using var stream = await response.Content.ReadAsStreamAsync(ct);
-            var bytes = new byte[MaxBodyBytes + 1];
+            var bytes = new byte[maxBytes + 1];
             var n = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, ct);
-            if (n > MaxBodyBytes) throw new KiteCandleException(fallback);
+            if (n > maxBytes) throw new KiteCandleException(fallback);
             using var json = JsonDocument.Parse(bytes.AsMemory(0, n));
             var root = json.RootElement;
             if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error_type", out var type) &&
@@ -125,7 +135,7 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
     }
 
     // Do not silently use the last of two conflicting bindings.
-    private static JsonElement Property(JsonElement obj, string name)
+    internal static JsonElement Property(JsonElement obj, string name)
     {
         if (obj.ValueKind != JsonValueKind.Object) throw Unavailable();
         JsonElement value = default;
@@ -138,7 +148,7 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
         return value;
     }
 
-    private static decimal? ReadBar(JsonElement rows, DateTimeOffset start)
+    internal static decimal? ReadBar(JsonElement rows, DateTimeOffset start)
     {
         if (rows.ValueKind != JsonValueKind.Array) throw Unavailable();
         decimal? close = null;
@@ -159,7 +169,7 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
         return close;
     }
 
-    private static bool TryBarStart(string text, out DateTimeOffset time)
+    internal static bool TryBarStart(string text, out DateTimeOffset time)
     {
         // Kite documents +0530; also accept colon offsets and UTC, never an offsetless local time.
         if (text.EndsWith('Z')) text = text[..^1] + "+00:00";
@@ -168,7 +178,7 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
             CultureInfo.InvariantCulture, DateTimeStyles.None, out time);
     }
 
-    private static decimal Price(JsonElement number)
+    internal static decimal Price(JsonElement number)
     {
         if (number.ValueKind != JsonValueKind.Number || !number.TryGetDecimal(out var p) || p is <= 0 or > 1_000_000_000m)
             throw Unavailable();
@@ -196,5 +206,5 @@ public sealed class KiteSwingCandleClient(HttpClient http) : IKiteSwingCandleCli
         return p;
     }
 
-    private static KiteCandleException Unavailable() => new(KiteCandleException.ProviderUnavailable);
+    internal static KiteCandleException Unavailable() => new(KiteCandleException.ProviderUnavailable);
 }

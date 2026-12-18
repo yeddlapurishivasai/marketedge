@@ -170,7 +170,7 @@ function MarketMenu() {
       <div className="menu-grid">
         {m === 'india' && <NavLink to="/india/options" className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
           <div className="menu-card-icon stocks"><Target size={22} /></div>
-          <div className="menu-card-text"><h3>Index Options</h3><p>NIFTY50 &amp; SENSEX forecasts and hedged alternatives</p></div>
+          <div className="menu-card-text"><h3>Index Options</h3><p>NIFTY50 &amp; SENSEX fundamentals and index P/E</p></div>
           <ChevronRight size={16} style={{ marginLeft: 'auto' }} />
         </NavLink>}
         <NavLink to={`/${m}/portfolios`} className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>

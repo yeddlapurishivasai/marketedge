@@ -184,7 +184,10 @@ public static class OptionsAiValidation
     }
 
     public static int CountInputTokens(string input) =>
-        InputTokenizer.Value.CountTokens(Instructions) + InputTokenizer.Value.CountTokens(input);
+        CountInputTokens(Instructions, input);
+
+    internal static int CountInputTokens(string instructions, string input) =>
+        InputTokenizer.Value.CountTokens(instructions) + InputTokenizer.Value.CountTokens(input);
 
     public static string ValidateOutput(string output, string input)
     {
