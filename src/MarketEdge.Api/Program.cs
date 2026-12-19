@@ -62,11 +62,29 @@ builder.Services.AddScoped<TelegramSettingsService>();
 builder.Services.AddSingleton<TelegramTokenCipher>();
 builder.Services.AddSingleton<ITelegramTopicTestSender, TelegramTopicTestSender>();
 builder.Services.AddScoped<PortfolioExceptionFilter>();
-builder.Services.AddSingleton(OptionsSettings.Read(builder.Configuration));
-builder.Services.AddDataProtection().SetApplicationName("MarketEdge.Options");
-builder.Services.AddSingleton<OptionsTokenCipher>();
-builder.Services.AddSingleton<OptionsLoginCorrelation>();
-builder.Services.AddHttpClient<OptionsBrokerService>(client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddDataProtection().SetApplicationName("MarketEdge.Brokers");
+builder.Services.AddScoped<BrokerSessions>();
+builder.Services.AddScoped<BrokerCandles>();
+builder.Services.AddScoped<BrokerExceptionFilter>();
+builder.Services.AddHttpClient<BrokerLoginClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.MaxResponseContentBufferSize = 64 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false, UseCookies = false,
+    AutomaticDecompression = System.Net.DecompressionMethods.All
+}).RemoveAllLoggers();
+builder.Services.AddSingleton<SahiCandleClient>();
+builder.Services.AddHttpClient(nameof(SahiCandleClient), client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+    client.MaxResponseContentBufferSize = 48 * 1024 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false, UseCookies = false,
+    AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
+}).RemoveAllLoggers();
 builder.Services.AddKiteSwingCandleClient();
 builder.Services.AddHttpClient<IManualYahooCandle, ManualYahooCandle>(c => {
     c.Timeout = TimeSpan.FromSeconds(8);
@@ -74,28 +92,6 @@ builder.Services.AddHttpClient<IManualYahooCandle, ManualYahooCandle>(c => {
     c.DefaultRequestHeaders.UserAgent.ParseAdd("MarketEdge-Paper/1.0");
 }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
     .RemoveAllLoggers();
-builder.Services.AddScoped<OptionsWorkspaceService>();
-builder.Services.AddScoped<IndexFundamentalsService>();
-builder.Services.AddScoped<IndexTechnicalsService>();
-builder.Services.AddScoped<IndexAnalysisService>();
-builder.Services.AddScoped<IndexAiForecaster>();
-builder.Services.AddScoped<IndexAnalysisHistory>();
-builder.Services.AddHttpClient<OptionChainService>(client =>
-    {
-        client.Timeout = TimeSpan.FromSeconds(25);
-        client.MaxResponseContentBufferSize = 48 * 1024 * 1024;
-    })
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false,
-        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
-    }).RemoveAllLoggers();
-builder.Services.AddScoped<StrangleService>();
-builder.Services.AddScoped<StrangleAiSelector>();
-builder.Services.AddHostedService<StrangleAiProcessor>();
-builder.Services.AddScoped<OptionsExceptionFilter>();
-builder.Services.AddScoped<OptionsAiSelector>();
-builder.Services.AddHostedService<OptionsAiSelectionProcessor>();
 builder.Services.AddHostedService<ScannerScheduleService>();
 builder.Services.AddHostedService<FundamentalsScheduleService>();
 builder.Services.AddHostedService<Stage2ScheduleService>();
@@ -138,6 +134,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapFallback("/api/{**path}", () => Results.NotFound()).WithDisplayName("Unknown API route");
 // The SPA shell must load anonymously so MSAL can run and sign the user in;
 // without this the global auth FallbackPolicy returns 401 for '/' and every
 // client-side route. Protected data still lives behind /api/* (bearer token).

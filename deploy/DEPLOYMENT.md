@@ -345,11 +345,10 @@ paths so simultaneous deployments do not overwrite each other's staging files.
 API publishing uses existing frontend dependencies, or `npm ci` if they are
 absent, and still rebuilds the React production assets.
 
-The strangle worker also requires explicit annualized decimal
-`MARKETEDGE_STRANGLE_RISK_FREE_RATE` and `MARKETEDGE_STRANGLE_DIVIDEND_YIELD`.
-These are pricing inputs, separate from the already configured AI model.
-Missing inputs deliberately leave IV/Greeks/X suggestions unavailable; deployment
-does not invent rates or yields. See the [options guide](../src/MarketEdge.Api/Options.md).
+Before upgrading a database that contains Index Options, follow the
+[manual broker and quarterly stock history cutover](../docs/broker-login.md).
+Do not enable automatic table drops. Broker credentials are configured by each
+signed-in user, not by the worker.
 
 ---
 

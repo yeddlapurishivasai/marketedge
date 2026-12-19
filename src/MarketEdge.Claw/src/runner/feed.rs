@@ -56,11 +56,11 @@ pub(super) async fn route(
 ) -> Result<Option<Observation>, ApiError> {
     let fallback = if market == Market::India {
         let reason = match api.kite_candle(ticker, window).await {
-            Ok(Some(price)) => {
+            Ok(Some((price, source))) => {
                 return Ok(Some(Observation {
                     observed_at: window,
                     price,
-                    source: PriceSource::Zerodha,
+                    source,
                     fetched_at: Utc::now(),
                     basis: PriceBasis::Unadjusted,
                     quality: FeedQuality::LicensedHistorical,
@@ -79,7 +79,7 @@ pub(super) async fn route(
             // A denied portfolio, wrong session/window, or broken API response is not a feed outage.
             Err(error) => return Err(error),
         };
-        eprintln!("PAPER: trying Yahoo for {ticker} (Zerodha: {reason:?})");
+        eprintln!("PAPER: trying Yahoo for {ticker} (India broker: {reason:?})");
         Some(reason)
     } else {
         None

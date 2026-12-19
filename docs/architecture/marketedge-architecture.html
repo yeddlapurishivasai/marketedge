@@ -105,9 +105,9 @@
           <ul><li>React SPA (MSAL) for analysis, portfolios, settings</li><li>Claw dashboard + paired agent chat</li></ul>
         </div>
         <div class="node ext" id="n-kite">
-          <h3><span class="dot"></span>Zerodha Kite</h3>
-          <div class="tag">api.kite.trade</div>
-          <ul><li>India 5-minute candles (paper)</li><li>Options broker session</li></ul>
+          <h3><span class="dot"></span>Zerodha and Sahi</h3>
+          <div class="tag">Per-user broker accounts</div>
+          <ul><li>India 5-minute candles (paper)</li><li>Selected data account</li></ul>
         </div>
         <div class="node tgn" id="n-telegram">
           <h3><span class="dot"></span>Telegram</h3>
@@ -131,7 +131,7 @@
                 <div class="chip"><b>Schedulers (hosted)</b><span>Stage2 · Scanner · Fundamentals · Regime · Stage4 · AI analysis → JobRuns</span></div>
                 <div class="chip"><b>Portfolio agent APIs</b><span>screen · plan/preview · budget · proposals · paper tick · claw-schedule</span></div>
                 <div class="chip"><b>Telegram service</b><span>encrypted bot token · outbox · inbox (getUpdates) · reply</span></div>
-                <div class="chip"><b>AI workspace</b><span>investment analysis, options/strangle selectors</span></div>
+                <div class="chip"><b>AI workspace</b><span>investment analysis</span></div>
                 <div class="chip"><b>Auth</b><span>Entra JWT · scope or app role (Portfolio.Plan …)</span></div>
               </div>
             </div>
@@ -142,7 +142,7 @@
                 <div class="chip"><b>Ingestion runner</b><span>bars · snapshot · fundamentals · RS · benchmarks</span></div>
                 <div class="chip"><b>Stage analysis</b><span>Stage 2 / Stage 4 weekly classifier</span></div>
                 <div class="chip"><b>Scanners &amp; breakouts</b><span>weighted scoring, breadth</span></div>
-                <div class="chip"><b>Regime · Options</b><span>index regime, strangle engine</span></div>
+                <div class="chip"><b>Market regime</b><span>benchmark and volatility bars</span></div>
               </div>
             </div>
           </div>
@@ -258,7 +258,7 @@
       <div class="pipe pp">
         <div class="step"><div class="n">1</div><h4>Cron tick</h4><p>Every 5 min; acts only in verified open+30 / close−30 windows of an exchange session.</p><div class="where">marketedge-cron &lt;market&gt; paper</div></div>
         <div class="arrow">➜</div>
-        <div class="step"><div class="n">2</div><h4>Evaluate candle</h4><p>API picks clock, prices, sizes; completed 5-min candle from Kite (IN) / Yahoo (US).</p><div class="where">ManualPaperRun · paper tick</div></div>
+        <div class="step"><div class="n">2</div><h4>Evaluate candle</h4><p>API picks clock, prices, sizes; completed 5-min candle from the selected broker (IN) / Yahoo (US).</p><div class="where">ManualPaperRun · paper tick</div></div>
         <div class="arrow">➜</div>
         <div class="step"><div class="n">3</div><h4>Fill / exit</h4><p>Entry inside trigger band, stops, expiry; risk checks, dedupe, per-window receipt.</p><div class="where">SimulatedPositions · Activity</div></div>
         <div class="arrow">➜</div>

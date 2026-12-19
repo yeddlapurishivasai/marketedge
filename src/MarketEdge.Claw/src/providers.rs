@@ -32,6 +32,7 @@ const DEFAULT_BACKOFF: Duration = Duration::from_secs(30);
 #[serde(rename_all = "lowercase")]
 pub enum PriceSource {
     Zerodha,
+    Sahi,
     Yahoo,
 }
 
@@ -39,13 +40,14 @@ impl PriceSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Zerodha => "zerodha",
+            Self::Sahi => "sahi",
             Self::Yahoo => "yahoo",
         }
     }
 
     fn quality(self) -> FeedQuality {
         match self {
-            Self::Zerodha => FeedQuality::LicensedHistorical,
+            Self::Zerodha | Self::Sahi => FeedQuality::LicensedHistorical,
             Self::Yahoo => FeedQuality::DelayUnknown,
         }
     }

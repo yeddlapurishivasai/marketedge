@@ -58,7 +58,7 @@ public sealed class AzureSwingBindingTests
             Assert.Equal(slot,job.Window.Slot); Assert.Equal(day,job.Window.Session); Assert.Null(await Claim(lane));
             if(slot=="watchlist"){
                 var guarded=chat with {ScheduleJobId=job.JobId};
-                Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(()=>s.RunManualPaperAsync(guarded,id,null!,null!,null!,null!,new(db),default))).Status);
+                Assert.Equal(409,(await Assert.ThrowsAsync<PortfolioError>(()=>s.RunManualPaperAsync(guarded,id,null!,null!,new(db),default))).Status);
             }
             await s.FinishSwingJobAsync(chat,id,lane,new(job.JobId,"succeeded",null),default,embedded:true);
         }

@@ -1,0 +1,26 @@
+.broker-nav { text-decoration: none; }
+.broker-nav.active { color: var(--primary-dark); background: var(--primary-light); }
+.broker-page { width: min(100%, 1040px); margin: 0 auto; padding: 28px 20px; }
+.broker-page h1 { margin: 16px 0 8px; }
+.broker-page h2 { font-size: 1.15rem; }
+.broker-page p { color: var(--text-secondary); font-size: .9rem; line-height: 1.55; margin: 8px 0; }
+.broker-page code, .broker-account strong { overflow-wrap: anywhere; }
+.broker-panel { margin: 20px 0; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.broker-row, .broker-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.broker-row { justify-content: space-between; }
+.broker-actions { min-width: 0; border: 0; padding: 0; }
+.broker-account { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
+.broker-account p { margin: 4px 0 0; font-size: .82rem; }
+.broker-default { display: inline-block; padding: 3px 8px; margin-left: 8px; border-radius: 12px; background: var(--primary-light); color: var(--primary-dark); font-size: .78rem; }
+.broker-connected { color: var(--text); }
+.broker-connected::before { content: ''; display: inline-block; border-radius: 50%; width: 8px; height: 8px; background: var(--success); margin-right: 6px; }
+.broker-editor { padding: 16px; border-radius: var(--radius); background: var(--bg); display: grid; align-items: end; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.broker-editor label { font-size: .85rem; font-weight: 600; display: grid; gap: 6px; min-width: 0; }
+.broker-editor .broker-actions, .broker-editor p { grid-column: 1 / -1; }
+.broker-actions .broker-code { width: 124px; }
+.broker-page .broker-error { padding: 12px; border-left: 3px solid var(--danger); color: var(--text); background: var(--danger-bg); }
+@media (max-width: 740px) {
+  .broker-nav span, .nav-header .auth-user { display: none; }
+  .nav-content { flex-wrap: wrap; gap: 6px; }
+  .broker-page, .broker-panel { padding: 14px; }
+}

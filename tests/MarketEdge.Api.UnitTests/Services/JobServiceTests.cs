@@ -10,6 +10,21 @@ namespace MarketEdge.Api.UnitTests.Services;
 public class JobServiceTests
 {
     [Theory]
+    [InlineData("options_analysis")]
+    [InlineData("options_strangle")]
+    public async Task RetiredPrivateJobsAreNotExposedBeforeManualCleanup(string jobType)
+    {
+        using var db = DbContextFactory.Create();
+        var job = new JobRun { JobType = jobType, Market = "india", Status = "running" };
+        db.JobRuns.Add(job);
+        await db.SaveChangesAsync();
+        var service = new JobService(db, new Mock<QueueClient>().Object);
+        Assert.Empty(await service.GetRunsAsync());
+        Assert.Null(await service.GetRunByIdAsync(job.Id));
+        Assert.False(await service.CancelRunAsync(job.Id));
+    }
+
+    [Theory]
     [InlineData("stage4_analysis")]
     [InlineData("stage2_analysis")]
     public async Task GetRunsAndDetail_StripOnlyStage4FrozenUniverseArrays(string jobType)

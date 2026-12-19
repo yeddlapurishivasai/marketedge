@@ -25,7 +25,9 @@ flowchart LR
 The API accepts a request if the token carries **either** the required delegated scope
 (user via SPA) **or** the required app role (daemon). This is enforced globally by a
 fallback authorization policy; every endpoint is protected unless marked
-`[AllowAnonymous]` (only `GET /api/auth/config` is).
+`[AllowAnonymous]`. This includes exceptions for the SPA shell, auth configuration
+and the browser-bound [Kite callback](broker-login.md). Broker account management
+requires delegated user authentication even when the global policy is disabled.
 
 ## One-time setup (per tenant)
 
@@ -70,7 +72,7 @@ is nothing to rebuild when switching tenants.
 }
 ```
 
-No secrets are stored in the API — it only validates tokens. The daemon's client id and
+The API only validates Entra tokens. The daemon's client id and
 secret belong to whatever process calls the API, not to the API itself.
 
 ### Disabling auth

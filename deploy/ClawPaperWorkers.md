@@ -137,7 +137,7 @@ Each execution runs `/usr/local/bin/marketedge-swing-shadow paper-schedule-worke
 
 Complete these **before enabling**:
 
-1. Owner personally verifies the India PAPER book, signs in to the intended account, checks the daily Zerodha session (or explicitly approved fresh fallback) and accepts unattended budgeted watchlist publication and paper fills. Complete any required owner pairing/notification acceptance separately; neither chat settings nor a delivered notification grants worker permission.
+1. Owner personally verifies the India PAPER book, signs in to the intended account, checks the selected Zerodha or Sahi session (or explicitly approved fresh fallback) and accepts unattended budgeted watchlist publication and paper fills. Complete any required owner pairing/notification acceptance separately; neither chat settings nor a delivered notification grants worker permission.
 2. Verify actual grants/roles and secret ownership for both callers; existing approved `gpt-6-sol` Global Standard deployment/rates, existing per-session allowance, data entitlements/freshness, Yahoo fill policy and verified market sessions. Do not change any policy or pay for a preview to test. No duplicate local workers, scheduled tasks or active cloud workers for this book. Keep other writers out of the handoff. Make the change well **before** a verified window.
 3. After the two binding smokes pass and the owner explicitly agrees, refresh the owner's **Unattended Swing schedule** panel. Leave the existing post-close delay unchanged, check **Enable unattended paper runs**, click **Save schedule**, and confirm. With an already-consented delegated CLI instead:
 

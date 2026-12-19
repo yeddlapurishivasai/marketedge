@@ -8,10 +8,10 @@ namespace MarketEdge.Api.Services;
 
 public interface IJobService
 {
-    Task<List<JobRunDto>> GetRunsAsync(string? market = null, string? jobType = null, int page = 1, int pageSize = 20, string? userKey = null);
-    Task<JobRunDto?> GetRunByIdAsync(int id, string? userKey = null);
+    Task<List<JobRunDto>> GetRunsAsync(string? market = null, string? jobType = null, int page = 1, int pageSize = 20);
+    Task<JobRunDto?> GetRunByIdAsync(int id);
     Task<int> TriggerStageAnalysisAsync(string market, TriggerAnalysisRequest? request);
-    Task<bool> CancelRunAsync(int id, string? userKey = null);
+    Task<bool> CancelRunAsync(int id);
     Task<Stage2SummaryDto?> GetLatestStage2SummaryAsync(string market);
     Task<List<StageAnalysisResultDto>> GetStage2StocksAsync(int runId, string? classification = null, int? sectorId = null, bool fnoOnly = false, string? squeeze = null, decimal? minMarketCap = null);
     Task<List<SectorRotationDto>> GetSectorRotationAsync(int runId);
@@ -32,14 +32,13 @@ public class JobService : IJobService
         _queueClient = queueClient;
     }
 
-    private IQueryable<JobRun> VisibleRuns(string? userKey) =>
-        _db.JobRuns.Where(j => j.JobType != "options_analysis" && j.JobType != "options_strangle" ||
-            userKey != null && (j.JobType == "options_analysis" && _db.OptionsForecasts.Any(f => f.JobRunId == j.Id && f.UserKey == userKey) ||
-                j.JobType == "options_strangle" && _db.StrangleRuns.Any(f => f.JobRunId == j.Id && f.UserKey == userKey)));
+    // Legacy private job parameters must remain inaccessible until the operator cleans up.
+    private IQueryable<JobRun> VisibleRuns() =>
+        _db.JobRuns.Where(j => j.JobType != "options_analysis" && j.JobType != "options_strangle");
 
-    public async Task<List<JobRunDto>> GetRunsAsync(string? market = null, string? jobType = null, int page = 1, int pageSize = 20, string? userKey = null)
+    public async Task<List<JobRunDto>> GetRunsAsync(string? market = null, string? jobType = null, int page = 1, int pageSize = 20)
     {
-        var query = VisibleRuns(userKey);
+        var query = VisibleRuns();
         if (!string.IsNullOrEmpty(market))
             query = query.Where(j => j.Market == market);
         if (!string.IsNullOrEmpty(jobType))
@@ -53,9 +52,9 @@ public class JobService : IJobService
             .ToListAsync();
     }
 
-    public async Task<JobRunDto?> GetRunByIdAsync(int id, string? userKey = null)
+    public async Task<JobRunDto?> GetRunByIdAsync(int id)
     {
-        var job = await VisibleRuns(userKey).SingleOrDefaultAsync(j => j.Id == id);
+        var job = await VisibleRuns().SingleOrDefaultAsync(j => j.Id == id);
         return job == null ? null : MapJobRun(job);
     }
 
@@ -218,48 +217,15 @@ public class JobService : IJobService
         return job.Id;
     }
 
-    public async Task<bool> CancelRunAsync(int id, string? userKey = null)
+    public async Task<bool> CancelRunAsync(int id)
     {
-        var job = await VisibleRuns(userKey).SingleOrDefaultAsync(j => j.Id == id);
+        var job = await VisibleRuns().SingleOrDefaultAsync(j => j.Id == id);
         if (job == null) return false;
         if (job.Status is "completed" or "failed" or "cancelled") return false;
-        if (job.JobType == "options_strangle" && _db.Database.IsRelational())
-        {
-            await using var tx = await _db.Database.BeginTransactionAsync();
-            if (_db.Database.IsSqlServer())
-            {
-                var lockedJob = await _db.JobRuns.FromSqlInterpolated(
-                        $"SELECT * FROM [dbo].[JobRuns] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {id}")
-                    .AsNoTracking().SingleAsync();
-                if (lockedJob.Status is not ("queued" or "running")) return false;
-            }
-            var completedAt = DateTime.UtcNow;
-            var changed = await VisibleRuns(userKey).Where(x => x.Id == id && (x.Status == "queued" || x.Status == "running"))
-                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, "cancelled")
-                    .SetProperty(x => x.ErrorMessage, "Cancelled by user").SetProperty(x => x.CompletedAt, completedAt));
-            if (changed == 0) return false;
-            await _db.StrangleRuns.Where(x => x.JobRunId == id && x.UserKey == userKey &&
-                (x.Status == "queued" || x.Status == "running"))
-                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, "cancelled")
-                    .SetProperty(x => x.ErrorMessage, "Cancelled by user").SetProperty(x => x.CompletedAt, completedAt));
-            await tx.CommitAsync();
-            return true;
-        }
 
         job.Status = "cancelled";
         job.ErrorMessage = "Cancelled by user";
         job.CompletedAt = DateTime.UtcNow;
-        if (job.JobType == "options_strangle")
-        {
-            var strangle = await _db.StrangleRuns.SingleOrDefaultAsync(x => x.JobRunId == id &&
-                (x.Status == "queued" || x.Status == "running"));
-            if (strangle is not null)
-            {
-                strangle.Status = "cancelled";
-                strangle.CompletedAt = job.CompletedAt;
-                strangle.ErrorMessage = "Cancelled by user";
-            }
-        }
         await _db.SaveChangesAsync();
         return true;
     }

@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
-using System.Security.Cryptography;
+using Microsoft.AspNetCore.DataProtection;
 using System.Text.Json;
 using MarketEdge.Api.Authentication;
 using MarketEdge.Api.Controllers;
@@ -27,28 +27,19 @@ public sealed class PortfolioKiteSessionTests
         var actor = owner with { PrincipalId = Guid.NewGuid() };
         var executor = actor;
         var role = PortfolioIdentity.Execution;
-        var settings = new OptionsSettings
-        {
-            KiteApiKey = "fixture-app", KiteApiSecret = "fixture-secret",
-            KiteRedirectUrl = "http://localhost/api/india/options/connection/callback",
-            TokenEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
-        };
-        var cipher = new OptionsTokenCipher(settings);
-        var key = $"{owner.TenantId:D}:{owner.PrincipalId:D}";
+        var protection = new EphemeralDataProtectionProvider();
         var ticker = "PAPER-NSE";
         var window = now.AddMinutes(-2);
         Guid india, us;
-        async Task SaveLogin(string user, string value, DateTime expires)
+        async Task SaveLogin(PortfolioActor user, string value, DateTimeOffset expires)
         {
             await using var db = fixture.Open();
-            var row = await db.OptionsConnections.SingleOrDefaultAsync(b => b.UserKey == user);
-            if (row is null) { row = new BrokerConnection { UserKey = user }; db.Add(row); }
-            row.Status = "connected";
-            row.UpdatedAt = fixture.Clock.Now.UtcDateTime;
-            row.LoginAt = now.AddDays(-1).UtcDateTime;
-            row.ExpiresAt = expires;
-            row.EncryptedToken = cipher.Encrypt(row.UserKey, value);
-            await db.SaveChangesAsync();
+            var sessions = new BrokerSessions(db, protection, fixture.Clock);
+            var setup = new BrokerSetup("zerodha", "Test", "fixture-app", "fixture-secret", false);
+            var id = (await sessions.ListAsync(user, default)).SingleOrDefault()?.Id
+                ?? (await sessions.ConfigureAsync(user, null, setup, default)).Id;
+            var row = await sessions.GetAsync(user, id, default);
+            await sessions.ConnectAsync(row, new("TEST01", value, expires), default);
         }
         await using (var db = fixture.Open())
         {
@@ -91,8 +82,11 @@ public sealed class PortfolioKiteSessionTests
         builder.Services.AddScoped<PortfolioService>();
         builder.Services.AddScoped<SwingPortfolioContextService>();
         builder.Services.AddScoped<PortfolioExceptionFilter>();
-        builder.Services.AddSingleton(settings);
-        builder.Services.AddSingleton(cipher);
+        builder.Services.AddSingleton<IDataProtectionProvider>(protection);
+        builder.Services.AddScoped<BrokerSessions>();
+        builder.Services.AddScoped<BrokerCandles>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddSingleton<SahiCandleClient>();
         builder.Services.AddSingleton<IKiteSwingCandleClient>(provider);
         await using var app = builder.Build();
         app.UseAuthentication();
@@ -118,13 +112,15 @@ public sealed class PortfolioKiteSessionTests
         }
 
         // Even a connected broker login for the execution principal is not the owner's login.
-        await SaveLogin($"{actor.TenantId:D}:{actor.PrincipalId:D}", "wrong-principal", now.AddHours(8).UtcDateTime);
+        await SaveLogin(actor, "wrong-principal", now.AddHours(8));
         await ExpectCode(HttpStatusCode.Conflict, "relogin-required");
-        await SaveLogin(key, "expired", now.UtcDateTime);
+        fixture.Clock.Now = now.AddMinutes(-1);
+        await SaveLogin(owner, "expired", now);
+        fixture.Clock.Now = now;
         await ExpectCode(HttpStatusCode.Conflict, "relogin-required");
         Assert.Empty(provider.Tokens);
 
-        await SaveLogin(key, "morning-session", now.AddHours(8).UtcDateTime);
+        await SaveLogin(owner, "morning-session", now.AddHours(8));
         using (var first = await Read())
         {
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
@@ -137,7 +133,7 @@ public sealed class PortfolioKiteSessionTests
             Assert.Equal("zerodha", quote.GetProperty("source").GetString());
             Assert.True(first.Headers.CacheControl?.NoStore);
         }
-        await SaveLogin(key, "replacement-session", now.AddHours(8).UtcDateTime);
+        await SaveLogin(owner, "replacement-session", now.AddHours(8));
         Assert.Equal(HttpStatusCode.OK, (await Read()).StatusCode);
         Assert.Equal(new[] { "morning-session", "replacement-session" }, provider.Tokens);
         var close = window.AddMinutes(-30).AddHours(6);
@@ -161,7 +157,7 @@ public sealed class PortfolioKiteSessionTests
         Assert.Equal(HttpStatusCode.NotFound, (await Read(us)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Read(symbol: "OTHER")).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Read(end: window.AddMinutes(-5))).StatusCode);
-        Assert.Equal(2, provider.Tokens.Count);
+        Assert.Equal(3, provider.Tokens.Count);
         Assert.Equal(HttpStatusCode.OK, (await Read(symbol: "WATCH")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Read(symbol: "REMOVED")).StatusCode);
 
@@ -178,7 +174,7 @@ public sealed class PortfolioKiteSessionTests
         await ExpectCode(HttpStatusCode.Forbidden, "quote-permission-denied");
         provider.Fetch = async () =>
         {
-            await SaveLogin(key, "refreshed-while-fetching", now.AddHours(8).UtcDateTime);
+            await SaveLogin(owner, "refreshed-while-fetching", now.AddHours(8));
             throw new KiteCandleException("relogin-required");
         };
         await ExpectCode(HttpStatusCode.Conflict, "broker-session-changed");
@@ -191,9 +187,9 @@ public sealed class PortfolioKiteSessionTests
         await ExpectCode(HttpStatusCode.Conflict, "relogin-required");
         Assert.Equal(count, provider.Tokens.Count);
         await using var check = fixture.Open();
-        var rejected = await check.OptionsConnections.SingleAsync(b => b.UserKey == key);
+        var rejected = await check.BrokerAccounts.SingleAsync(b => b.OwnerId == owner.PrincipalId && b.TenantId == owner.TenantId);
         Assert.Equal("relogin-required", rejected.Status);
-        Assert.Null(rejected.EncryptedToken);
+        Assert.Null(rejected.ProtectedToken);
         Assert.False(await check.Set<PortfolioTick>().AnyAsync(t => t.PortfolioId == india));
     }
 

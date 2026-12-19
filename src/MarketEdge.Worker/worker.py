@@ -220,19 +220,13 @@ def process_message(message_content: str) -> None:
         run_market_regime_job(payload)
         return
 
-    if str(payload.get("jobType", "")).lower() == "options_analysis":
-        from options_runner import run_options_job
-        run_options_job(payload)
-        return
-
-    if str(payload.get("jobType", "")).lower() == "options_strangle":
-        from strangle_runner import run_strangle_job
-        run_strangle_job(payload)
-        return
-
     if str(payload.get("jobType", "")).lower() == "stage4_analysis":
         from stage4_runner import run_stage4_job
         run_stage4_job(payload)
+        return
+
+    if "jobType" in payload and str(payload["jobType"]).lower() != "stage2_analysis":
+        logger.warning("Discarding unsupported queue job type; not a Stage 2 message.")
         return
 
     market = str(payload["market"]).lower()

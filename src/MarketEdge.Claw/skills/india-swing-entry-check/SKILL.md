@@ -22,4 +22,4 @@ If the check or tool is unavailable, report the reason and stop. Never submit an
 
 Verified Mixed/Caution allow one at-risk position, not one new fill per check. Verified Risk Off blocks buying; only an authorized action run can close the portfolio's Swing holdings. This preview cannot confirm liquidation. A stale regime is not a sell signal.
 
-The adapter tries Zerodha first, then yfinance for an unavailable Kite candle or login. Identify Yahoo observations as Yahoo, not Kite. If neither source has the completed candle, report the missing mark; if the tool reports `yahoo-fallback-unavailable`, report the failed check. Do not request credentials, supply prices, or call another feed yourself.
+The adapter tries the owner's selected Zerodha or Sahi account first, then yfinance for an unavailable broker candle or login. Identify Yahoo observations as Yahoo, not a broker. If neither source has the completed candle, report the missing mark; if the tool reports `yahoo-fallback-unavailable`, report the failed check. Do not request credentials, supply prices, or call another feed yourself.

@@ -248,7 +248,7 @@ pub(crate) async fn check_entries(
             // The read-only state does not expose the API's Yahoo fill opt-in.
             candidate.reason = match row.source {
                 PriceSource::Yahoo => CandidateReason::YahooObservationOnly,
-                PriceSource::Zerodha => CandidateReason::Observed,
+                PriceSource::Zerodha | PriceSource::Sahi => CandidateReason::Observed,
             };
             candidate.observation = Some(row);
         } else {

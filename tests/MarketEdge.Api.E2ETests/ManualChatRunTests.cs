@@ -50,9 +50,8 @@ public sealed class ManualChatRunTests
         var service = new PortfolioService(db, f.Clock, cfg);
         var evidence = new SwingPortfolioContextService(db);
         var quotes = new FixtureQuotes();
-        var settings = new OptionsSettings();
-        Task<object> Paper(PortfolioActor who) => service.RunManualPaperAsync(who, id, settings,
-            new OptionsTokenCipher(settings), quotes, quotes, evidence, default);
+        var candles = new BrokerCandles(new BrokerSessions(db, new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(), f.Clock), quotes, null!);
+        Task<object> Paper(PortfolioActor who) => service.RunManualPaperAsync(who, id, candles, quotes, evidence, default);
         async Task<PortfolioActor> Due(string lane) => chat with { ScheduleJobId = Assert.IsType<SwingClaim>(
             (await service.ClaimSwingJobAsync(chat, id, lane, new("india"), default, embedded: true)).Job).JobId };
         async Task Finish(PortfolioActor who, string lane) =>
@@ -113,7 +112,7 @@ public sealed class ManualChatRunTests
         var strictService = new PortfolioService(db, f.Clock, strictConfig);
         var beforeFallback = quotes.Reads;
         var brokerError = await Assert.ThrowsAsync<PortfolioError>(() => strictService.RunManualPaperAsync(morning, id,
-            settings, new OptionsTokenCipher(settings), quotes, quotes, evidence, default));
+            candles, quotes, evidence, default));
         Assert.Equal("relogin-required", brokerError.Message);
         Assert.Equal(beforeFallback, quotes.Reads);
         Assert.False(await db.Set<PortfolioTick>().AnyAsync(t => t.PortfolioId == id));

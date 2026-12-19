@@ -17,4 +17,4 @@ This is the second stage, after `long-swing-planner` has published and MarketEdg
 
 Do not invoke the watchlist publisher as a fallback, use browser or shell tools to bypass a missing entry tool, or run the entry checker repeatedly to catch a missed slot.
 
-For India the adapter tries yfinance when Zerodha is unavailable. Report the actual source and distinguish missing fresh candles from tool failures. Do not request credentials or choose a replacement price yourself.
+For India the adapter tries yfinance when the selected broker is unavailable. Report the actual source and distinguish missing fresh candles from tool failures. Do not request credentials or choose a replacement price yourself.

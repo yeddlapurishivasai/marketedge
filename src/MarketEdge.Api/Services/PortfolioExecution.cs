@@ -539,9 +539,9 @@ public sealed partial class PortfolioService
         {
             if (value is null || !ValidTicker(value.Ticker) || !set.Add(value.Ticker)
                 || value.Price <= 0m || value.Price > 1_000_000_000m || !Money(value.Price)
-                || value.Source is not ("zerodha" or "yahoo"))
+                || value.Source is not ("zerodha" or "sahi" or "yahoo"))
                 throw Invalid("Malformed or duplicate observation.");
-            if (value.Source == "zerodha" && row.Market != "india" || value.Source == "yahoo" && !allowYahoo) continue;
+            if (value.Source == "yahoo" ? !allowYahoo : row.Market != "india") continue;
             if (value.ObservedAt < session.Open || value.ObservedAt > now || now - value.ObservedAt > TimeSpan.FromMinutes(6))
                 continue;
             output.Add(value.Ticker, value);

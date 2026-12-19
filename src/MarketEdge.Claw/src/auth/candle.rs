@@ -1,5 +1,5 @@
 use chrono::{DateTime, SecondsFormat, Utc};
-use marketedge_swing_shadow::valid_ticker;
+use marketedge_swing_shadow::{providers::PriceSource, valid_ticker};
 use rust_decimal::Decimal;
 
 use super::{Access, ApiClient, ApiError, Deserialize, StatusCode, bounded_json};
@@ -28,7 +28,7 @@ impl ApiClient {
         &self,
         ticker: &str,
         window: DateTime<Utc>,
-    ) -> Result<Option<Decimal>, ApiError> {
+    ) -> Result<Option<(Decimal, PriceSource)>, ApiError> {
         if !matches!(self.access, Access::Execute | Access::Observe) {
             return Err(ApiError::Configuration("execution credential required"));
         }
@@ -49,14 +49,15 @@ impl ApiClient {
                 let row: Candle = bounded_json(response, ACTION, MAX_BYTES).await?;
                 let price =
                     Decimal::from_str_exact(row.price.get()).map_err(|_| ApiError::Body(ACTION))?;
-                if row.ticker != ticker
-                    || row.source != "zerodha"
-                    || row.observed_at != window
-                    || price <= Decimal::ZERO
-                {
+                let source = match row.source.as_str() {
+                    "zerodha" => PriceSource::Zerodha,
+                    "sahi" => PriceSource::Sahi,
+                    _ => return Err(ApiError::Body(ACTION)),
+                };
+                if row.ticker != ticker || row.observed_at != window || price <= Decimal::ZERO {
                     return Err(ApiError::Body(ACTION));
                 }
-                Ok(Some(price))
+                Ok(Some((price, source)))
             }
             StatusCode::NO_CONTENT => Ok(None),
             status @ (StatusCode::CONFLICT
@@ -128,11 +129,26 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap()
+                    .0
                     .to_string(),
                 "123.01234567890123456789"
             );
         }
         assert_eq!(mock.received.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn selected_sahi_account_keeps_its_source() {
+        let mock = mock::server(move |_| {
+            let row = json!({"ticker":"WATCH","price":12.34,"observedAt":window(),"source":"sahi"});
+            (200, String::new(), row.to_string())
+        })
+        .await;
+        let api = ApiClient::mock(mock.base.clone(), Uuid::from_u128(1), Access::Execute);
+        assert_eq!(
+            api.kite_candle("WATCH", window()).await.unwrap(),
+            Some((Decimal::new(1234, 2), PriceSource::Sahi))
+        );
     }
 
     #[tokio::test]
