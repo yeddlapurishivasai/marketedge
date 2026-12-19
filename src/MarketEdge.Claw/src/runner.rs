@@ -261,7 +261,7 @@ async fn get_quote(
     if observation.basis != PriceBasis::Unadjusted
         || !observation.completed
         || observation.interval_seconds != 300
-        || market == Market::Us && observation.source == PriceSource::Zerodha
+        || market == Market::Us && observation.source != PriceSource::Yahoo
         || market == Market::India
             && (observation.observed_at != window
                 || observation.source == PriceSource::Yahoo
@@ -272,7 +272,7 @@ async fn get_quote(
     let row = ObservationRow {
         ticker: ticker.to_owned(),
         price: match observation.source {
-            PriceSource::Zerodha => observation.price,
+            PriceSource::Zerodha | PriceSource::Sahi => observation.price,
             PriceSource::Yahoo => observation.price.round_dp(6),
         },
         observed_at: observation.observed_at,

@@ -66,7 +66,7 @@ Native paper calls carry the SQL schedule version read before dispatch. The API 
 
 ### India paper candle fallback
 
-India paper runs first use the portfolio owner's saved Zerodha session. Without an explicit fallback opt-in, an expired or unavailable session blocks both scheduled slots. After owner approval, set the API App Service setting `Portfolios__AllowYahooFills=true` to allow the existing Yahoo completed five-minute candle adapter when Zerodha requires login, denies quote access, or is unavailable. This setting also permits Yahoo paper marks for US portfolios; it does not place broker orders or change the owner's broker session.
+India paper runs first use the owner's [selected Zerodha or Sahi session](broker-login.md). Without an explicit fallback opt-in, an expired or unavailable session blocks both scheduled slots. After owner approval, set the API App Service setting `Portfolios__AllowYahooFills=true` to allow the existing Yahoo completed five-minute candle adapter when the broker requires login, denies quote access, or is unavailable. This setting also permits Yahoo paper marks for US portfolios; it does not place broker orders or change the owner's broker session.
 
 ```powershell
 az webapp config appsettings set --resource-group market-edge-dr-rg-01 --name market-edge-dr-api-01 --settings Portfolios__AllowYahooFills=true --output none
@@ -132,7 +132,7 @@ The owner response also includes `recent`, the latest 20 **claimed** job attempt
 * `calendar_unavailable`: no next verified opportunity in the reported horizon. Check verified sessions; do not fabricate trading days.
 * `no_worker_claim`: the host missed a window. Verify process uptime, clock, market/portfolio binding and app grant.
 * `worker_interrupted_or_unconfirmed`: the claim expired or settings changed before confirmation. Inspect actual paper receipts or budget history, then resume at the next window.
-* `market_data_unavailable`: inspect the bound portfolio's candle source and paper activity. Native stderr preserves the API status and an allowlisted reason, such as `relogin-required`, `quote-permission-denied`, `no_fresh_candles` or `yahoo_candle_unavailable`. Renew the owner's Zerodha session or use the explicitly approved fallback above. Some other actions may have committed; do not repeat the run.
+* `market_data_unavailable`: inspect the bound portfolio's candle source and paper activity. Native stderr preserves the API status and an allowlisted reason, such as `relogin-required`, `quote-permission-denied`, `no_fresh_candles` or `yahoo_candle_unavailable`. Renew the owner's selected broker session or use the explicitly approved fallback above. Some other actions may have committed; do not repeat the run.
 * `auth_unavailable` / `api_unavailable` / `invalid_receipt` / `swing_blocked`: inspect the native stderr diagnostic, workload authorization and API health. Unknown API response bodies are not printed. These remain failures and are never automatically retried.
 * `budget_blocked` / `provider_unavailable` / `planner_blocked`: check the planning grant, existing reservation, provider configuration, eligible next-session evidence and calendar. Never automatically force a preview or reset the reservation.
 

@@ -9,8 +9,8 @@ namespace MarketEdge.Api.Services;
 public sealed partial class PortfolioService
 {
     // The only owner-chat entry into the fill engine: the caller supplies neither observations nor a clock.
-    public async Task<object> RunManualPaperAsync(PortfolioActor actor, Guid id, OptionsSettings settings,
-        OptionsTokenCipher cipher, IKiteSwingCandleClient kite, IManualYahooCandle yahoo, SwingPortfolioContextService source,
+    public async Task<object> RunManualPaperAsync(PortfolioActor actor, Guid id, BrokerCandles candles,
+        IManualYahooCandle yahoo, SwingPortfolioContextService source,
         CancellationToken ct)
     {
         var book = await db.Set<PaperPortfolio>().AsNoTracking()
@@ -61,7 +61,7 @@ public sealed partial class PortfolioService
                 PortfolioObservedPrice? mark = null;
                 if (book.Market == "india")
                 {
-                    try { mark = await ReadKiteCandleCoreAsync(actor, id, ticker, window, settings, cipher, kite, limit.Token, ownerCommand: true); }
+                    try { mark = await ReadBrokerCandleAsync(actor, id, ticker, window, candles, limit.Token, ownerCommand: true); }
                     catch (PortfolioError e) when (allowYahoo && e.Message is
                         ("relogin-required" or "quote-permission-denied" or "broker-not-configured" or
                          "provider-unavailable" or "broker-session-changed" or "broker-credential-unavailable")) { }

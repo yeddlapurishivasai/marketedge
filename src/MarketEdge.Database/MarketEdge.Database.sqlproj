@@ -9,10 +9,6 @@
   <ItemGroup>
     <None Include="Scripts\SeedData.sql" />
     <Build Remove="Tables\portfolio\PortfolioAllocationBaseline.sql;Tables\portfolio\PortfolioAllocationOnly.sql" />
-    <Build Remove="Scripts\PostDeployment.sql" />
-    <Build Remove="Scripts\SeedOptionsMarketIndices.sql" />
-    <PostDeploy Include="Scripts\PostDeployment.sql" Condition="'$(PortfolioSchemaScope)' == ''" />
-    <None Include="Scripts\SeedOptionsMarketIndices.sql" />
   </ItemGroup>
   <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'Baseline' or '$(PortfolioSchemaScope)' == 'Portfolio'">
     <PortfolioSchemaFiles Include="Schemas\portfolio.sql;Tables\portfolio\*.sql;Tables\SwingPortfolioContextCertification.sql;Views\SwingPortfolioContextSources.sql;Views\SwingPortfolioContextStage2.sql;Procedures\SwingPortfolioContext*.sql;Procedures\PortfolioImportExchangeSessions.sql" />

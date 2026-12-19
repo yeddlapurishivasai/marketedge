@@ -5,7 +5,7 @@ import { fetchSectors, fetchStocks, createSector, renameSector, deleteSector, de
 import { formatMarketCap } from './format';
 import { ThemeContext } from './theme';
 import {
-  Sun, Moon, ChevronLeft, Search, Plus, Pencil, Trash2,
+  Sun, Moon, ChevronLeft, Search, Plus, Pencil, Trash2, KeyRound,
   ArrowRightLeft, X, TrendingUp, LayoutGrid, BarChart3,
   IndianRupee, DollarSign, ChevronRight, Activity, Target, Database, Radar, LineChart, Gauge, BrainCircuit, Briefcase
 } from 'lucide-react';
@@ -19,7 +19,7 @@ import FundamentalsPage from './pages/FundamentalsPage';
 import BreakoutsPage from './pages/BreakoutsPage';
 import RegimePage, { RegimeBanner } from './pages/RegimePage';
 import AiWorkspacePage from './pages/AiWorkspacePage';
-import OptionsPage from './pages/OptionsPage';
+import BrokersPage from './pages/BrokersPage';
 import { PortfolioDetailPage, PortfoliosPage } from './pages/PortfoliosPage';
 import AuthMenu from './auth/AuthMenu';
 import './styles.css';
@@ -79,6 +79,9 @@ function NavBar() {
           <span className="nav-brand-text">MarketEdge</span>
         </NavLink>
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+          <NavLink to="/india/brokers" className="btn btn-ghost broker-nav" title="Broker Login" aria-label="Broker Login">
+            <KeyRound size={18} /><span>Broker Login</span>
+          </NavLink>
           <NavLink to="/admin" className="btn btn-ghost" title="Admin">
             <Database size={18} />
           </NavLink>
@@ -117,7 +120,8 @@ function App() {
             <Route path="/:market/breakouts" element={<BreakoutsPage />} />
             <Route path="/:market/regime" element={<RegimePage />} />
             <Route path="/:market/ai" element={<AiWorkspacePage />} />
-            <Route path="/india/options" element={<OptionsPage />} />
+            <Route path="/india/brokers" element={<BrokersPage />} />
+            <Route path="/india/options/*" element={<Navigate to="/india/brokers" replace />} />
             <Route path="/:market/jobs" element={<JobsPage />} />
             <Route path="/admin" element={<AdminPage />} />
           </Routes>
@@ -168,9 +172,9 @@ function MarketMenu() {
         <RegimeBanner market={m} onOpen={() => navigate(`/${m}/regime`)} />
       </div>
       <div className="menu-grid">
-        {m === 'india' && <NavLink to="/india/options" className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
-          <div className="menu-card-icon stocks"><Target size={22} /></div>
-          <div className="menu-card-text"><h3>Index Options</h3><p>NIFTY50 &amp; SENSEX fundamentals and index P/E</p></div>
+        {m === 'india' && <NavLink to="/india/brokers" className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
+          <div className="menu-card-icon stocks"><KeyRound size={22} /></div>
+          <div className="menu-card-text"><h3>Broker Login</h3><p>Manage Zerodha and Sahi accounts</p></div>
           <ChevronRight size={16} style={{ marginLeft: 'auto' }} />
         </NavLink>}
         <NavLink to={`/${m}/portfolios`} className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>

@@ -112,7 +112,7 @@ public sealed class NativePaperDeliveryTests
         var sender = new Sender { Fail = expected == "uncertain" };
         var source = new SwingPortfolioContextService(db);
         var quotes = new NoQuotes();
-        var options = new OptionsSettings();
+        var candles = new BrokerCandles(new BrokerSessions(db, new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(), f.Clock), quotes, null!);
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(new[] {
             new Claim("tid", chat.TenantId.ToString()), new Claim("oid", chat.PrincipalId.ToString()),
             new Claim("idtyp", "app"), new Claim("roles", "Portfolio.Plan")
@@ -124,13 +124,12 @@ public sealed class NativePaperDeliveryTests
             }
         };
         async Task<SwingRunResult> Run() => Assert.IsType<SwingRunResult>(await controller.ManualPaperRun(id,
-            options, new OptionsTokenCipher(options), quotes, quotes, telegram, sender, default));
+            candles, quotes, telegram, sender, default));
         var queuedFirst = expected is "canceled" or "claimed" or "expired_sending" or "backoff";
         if (queuedFirst)
         {
             var queued = Assert.IsType<SwingRunResult>(await service.RunManualPaperAsync(
-                chat with { NativeScheduleVersion = schedule.Version }, id, options, new OptionsTokenCipher(options),
-                quotes, quotes, source, default));
+                chat with { NativeScheduleVersion = schedule.Version }, id, candles, quotes, source, default));
             if (expected == "canceled")
             {
                 topic.RouteVersion++;

@@ -181,7 +181,7 @@ def get_present_tickers(conn: pyodbc.Connection, market: str, kind: str) -> set[
         query = f"SELECT Ticker FROM dbo.{t['earnings']} WHERE LastReportedEps IS NOT NULL"
         if market == "india":
             query += """ AND EXISTS (
-                SELECT 1 FROM [options].[StockQuarterlyFundamentals] q
+                SELECT 1 FROM [dbo].[IndianStockQuarterlyFundamentals] q
                 JOIN dbo.IndianStocks s ON s.Id = q.StockId
                 WHERE s.Symbol = Ticker AND q.Eps IS NOT NULL
                   AND (q.Revenue IS NOT NULL OR q.OperatingProfit IS NOT NULL OR q.NetProfit IS NOT NULL)
@@ -194,27 +194,18 @@ def get_present_tickers(conn: pyodbc.Connection, market: str, kind: str) -> set[
     return {r[0].upper() for r in rows if r[0]}
 
 
-def require_index_fundamentals_schema(conn) -> None:
+def require_quarterly_schema(conn) -> None:
     """Fail visibly before a run when the additive dacpac contract is not deployed."""
     cursor = conn.cursor()
-    cursor.execute("""SELECT TOP (0) IndexCode, LastAttemptAt, LastSuccessAt, LastError
-                      FROM [options].[IndexMembershipSources]""")
-    cursor.execute("""SELECT TOP (0) IndexCode, SnapshotDate, Isin, Symbol, CompanyName,
-                      StockId, SourceUrl, CapturedAt FROM [options].[IndexMembershipHistory]""")
     cursor.execute("""SELECT TOP (0) StockId, QuarterEnd, ReportingBasis, Revenue,
                       OperatingProfit, NetProfit, Eps, ReportedAt, Source, SourceUrl,
-                      CapturedAt, UpdatedAt FROM [options].[StockQuarterlyFundamentals]""")
-
-
-def get_indian_stock_catalogue(conn) -> dict[str, int]:
-    rows = conn.cursor().execute("SELECT Symbol, Id FROM dbo.IndianStocks").fetchall()
-    return {r[0].strip().upper(): r[1] for r in rows}
+                      CapturedAt, UpdatedAt FROM [dbo].[IndianStockQuarterlyFundamentals]""")
 
 
 def get_quarterly_history_symbols(conn) -> set[str]:
     rows = conn.cursor().execute("""
         SELECT DISTINCT s.Symbol FROM dbo.IndianStocks s
-        JOIN [options].[StockQuarterlyFundamentals] q ON q.StockId = s.Id
+        JOIN [dbo].[IndianStockQuarterlyFundamentals] q ON q.StockId = s.Id
         WHERE q.Eps IS NOT NULL
           AND (q.Revenue IS NOT NULL OR q.OperatingProfit IS NOT NULL OR q.NetProfit IS NOT NULL)
     """).fetchall()
@@ -223,75 +214,11 @@ def get_quarterly_history_symbols(conn) -> set[str]:
 
 def has_quarterly_history(conn, symbol) -> bool:
     return conn.cursor().execute("""
-        SELECT TOP (1) 1 FROM [options].[StockQuarterlyFundamentals] q
+        SELECT TOP (1) 1 FROM [dbo].[IndianStockQuarterlyFundamentals] q
         JOIN dbo.IndianStocks s ON s.Id = q.StockId
         WHERE s.Symbol = ? AND q.Eps IS NOT NULL
           AND (q.Revenue IS NOT NULL OR q.OperatingProfit IS NOT NULL OR q.NetProfit IS NOT NULL)
     """, symbol).fetchone() is not None
-
-
-def get_latest_index_members(conn, index_code) -> list[dict]:
-    rows = conn.cursor().execute("""
-        SELECT m.Isin, m.Symbol, m.CompanyName, m.StockId, m.SnapshotDate, m.CapturedAt,
-               m.SourceUrl, s.LastError
-        FROM [options].[IndexMembershipHistory] m
-        LEFT JOIN [options].[IndexMembershipSources] s ON s.IndexCode = m.IndexCode
-        WHERE m.IndexCode = ? AND m.SnapshotDate = (
-            SELECT MAX(SnapshotDate) FROM [options].[IndexMembershipHistory] WHERE IndexCode = ?)
-    """, index_code, index_code).fetchall()
-    keys = ("isin", "symbol", "company_name", "stock_id", "snapshot_date", "captured_at",
-            "source_url", "source_error")
-    return [dict(zip(keys, row)) for row in rows]
-
-
-def save_index_members(conn, index_code, members, source_url, captured_at) -> None:
-    import index_membership
-    index_membership.validate(index_code, members)
-    cursor = conn.cursor()
-    try:
-        # A complete replacement is atomic. Repeated same-day observations retain the
-        # original capture time for unchanged identities; unmapped identities still land.
-        old = {m["isin"]: m for m in get_latest_index_members(conn, index_code)
-               if m["snapshot_date"] == captured_at.date()}
-        cursor.execute("""DELETE FROM [options].[IndexMembershipHistory]
-                          WHERE IndexCode = ? AND SnapshotDate = ?""",
-                       index_code, captured_at.date())
-        payload = []
-        for member in members:
-            previous = old.get(member["isin"])
-            unchanged = (previous and previous.get("source_url") == source_url
-                         and all(previous[k] == member.get(k)
-                                 for k in ("symbol", "company_name", "stock_id")))
-            capture = previous["captured_at"] if unchanged else captured_at
-            payload.append((index_code, captured_at.date(), member["isin"], member.get("symbol"),
-                            member["company_name"], member.get("stock_id"), source_url, capture))
-        cursor.executemany("""
-            INSERT INTO [options].[IndexMembershipHistory]
-            (IndexCode, SnapshotDate, Isin, Symbol, CompanyName, StockId, SourceUrl, CapturedAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, payload)
-        cursor.execute("""
-            MERGE [options].[IndexMembershipSources] WITH (HOLDLOCK) AS t
-            USING (SELECT ? AS IndexCode) s ON t.IndexCode = s.IndexCode
-            WHEN MATCHED THEN UPDATE SET LastAttemptAt = ?, LastSuccessAt = ?, LastError = NULL
-            WHEN NOT MATCHED THEN INSERT (IndexCode, LastAttemptAt, LastSuccessAt)
-                VALUES (s.IndexCode, ?, ?);
-        """, index_code, captured_at, captured_at, captured_at, captured_at)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-
-
-def record_index_membership_error(conn, index_code, attempted_at, error) -> None:
-    conn.cursor().execute("""
-        MERGE [options].[IndexMembershipSources] WITH (HOLDLOCK) AS t
-        USING (SELECT ? AS IndexCode) s ON t.IndexCode = s.IndexCode
-        WHEN MATCHED THEN UPDATE SET LastAttemptAt = ?, LastError = ?
-        WHEN NOT MATCHED THEN INSERT (IndexCode, LastAttemptAt, LastError)
-            VALUES (s.IndexCode, ?, ?);
-    """, index_code, attempted_at, error[:2000], attempted_at, error[:2000])
-    conn.commit()
 
 
 def upsert_quarterly_fundamentals(conn, symbol, quarters) -> int:
@@ -311,7 +238,7 @@ def upsert_quarterly_fundamentals(conn, symbol, quarters) -> int:
         f"{c} = CASE WHEN {same} THEN COALESCE(s.{c}, t.{c}) ELSE s.{c} END" for c in columns
     )
     merge = f"""
-        MERGE [options].[StockQuarterlyFundamentals] WITH (HOLDLOCK) AS t
+        MERGE [dbo].[IndianStockQuarterlyFundamentals] WITH (HOLDLOCK) AS t
         USING (SELECT CAST(? AS INT) AS StockId, CAST(? AS DATE) AS QuarterEnd,
                       CAST(? AS NVARCHAR(20)) AS ReportingBasis,
                       CAST(? AS DECIMAL(28,4)) AS Revenue,

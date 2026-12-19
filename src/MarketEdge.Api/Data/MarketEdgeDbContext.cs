@@ -14,30 +14,7 @@ public class MarketEdgeDbContext : DbContext
     public DbSet<IndianStockFundamentals> IndianStockFundamentals => Set<IndianStockFundamentals>();
     public DbSet<USStockFundamentals> USStockFundamentals => Set<USStockFundamentals>();
     public DbSet<JobRun> JobRuns => Set<JobRun>();
-    public DbSet<StrangleRun> StrangleRuns => Set<StrangleRun>();
-    public DbSet<StrangleStrategy> StrangleStrategies => Set<StrangleStrategy>();
-    public DbSet<BrokerConnection> OptionsConnections => Set<BrokerConnection>();
-    public DbSet<OptionChainSnapshot> OptionChainSnapshots => Set<OptionChainSnapshot>();
-    public DbSet<IndexAnalysisRun> IndexAnalysisRuns => Set<IndexAnalysisRun>();
-    public DbSet<OptionsMarketIndex> OptionsIndices => Set<OptionsMarketIndex>();
-    public DbSet<IndexConstituentHistory> OptionsConstituents => Set<IndexConstituentHistory>();
-    public DbSet<IndexMembership> IndexMemberships => Set<IndexMembership>();
-    public DbSet<IndexMembershipSource> IndexMembershipSources => Set<IndexMembershipSource>();
-    public DbSet<StockQuarterlyFundamentals> StockQuarterlyFundamentals => Set<StockQuarterlyFundamentals>();
-    public DbSet<IndexPeObservation> IndexPeHistory => Set<IndexPeObservation>();
-    public DbSet<IndexPeSource> IndexPeSources => Set<IndexPeSource>();
-    public DbSet<IndexValuationObservation> IndexValuationObservations => Set<IndexValuationObservation>();
-    public DbSet<OptionsExchangeSession> OptionsSessions => Set<OptionsExchangeSession>();
-    public DbSet<OptionsDerivativeInstrument> OptionsInstruments => Set<OptionsDerivativeInstrument>();
-    public DbSet<OptionsSnapshotBatch> OptionsSnapshotBatches => Set<OptionsSnapshotBatch>();
-    public DbSet<OptionsQuoteSnapshot> OptionsQuotes => Set<OptionsQuoteSnapshot>();
-    public DbSet<OptionsForecastRun> OptionsForecasts => Set<OptionsForecastRun>();
-    public DbSet<OptionsValuationSnapshot> OptionsValuations => Set<OptionsValuationSnapshot>();
-    public DbSet<OptionsStrategySuggestion> OptionsStrategies => Set<OptionsStrategySuggestion>();
-    public DbSet<OptionsStrategyLeg> OptionsLegs => Set<OptionsStrategyLeg>();
-    public DbSet<OptionsAiSelection> OptionsAiSelections => Set<OptionsAiSelection>();
-    public DbSet<OptionsForecastOutcome> OptionsForecastOutcomes => Set<OptionsForecastOutcome>();
-    public DbSet<OptionsStrategyOutcome> OptionsStrategyOutcomes => Set<OptionsStrategyOutcome>();
+    public DbSet<BrokerAccount> BrokerAccounts => Set<BrokerAccount>();
     public DbSet<IndianStageAnalysisResult> IndianStageAnalysisResults => Set<IndianStageAnalysisResult>();
     public DbSet<USStageAnalysisResult> USStageAnalysisResults => Set<USStageAnalysisResult>();
     public DbSet<IndianStage4AnalysisResult> IndianStage4AnalysisResults => Set<IndianStage4AnalysisResult>();
@@ -87,7 +64,10 @@ public class MarketEdgeDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        modelBuilder.ConfigureOptions();
+        modelBuilder.Entity<BrokerAccount>().HasIndex(x => new { x.TenantId, x.OwnerId, x.Market, x.Broker, x.BrokerUserId })
+            .IsUnique().HasFilter("[BrokerUserId] IS NOT NULL");
+        modelBuilder.Entity<BrokerAccount>().HasIndex(x => new { x.TenantId, x.OwnerId, x.Market })
+            .IsUnique().HasFilter("[IsDataDefault] = 1");
         modelBuilder.ConfigurePortfolios();
         modelBuilder.ConfigureTelegramSettings();
         modelBuilder.Entity<IndianSector>()

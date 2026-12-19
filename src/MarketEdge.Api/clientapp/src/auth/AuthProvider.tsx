@@ -18,6 +18,7 @@ import { setTokenProvider, setUnauthorizedHandler } from '../api';
 export interface AuthState {
   /** True when Azure Entra auth is active; false when disabled via config. */
   enabled: boolean;
+  accountId?: string;
   name: string | null;
   username: string | null;
   signOut: () => void;
@@ -158,13 +159,14 @@ function AuthedShell({ children }: { children: ReactNode }) {
   const value = useMemo<AuthState>(
     () => ({
       enabled: true,
+      accountId: account ? `${account.tenantId}:${account.localAccountId}` : undefined,
       name: account?.name ?? null,
       username: account?.username ?? null,
       signOut: () => {
         void instance.logoutRedirect();
       },
     }),
-    [instance, account?.name, account?.username],
+    [instance, account],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 namespace MarketEdge.Api.Services;
 
 /// <summary>
-/// Enqueues a nightly fundamentals-only refresh (stage2 plus India's index members) once per exchange-local
+/// Enqueues a nightly fundamentals-only refresh for Stage 2 stocks once per exchange-local
 /// calendar day for any market whose <see cref="Models.FundamentalsSchedule"/> is enabled.
 /// Fires once the exchange-local time has passed the configured <c>HourLocal</c> (default 20:00,
 /// i.e. after the close), on weekdays only. The worker resolves the stage2 universe itself and

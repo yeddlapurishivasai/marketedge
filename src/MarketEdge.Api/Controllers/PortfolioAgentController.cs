@@ -51,15 +51,14 @@ public sealed partial class PortfolioAgentController(PortfolioService service, S
     [Authorize(Policy = PortfolioIdentity.Planning)]
     [HttpPost("manual-paper-run")]
     [RequestSizeLimit(0)]
-    public async Task<object> ManualPaperRun(Guid id, [FromServices] OptionsSettings settings,
-        [FromServices] OptionsTokenCipher cipher, [FromServices] IKiteSwingCandleClient kite,
+    public async Task<object> ManualPaperRun(Guid id, [FromServices] BrokerCandles candles,
         [FromServices] IManualYahooCandle yahoo, [FromServices] TelegramSettingsService telegram,
         [FromServices] ITelegramTopicTestSender sender, CancellationToken ct)
     {
         if (Request.Query.Count != 0 || Request.ContentLength > 0 || Request.Headers.ContainsKey("Transfer-Encoding"))
             throw new PortfolioError(400, "Manual paper run accepts no inputs.");
         var actor = Actor();
-        var result = await service.RunManualPaperAsync(actor, id, settings, cipher, kite, yahoo, context, ct);
+        var result = await service.RunManualPaperAsync(actor, id, candles, yahoo, context, ct);
         if (actor.NativeScheduleVersion.HasValue && result is SwingRunResult run)
             return run with { Telegram = await telegram.DeliverNativePaperAsync(actor, id, run, config, service, sender, ct) };
         return result;
@@ -68,10 +67,9 @@ public sealed partial class PortfolioAgentController(PortfolioService service, S
     [Authorize(Policy = PortfolioIdentity.Execution)]
     [HttpGet("kite-candle")]
     public async Task<ActionResult<PortfolioObservedPrice>> KiteCandle(Guid id, [FromQuery] string ticker,
-        [FromQuery] DateTimeOffset windowEnd, [FromServices] OptionsSettings settings,
-        [FromServices] OptionsTokenCipher cipher, [FromServices] IKiteSwingCandleClient kite, CancellationToken ct)
+        [FromQuery] DateTimeOffset windowEnd, [FromServices] BrokerCandles candles, CancellationToken ct)
     {
-        var quote = await service.ReadKiteCandleAsync(Actor(), id, ticker, windowEnd, settings, cipher, kite, ct);
+        var quote = await service.ReadBrokerCandleAsync(Actor(), id, ticker, windowEnd, candles, ct);
         return quote is null ? NoContent() : Ok(quote);
     }
 

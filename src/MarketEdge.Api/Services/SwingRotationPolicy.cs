@@ -40,7 +40,7 @@ public sealed partial class PortfolioService
         {
             var p = h.Position;
             // Pre-open, use a stored execution mark from the last available session, never an old entry price.
-            var permitted = (p.Source == "zerodha" && row.Market == "india" || p.Source == "yahoo" && allowYahoo)
+            var permitted = (p.Source is "zerodha" or "sahi" && row.Market == "india" || p.Source == "yahoo" && allowYahoo)
                 && p.MarkAt >= latest.Open && p.MarkAt <= latest.Close && p.MarkAt <= now;
             return new PlanningHolding(p, h.Sessions, SwingRotationPolicy.IsReviewEligible(p, h.Sessions,
                 permitted ? p.LastPrice : null));
