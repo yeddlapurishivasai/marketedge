@@ -1,0 +1,12 @@
+# Research inputs, generated outputs and local model receipts stay external.
+*.csv
+*.xlsx
+*.parquet
+*.jsonl
+*.json
+!astra-review/plugin.json
+.env*
+data/
+outputs/
+forecasts/
+__pycache__/
