@@ -35,6 +35,11 @@ For a non-JSON response, report the time (IST), status, response type and
 Sahi documents a scope or key-type mismatch as `400 InvalidRequest`. Do not
 send credentials, authenticator codes or tokens to support.
 
+Connected accounts show their expiry and do not need another login. **Re-login**
+appears on a previously linked account only after expiry, invalidation or
+disconnection. Selecting an already connected read account in portfolio
+settings does not require another login.
+
 The first linked Zerodha account is the initial data default. Choose **Use for
 data** on any connected account to change it, or to use Sahi alone. Expiry and
 disconnect do not switch accounts. Disconnect clears MarketEdge's saved session;
@@ -50,6 +55,30 @@ The response labels the source `zerodha` or `sahi`. Sahi uses its daily
 [historical candles](https://docs.sahi.com/api/v1/reference/market-data/).
 Existing Yahoo fallback remains separately labelled and paper fills still require
 `Portfolios:AllowYahooFills`. US feeds are unchanged. There is no live order routing.
+
+**Intraday Options Scalping** has different rules. India daily paper trading
+requires the portfolio's selected connected read account for spot ticks,
+one-minute history and option depth; there is no Yahoo or account fallback.
+Historical simulations use only **your own Use for data default** when recorded
+inputs are unavailable. A missing, disconnected or changed default requires
+setup or re-login. US QQQ has no broker integration.
+
+The worker contains **disabled** India execution adapters. Neither logging in,
+setting a data default, enabling paper, nor running simulations can place
+orders. The separate execution design binds each approved account to the
+signed-in owner, portfolio, session date, quantity and limits. Each account
+has independent exposure, exits and reconciliation. A valid daily approval
+would not require keeping a browser open; it cannot roll into a new day.
+There is no production order transport or activation switch in this release.
+
+[Sahi's app](https://www.sahi.com/products/updates/sl-tp-on-the-underlying-set-your-stop-loss-and-target-on-the-spot-chart)
+supports index-level stops for options. The [public order API](https://docs.sahi.com/api/v1/reference/orders/)
+does not establish that mixed index-stop/premium-target contract. Do not send
+index levels as an option trigger. [Kite two-leg GTT](https://kite.trade/docs/connect/v3/gtt/)
+uses option prices and NRML for index options; a triggered order is not an
+executed fill. Live authorization, write scopes, broker protection, premium
+distances, emergency/square-off policies and monitored results require separate
+verification and approval before any real routing is introduced.
 
 ## Server setup
 

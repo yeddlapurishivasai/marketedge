@@ -27,6 +27,16 @@ Quiet intraday candles send nothing. Delivery is tracked separately per topic
 and part. An unconfirmed send is not automatically repeated; do not rerun a
 review or trade to recover it. A failure does not undo recorded activity.
 
+**Intraday Options Scalping** sends paper entries, exits, critical alerts and
+the session summary to its current verified topics. Review vetoes stay in
+the workbench. A portfolio may start with no topics and subscribe later.
+Simulation defaults to preview only on every run. **Send simulation messages
+to daily topics** really sends to the displayed daily topics, with a
+**SIMULATION - NOT A LIVE CALL** heading, date and run ID. No new topic is
+selected automatically. Changed bindings are never redirected. Sending follows
+real time, so delivery can still be pending after accelerated processing ends.
+History playback does not resend. Check **Delivery by topic** for the result.
+
 ## Historical Claw integration (retired)
 
 The examples below document the original message format and the old integration.

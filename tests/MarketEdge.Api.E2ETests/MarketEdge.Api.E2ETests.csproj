@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MarketEdge.Api\MarketEdge.Api.csproj" />
+    <None Include="..\..\deploy\Provision-ScalpingPortfolios.sql" Link="Provision-ScalpingPortfolios.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

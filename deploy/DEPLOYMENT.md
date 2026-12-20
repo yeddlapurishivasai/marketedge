@@ -92,6 +92,89 @@ for runtime patches. No Claw or API callback is required.
    API or re-enabling any older scheduler. Preserve jobs, receipts and outbox
    history to avoid duplicate sends or paid reviews.
 
+### Intraday scalping upgrade
+
+The current API and portfolio notification worker require the scalping schema
+even before scalping starts. The automation-only package above is **not**
+sufficient. For fresh installs use the full DACPAC. For an existing up-to-date
+portfolio installation use the following scoped build (omit the `DSP` override
+for local SQL Server):
+
+```powershell
+dotnet build .\src\MarketEdge.Database\MarketEdge.Database.sqlproj -c Release `
+    -p:NetCoreBuild=true -p:PortfolioSchemaScope=ScalpingOnly `
+    -p:DSP=Microsoft.Data.Tools.Schema.Sql.SqlAzureV12DatabaseSchemaProvider `
+    -p:IntermediateOutputPath=obj\Release\ScalpingAzure\ `
+    -o .\src\MarketEdge.Database\bin\Release\ScalpingAzure
+```
+
+Back up SQL and the key ring. Stop the worker before upgrading. Generate a
+DeployReport and Script, then use exactly the same options for an approved
+publish: `DropObjectsNotInSource=False`, `DropConstraintsNotInSource=False`,
+`DropIndexesNotInSource=False`, `AllowTableRecreation=False`,
+`IgnoreColumnOrder=True`, `ScriptDatabaseOptions=False`,
+`ScriptNewConstraintValidation=True`, `BlockOnPossibleDataLoss=True`,
+`IncludeTransactionalScripts=True`. The existing DR table has the allocation
+column at the end; never rebuild it just to match column order. **All
+three drop settings matter**: the package omits legacy Telegram dependencies.
+Expect new `portfolio.Scalp*` tables, their indexes/constraints, and a strategy
+check accepting `intraday_options_scalping` but leaving legacy enablement
+Swing-only. Some SQL versions normalize existing checks and regenerate them;
+compare definitions. Reject dropped foreign keys, missing indexes, table
+rebuilds, unrelated changes or data loss. Repeat the comparison after upgrade.
+
+Keep the existing paper grants and restrict new permissions to these
+`portfolio` objects. DR's API identity already has schema `SELECT`.
+
+| Object | API additional permissions | Portfolio worker permissions |
+| --- | --- | --- |
+| ScalpSettings | INSERT, UPDATE | SELECT, UPDATE |
+| ScalpRuns | INSERT, DELETE | SELECT, INSERT, UPDATE |
+| ScalpRequests | INSERT | None |
+| ScalpTape | DELETE | SELECT, INSERT |
+| ScalpReviews | None | SELECT, INSERT, UPDATE |
+| ScalpMessages | None | SELECT, INSERT |
+
+Do not grant writes to the live authorization, intent, order, fill or
+protection tables. Deploy the portfolio worker first, verify its heartbeat
+and discovery queries, then deploy API/UI. Retain the existing
+protected key ring. No live order
+keys or broker write access. Set `Portfolios__ScalpingEnabled=true` on the
+portfolio worker in addition to `Portfolios__Enabled=true`. Enable
+`Portfolios__AllowYahooFills` on both hosts for US portfolios. Allow outbound
+HTTPS for the configured broker history/master, Yahoo and Foundry, and WSS to
+`direct.sahi.com` or `ws.kite.trade`. Do not log WebSocket query strings.
+Protect the SQL recordings like the market feed and verify recording and
+model data-use rights before enabling. Check the separate scalping heartbeat
+in the workbench, not just `/health`.
+
+Verified regular-session calendars cover 2025–2026 for NSE and 2025–2027 for
+US. For later NSE dates set `Portfolios__Scalping__NseCalendar__yyyy-MM-dd`
+to `regular` or `closed` on both hosts for each verified weekday, including
+intervening holidays and warm-up. Unverified sessions do not trade.
+Use [Simulation](../docs/unattended-paper-schedule.md#rehearsing-a-trading-day)
+before daily opt-in. Verify signs, duplicate suppression, approval latency,
+premium coverage, independent account selection, Telegram and end-of-day
+settlement over new sessions. For rollback pause entries first, verify no
+open exposure, preserve receipts, then stop the worker and restore matching
+versions. Do not enable an alternative scheduler or grant live permissions.
+
+#### Provisioning the two paper portfolios
+
+Portfolio creation is development-only. There is no creation button or public
+`POST /api/portfolios`. After schema deployment, run
+[Provision-ScalpingPortfolios.sql](Provision-ScalpingPortfolios.sql) as a
+parameterized SQL batch. Bind `@IndiaSwingId` and `@UsSwingId` as the two
+existing active Swing portfolio GUIDs for the same tenant and owner. Use
+`@Apply` (bit) = `0` to preview, then `1` to create only missing portfolios.
+An empty result means both already exist. Archived or duplicate matches stop
+the operation. Do not run this on app startup or on user login.
+
+NIFTY receives a separate opening paper balance equal to the India Swing
+starting capital including opening adjustments. It does not transfer funds.
+QQQ receives no cash ledger. Neither book inherits any settings, schedules,
+credentials, subscriptions or grants. The owner configures them in Settings.
+
 ## Prerequisites
 
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) — `az login`

@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, ArrowUpRight, Briefcase, ListChecks, Moon, Play, Search, Settings2, Square, Sun, Workflow } from 'lucide-react';
 import type { Market } from '../api';
-import { isPortfolioStrategy, portfolioLink, portfolioStrategies } from '../portfolioDisplay';
+import { displayNumber, isPortfolioStrategy, portfolioLink, portfolioStrategies } from '../portfolioDisplay';
+import { exchangeTime, exchangeZone } from '../scalpingDisplay';
 import { setDaily, stopWatchlist, type MonitorRow, type PortfolioMonitor } from '../portfoliosApi';
 import './PortfolioRuns.css';
 
@@ -12,18 +13,26 @@ const stamp = new Intl.DateTimeFormat('en-IN', {
 });
 const at = (value: string) => `${stamp.format(new Date(value))} IST`;
 const reviewing = (row: MonitorRow) => row.review?.status === 'running' || row.review?.status === 'queued';
-const active = (row: MonitorRow) => !!row.startedAt || reviewing(row);
-const attention = (row: MonitorRow) => row.strategy === 'long_swing' && (!row.version ||
-  row.daily?.status === 'failed' || row.review?.status === 'failed' || (row.nightlyEnabled && !row.model));
+const scalping = (row: MonitorRow) => row.strategy === 'intraday_options_scalping';
+const active = (row: MonitorRow) => scalping(row) ? row.scalpingStatus === 'running' || row.positions > 0 : !!row.startedAt || reviewing(row);
+const attention = (row: MonitorRow) => scalping(row) ? !row.version || ['attention', 'failed', 'offline'].includes(row.scalpingStatus ?? '')
+  : row.strategy === 'long_swing' && (!row.version ||
+    row.daily?.status === 'failed' || row.review?.status === 'failed' || (row.nightlyEnabled && !row.model));
+
+function ScalpStatus({ row, stale }: { row: MonitorRow; stale: boolean }) {
+  return <span className={`run-state ${stale ? '' : attention(row) ? 'is-failed' : active(row) ? 'is-running' : ''}`}>
+    {stale ? 'Status unavailable' : row.scalpingStatus ?? (row.version ? 'Ready' : 'Not set up')}
+  </span>;
+}
 
 type MonitorProps = { snapshot: PortfolioMonitor; stale: boolean; refresh: () => void };
 
-export function WorkerStatus({ snapshot, stale }: Pick<MonitorProps, 'snapshot' | 'stale'>) {
+export function WorkerStatus({ market, snapshot, stale }: Pick<MonitorProps, 'snapshot' | 'stale'> & { market: Market }) {
   return <div className="run-worker">
     <span className={`run-state ${stale ? '' : snapshot.workerOnline ? 'is-online' : 'is-failed'}`}>
       {stale ? 'Status unavailable' : snapshot.workerOnline ? 'Worker online' : 'Worker offline'}
     </span>
-    <span>{snapshot.marketOpen ? 'Market open' : 'Market closed'} · Updated {time.format(new Date(snapshot.asOf))} IST</span>
+    <span>{snapshot.marketOpen ? 'Market open' : 'Market closed'} · Updated {exchangeTime(market, snapshot.asOf)} {exchangeZone[market]}</span>
   </div>;
 }
 
@@ -127,8 +136,8 @@ export function PortfolioBoard({ market, snapshot, stale, refresh, selected, tab
   const [search, setSearch] = useState('');
   const filters = [
     { label: 'All', matches: () => true },
-    { label: 'Active', matches: (row: MonitorRow) => !stale && !!snapshot?.workerOnline && active(row) },
-    { label: 'Needs attention', matches: (row: MonitorRow) => attention(row) || (active(row) && !snapshot?.workerOnline) },
+    { label: 'Active', matches: (row: MonitorRow) => !stale && (scalping(row) || !!snapshot?.workerOnline) && active(row) },
+    { label: 'Needs attention', matches: (row: MonitorRow) => attention(row) || (!scalping(row) && active(row) && !snapshot?.workerOnline) },
   ];
   const current = filters.find(f => f.label === filter);
   const term = search.trim().toLowerCase();
@@ -149,11 +158,14 @@ export function PortfolioBoard({ market, snapshot, stale, refresh, selected, tab
           {visible.map(row => <Link key={row.id} to={portfolioLink(market, row.id, tab)} replace
             aria-current={row.id === selected ? 'page' : undefined}>
             <strong>{row.name}</strong>
-            <span>{row.positions} positions · {row.watchlist} watching</span>
+            {scalping(row) ? <>
+              <span>{row.positions} open · {displayNumber(row.todayPoints)} pts today</span>
+              <ScalpStatus row={row} stale={stale} />
+            </> : <><span>{row.positions} positions · {row.watchlist} watching</span>
             <span className={`run-state ${active(row) && snapshot?.workerOnline && !stale ? 'is-running' : ''}`}>
               {stale || !snapshot?.workerOnline ? 'Not reporting' : reviewing(row) ? 'Review ' + row.review?.status
                 : row.startedAt ? 'Simulation running' : row.stoppedToday ? 'Stopped today' : row.model ?? 'Paper only'}
-            </span>
+            </span></>}
           </Link>)}
           {!visible.length && <p className="portfolio-muted">No matches.</p>}
         </nav>
@@ -175,11 +187,27 @@ export function PortfolioBoard({ market, snapshot, stale, refresh, selected, tab
             </div>
             <span className="badge portfolio-status">Paper only</span>
           </header>
-          {row.strategy === 'long_swing' ? <PortfolioRuns snapshot={snapshot} stale={stale} refresh={refresh} row={row} />
+          {scalping(row) ? <section className="portfolio-runs" aria-label="Daily scalping status">
+            <div className="run-lane">
+              <div className="run-label"><Sun size={16} />{market === 'india' ? 'NIFTY 50 · stream' : 'QQQ · experimental'}</div>
+              <div className="run-action"><ScalpStatus row={row} stale={stale} /></div>
+              <p>{row.model ?? 'Configure in Settings'}</p>
+            </div>
+            <div className="run-lane">
+              <div className="run-label"><Activity size={16} />Today</div>
+              <div className="run-action"><strong>{displayNumber(row.todayPoints)} pts</strong></div>
+              <p>{market === 'india' ? 'Spot points · paper premiums' : 'Delayed bars · points only'}</p>
+            </div>
+          </section> : row.strategy === 'long_swing' ? <PortfolioRuns snapshot={snapshot} stale={stale} refresh={refresh} row={row} />
             : <p className="portfolio-muted manual-strategy">Manual portfolio · No automated checks</p>}
           <footer>
-            <Link to={link}><Briefcase size={15} /> Positions <b>{row.positions}</b></Link>
-            <Link to={portfolioLink(market, row.id, 'watchlist')}><ListChecks size={16} /> Watchlist <b>{row.watchlist}</b></Link>
+            {scalping(row) ? <>
+              <Link to={link}><Sun size={15} /> Daily · <b>{row.positions}</b> open</Link>
+              <Link to={portfolioLink(market, row.id, 'simulation')}><Play size={15} /> Simulation</Link>
+            </> : <>
+              <Link to={link}><Briefcase size={15} /> Positions <b>{row.positions}</b></Link>
+              <Link to={portfolioLink(market, row.id, 'watchlist')}><ListChecks size={16} /> Watchlist <b>{row.watchlist}</b></Link>
+            </>}
             <Link to={portfolioLink(market, row.id, 'activity')}><Activity size={15} /> Activity</Link>
             <Link to={portfolioLink(market, row.id, 'settings')} aria-label={`${row.name} settings`} title="Settings"><Settings2 size={17} /></Link>
           </footer>

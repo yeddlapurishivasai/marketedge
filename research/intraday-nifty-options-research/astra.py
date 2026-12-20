@@ -13,6 +13,8 @@ MODEL = "gpt-6.3-astra"
 PLUGIN = Path(__file__).resolve().parent / "astra-review"
 PROFILE = PLUGIN / "agents" / "nifty-signoff.agent.md"
 AGENT = "nifty-paper-review:nifty-signoff"
+FLOOR_PROFILE = PLUGIN / "agents" / "nifty-signoff-r2.agent.md"
+FLOOR_AGENT = "nifty-paper-review:nifty-signoff-r2"
 FIELDS = {"policy", "decision", "side", "confidence", "market_condition",
           "entry_quality", "stop_quality", "reason"}
 
@@ -22,10 +24,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def parse(text: str, side: str) -> dict:
+def parse(text: str, side: str, policy: str = "NSE-R1") -> dict:
     block = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text.strip(), flags=re.S)
     result = json.loads(block[1] if block else text)
-    require(isinstance(result, dict) and set(result) == FIELDS and result["policy"] == "NSE-R1",
+    require(isinstance(result, dict) and set(result) == FIELDS and result["policy"] == policy,
             "Invalid profile or response schema")
     require(result["side"] == side and result["decision"] in ("APPROVE", "REJECT"),
             "Invalid side or decision")
@@ -53,8 +55,8 @@ def record(path: Path, value: dict):
         json.dump(value, f, allow_nan=False, indent=2)
 
 
-def invoke(text: str, session_id: str, events: Path) -> tuple[str, float, dict]:
-    args = ["copilot", "--plugin-dir", str(PLUGIN), "--agent", AGENT,
+def invoke(text: str, session_id: str, events: Path, agent_name: str) -> tuple[str, float, dict]:
+    args = ["copilot", "--plugin-dir", str(PLUGIN), "--agent", agent_name,
             "--session-id", session_id, "--model", MODEL,
             "--available-tools=ask_user", "--no-ask-user", "--deny-tool=shell,read,write,url",
             "--disable-builtin-mcps", "--no-custom-instructions", "--no-auto-update",
@@ -81,7 +83,7 @@ def invoke(text: str, session_id: str, events: Path) -> tuple[str, float, dict]:
 
     agent = event("subagent.selected")
     receipt = event("session.shutdown")
-    require(agent["agentName"] == AGENT and not agent["tools"] and receipt["toolDefinitionsTokens"] == 0,
+    require(agent["agentName"] == agent_name and not agent["tools"] and receipt["toolDefinitionsTokens"] == 0,
             "Incorrect review agent or tool exposure")
     require(event("user.message")["content"] == text and event("assistant.message")["content"] == answer,
             "CLI transcript mismatch")
@@ -103,17 +105,18 @@ class Reviewer:
         require(0 <= max_calls <= 100, "Maximum 100 calls per study")
         self.cache = cache
         self.max_calls = max_calls
-        self.profile_hash = hashlib.sha256(PROFILE.read_bytes()).hexdigest()
 
     def review(self, day: str, data: dict) -> dict:
         text = prompt(data)
+        policy, agent, profile = (("NSE-R2", FLOOR_AGENT, FLOOR_PROFILE) if "minimum_target_points" in data
+                                  else ("NSE-R1", AGENT, PROFILE))
         key = data["asof_ist"].replace(":", "")
         folder = self.cache / day / "forecasts"
         request = folder / f"{key}.request.json"
         response = folder / f"{key}.json"
         usage = folder / f"{key}.usage.json"
         metadata = dict(model=MODEL, hash=hashlib.sha256(text.encode()).hexdigest(),
-                        profile_hash=self.profile_hash)
+                        profile_hash=hashlib.sha256(profile.read_bytes()).hexdigest())
         if request.exists():
             require(response.exists() and usage.exists(), f"Incomplete attempt at {day} {key}; not retrying")
             sent, result, bill = [json.loads(p.read_text(encoding="utf-8"))
@@ -133,7 +136,7 @@ class Reviewer:
             require(not events.parent.exists(), "Expected a fresh Copilot session")
             folder.mkdir(parents=True, exist_ok=True)
             record(request, dict(**metadata, prompt=text, session_id=uid))
-            answer, elapsed, bill = invoke(text, uid, events)
+            answer, elapsed, bill = invoke(text, uid, events, agent)
             result = dict(**metadata, verified=True, reported_models=[MODEL], tools_used=False,
                           response=answer, elapsed_seconds=elapsed)
             record(response, result)
@@ -141,6 +144,6 @@ class Reviewer:
         require(bill["model"] == MODEL and bill["requests"] == 1 and bill["tool_context"] == 0
                 and bill["input_plus_output"] == bill["inputTokens"] + bill["outputTokens"]
                 and bill["nano_aiu"] >= 0, "Invalid model receipt")
-        return dict(**parse(result["response"], data["eligible"]), seconds=result["elapsed_seconds"],
+        return dict(**parse(result["response"], data["eligible"], policy), seconds=result["elapsed_seconds"],
                     input_tokens=bill["inputTokens"], output_tokens=bill["outputTokens"],
                     nano_aiu=bill["nano_aiu"])

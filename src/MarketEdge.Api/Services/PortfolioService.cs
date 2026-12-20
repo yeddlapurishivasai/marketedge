@@ -1,6 +1,7 @@
 using System.Globalization;
 using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
+using MarketEdge.Api.Services.Scalping;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -35,9 +36,13 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
     {
         var market = request.Market is "india" or "us" ? request.Market : throw Invalid("Choose India or US.");
         var strategy = request.Strategy ?? "long_swing";
-        if (strategy is not ("long_swing" or "long_intraday" or "short_intraday" or "index_derivatives_intraday"))
+        if (strategy is not ("long_swing" or "long_intraday" or "short_intraday" or "index_derivatives_intraday" or ScalpSession.Strategy))
             throw Invalid("Choose a supported portfolio strategy.");
-        if (!Money(request.Capital) || request.Capital <= 0m) throw Invalid("Opening capital must be positive.");
+        if (strategy == ScalpSession.Strategy && (owner.TenantId == Guid.Empty || owner.PrincipalId == Guid.Empty))
+            throw new PortfolioError(401, "Sign in to create a scalping portfolio.");
+        var pointsOnly = strategy == ScalpSession.Strategy && market == "us";
+        if (pointsOnly && request.Capital != 0) throw Invalid("QQQ portfolios track points only.");
+        if (!pointsOnly && (!Money(request.Capital) || request.Capital <= 0m)) throw Invalid("Opening capital must be positive.");
         var maxPositionAllocationPct = request.MaxPositionAllocationPct ?? 20;
         if (maxPositionAllocationPct is < 5 or > 20)
             throw Invalid("Maximum position allocation must be between 5% and 20%.");
@@ -51,7 +56,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         // Keep the legacy non-null database column populated without exposing scheduling in MarketEdge.
         var profile = Profile(row.Id, 1, request.Instructions, request.ModelAlias ?? "Unconfigured", new TimeOnly(19, 0), now);
         db.AddRange(row, profile);
-        Ledger(row, Guid.NewGuid(), "opening", request.Capital, null, now);
+        if (!pointsOnly) Ledger(row, Guid.NewGuid(), "opening", request.Capital, null, now);
         Event(row, owner, "created", "Paper portfolio created.", now);
         await db.SaveChangesAsync(ct);
         return await SummaryAsync(row, ct);
@@ -107,6 +112,13 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
     public Task<PortfolioSummary> AdjustAsync(PortfolioActor owner, Guid id, PortfolioCapitalRequest request, CancellationToken ct) =>
         MutateAsync(owner, id, null, async (row, now) =>
         {
+            if (row.Strategy == ScalpSession.Strategy)
+            {
+                if (row.Market == "us") throw Invalid("QQQ portfolios track points only.");
+                if (await db.Set<ScalpRun>().AnyAsync(r => r.PortfolioId == id && !r.Simulation &&
+                    (r.Active || r.OpenTrade || r.Unsettled > 0), ct))
+                    throw Conflict("Finish the daily session and reconcile outstanding premium debits first.");
+            }
             if (request.RequestId == Guid.Empty || request.Amount == 0m || !Money(request.Amount))
                 throw Invalid("A non-zero capital amount and request ID are required.");
             var note = string.IsNullOrWhiteSpace(request.Note) ? null : Text(request.Note, 240, "Note");
@@ -128,6 +140,8 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
                 if (await Positions(row).AnyAsync(x => x.Status == "open", ct))
                     throw Conflict("Initial capital is locked while positions are open. Use a deposit or withdrawal instead.");
                 var initial = await InitialCapitalAsync(row, ct);
+                if (row.Strategy == ScalpSession.Strategy && initial + request.Amount <= 0)
+                    throw Invalid("Opening capital must be positive.");
                 if (initial + request.Amount < 0m || !Money(initial + request.Amount))
                     throw Invalid("Initial capital must be within the supported balance and cannot be negative.");
             }
@@ -146,6 +160,9 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
     public Task ArchiveAsync(PortfolioActor owner, Guid id, CancellationToken ct) =>
         MutateAsync(owner, id, null, async (row, now) =>
         {
+            if (row.Strategy == ScalpSession.Strategy && await db.Set<ScalpRun>().AnyAsync(r =>
+                r.PortfolioId == id && (r.Active || !r.Simulation && (r.OpenTrade || r.Unsettled > 0)), ct))
+                throw Conflict("Finish active runs and reconcile outstanding scalping trades first.");
             if (await Positions(row).AnyAsync(x => x.Status == "open", ct))
                 throw Conflict("Close or void open positions before archiving.");
             row.Archived = true;
@@ -222,6 +239,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
     public Task SetGrantAsync(PortfolioActor owner, Guid id, Guid principal, PortfolioGrantRequest request, CancellationToken ct) =>
         MutateAsync(owner, id, null, async (row, now) =>
         {
+            if (row.Strategy == ScalpSession.Strategy) throw Conflict("Scalping does not accept agent grants.");
             if (principal == Guid.Empty || (request.CanPlan && request.CanExecute))
                 throw Invalid("A principal is required; legacy planning and execution grants must remain separate.");
             var existing = await db.Set<PortfolioGrant>().FindAsync([id, principal], ct);
@@ -251,7 +269,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             .FromSqlInterpolated($"SELECT * FROM [portfolio].[Portfolios] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {id} AND [TenantId] = {actor.TenantId}")
             .SingleOrDefaultAsync(ct) ?? throw Missing();
         // Claim and commit may share a DbContext across network I/O. Read the locked revision, not the tracked copy.
-        if (actor.Worker != null) await db.Entry(row).ReloadAsync(ct);
+        if (actor.Worker != null || row.Strategy == ScalpSession.Strategy) await db.Entry(row).ReloadAsync(ct);
         await AuthorizeAsync(row, actor, capability, ct, interactiveWatchlist);
         if (row.Archived) throw Conflict("Portfolio is archived.");
         var result = await action(row, clock.GetUtcNow());
@@ -266,6 +284,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         bool interactiveWatchlist = false)
     {
         if (row.TenantId != actor.TenantId) throw Missing();
+        if (row.Strategy == ScalpSession.Strategy && capability != null) throw Missing();
         if (actor.Worker is { } claim)
         {
             await CheckWorkerAsync(row, actor, claim, capability, ct);
@@ -324,6 +343,13 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         var realized = await Positions(row).Where(x => x.Status == "closed").SumAsync(x => x.RealizedPnl, ct) ?? 0m;
         var open = await Positions(row).AsNoTracking().Where(x => x.Status == "open").ToListAsync(ct);
         decimal? equity = open.Any(x => x.LastPrice is null) ? null : cash + open.Sum(x => x.MarketValue!.Value);
+        if (row.Strategy == ScalpSession.Strategy)
+        {
+            var daily = db.Set<ScalpRun>().Where(r => r.PortfolioId == row.Id && !r.Simulation);
+            realized = await daily.SumAsync(r => r.Realized, ct) ?? 0;
+            if (row.Market == "us" || await daily.AnyAsync(r => r.OpenTrade || r.Unsettled > 0, ct))
+                equity = null;
+        }
         var swingStopRisk = open.Where(x => x.Origin == "swing").Sum(x => x.OpenRiskAmount) ?? 0m;
         var agentReserve = open.Where(x => x.Origin == "agent").Sum(x => x.EntryCost);
         return new PortfolioSummary(row.Id, row.Name, row.Market, row.Currency, row.Strategy,

@@ -90,10 +90,15 @@ function Accounts() {
     </div>
     {error && <p role="alert" className="broker-error">{error}</p>}
     {!data && !error && <p role="status">Loading accounts...</p>}
-    {data && !data.accounts.some(a => a.isDataDefault) && <p>Connect your first Zerodha account or select a connected account for data.</p>}
+    {data && !data.accounts.some(a => a.isDataDefault) && <p>
+      {data.accounts.some(a => a.status === 'connected')
+        ? 'Select Use for data on a connected account to make it the default.'
+        : 'Connect an account to use it for data.'}
+    </p>}
     {data && (['zerodha', 'sahi'] as const).map(broker => {
       const accounts = data.accounts.filter(a => a.broker === broker);
       const kite = broker === 'zerodha';
+      const showSetup = editor?.broker === broker || !accounts.length || accounts.some(a => a.status !== 'connected');
       return <section key={broker} className="broker-panel" aria-label={providers[broker]}>
         <div className="broker-row">
           <h2>{providers[broker]}</h2>
@@ -101,10 +106,10 @@ function Accounts() {
             <Plus size={15} /> Add {providers[broker]} account
           </button>
         </div>
-        {kite ? <p>Sign in through Kite Connect. {data.kiteRedirectUrl
+        {showSetup && (kite ? <p>Use Kite Connect for Zerodha accounts. {data.kiteRedirectUrl
           ? <>Register this redirect URL for each app: <code>{data.kiteRedirectUrl}</code></>
           : 'The server administrator must configure the Kite redirect URL before login.'}</p>
-          : <p>Use a key with profile.read and marketdata.read. Approve a Regular key on the Sahi dashboard each day or enter a code for a TOTP key.</p>}
+          : <p>Use a key with profile.read and marketdata.read. Approve a Regular key on the Sahi dashboard each day or enter a code for a TOTP key.</p>)}
         {editor?.broker === broker && <form className="broker-editor" onSubmit={e => save(e, editor)} autoComplete="off">
           <label>Account label<input className="form-input" name="label" required maxLength={80} defaultValue={editor.account?.label} /></label>
           {!kite && <label>Key type<select className="form-select" name="type" defaultValue={editor.account?.usesTotp ? 'totp' : 'regular'}>
@@ -131,7 +136,7 @@ function Accounts() {
             </p>
           </div>
           <fieldset className="broker-actions" disabled={busy || !!editor}>
-            {a.status !== 'setup-required' && <form className="broker-actions" onSubmit={e => {
+            {(a.status === 'disconnected' || a.status === 'relogin-required') && <form className="broker-actions" onSubmit={e => {
               e.preventDefault();
               const code = new FormData(e.currentTarget).get('code');
               e.currentTarget.reset();

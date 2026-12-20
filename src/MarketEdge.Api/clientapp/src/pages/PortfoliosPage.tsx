@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
-import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Activity, ArrowLeftRight, Briefcase, ChevronLeft, LayoutGrid, ListChecks, Pencil, Plus, RefreshCw, Settings2, Workflow, X } from 'lucide-react';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
+import { Activity, ArrowLeftRight, Briefcase, ChevronLeft, LayoutGrid, ListChecks, Pencil, Play, RefreshCw, Settings2, Sun, Workflow, X } from 'lucide-react';
 import type { Market } from '../api';
 import {
-  adjustPortfolioCapital, archivePortfolio, cancelPortfolioCommand, closePortfolioPosition, createPortfolio,
+  adjustPortfolioCapital, archivePortfolio, cancelPortfolioCommand, closePortfolioPosition,
   fetchPortfolio, PortfolioApiError, recordPortfolioClose, removePortfolioWatchItem, savePortfolioSettings,
   voidPortfolioPosition,
 } from '../portfoliosApi';
 import type { PaperCloseObservation, PortfolioId, PortfolioPosition, PortfolioSettingsRequest, PortfolioSummary } from '../portfoliosApi';
 import { capitalEdit, displayMarket, displayTime, isActiveWatchItem, isOpenPosition, isPortfolioMarket,
-  isPortfolioStrategy, portfolioStrategies, portfolioLink, portfolioMoneyLimit, moneyFormatter } from '../portfolioDisplay';
+  isPortfolioStrategy, portfolioStrategies, portfolioLink, moneyFormatter } from '../portfolioDisplay';
 import { PortfolioHistory, PortfolioMetrics } from './PortfolioHistory';
 import { PortfolioAutomation } from './PortfolioAutomation';
 import { PortfolioBoard, PortfolioRuns, WorkerStatus } from './PortfolioRuns';
+import { ScalpingWorkbench } from './ScalpingWorkbench';
 import { usePortfolioMonitor } from './usePortfolioMonitor';
 import './PortfoliosPage.css';
 import './PortfolioOperations.css';
@@ -42,7 +43,7 @@ function usePortfolioQuery<T>(read: (signal: AbortSignal) => Promise<T>) {
     setQuery(previous => ({ ...previous, error: undefined, loading: true }));
     setVersion(previous => previous + 1);
   }, []);
-  return { ...query, refresh };
+  return { ...query, refresh, version };
 }
 
 function useMounted() {
@@ -69,22 +70,21 @@ function PortfolioStatus({ portfolio }: { portfolio: PortfolioSummary }) {
 
 type SettingsFields = Omit<PortfolioSettingsRequest, 'revision'>;
 
-function PortfolioFields({ portfolio, focusName }: { portfolio?: PortfolioSummary; focusName?: boolean }) {
+function PortfolioFields({ portfolio }: { portfolio: PortfolioSummary }) {
   return <>
     <label className="portfolio-field">
       <span className="form-label">Name</span>
-      <input className="form-input" name="name" defaultValue={portfolio?.name} maxLength={120} required
-        data-dialog-focus={focusName ? '' : undefined} />
+      <input className="form-input" name="name" defaultValue={portfolio.name} maxLength={120} required />
     </label>
     <label className="portfolio-field">
       <span className="form-label">Maximum position allocation (%)</span>
       <input className="form-input" name="maxPositionAllocationPct" type="number" min={5} max={20} step={1}
-        defaultValue={portfolio?.maxPositionAllocationPct ?? 20} required />
+        defaultValue={portfolio.maxPositionAllocationPct} required />
       <small>Long Swing caps each position at this maximum; confidence and verified market regime may lower it. Planned loss at the initial stop remains at most 2% of equity per position; actual losses can exceed that on gaps.</small>
     </label>
     <label className="portfolio-field portfolio-field-wide">
       <span className="form-label">Review preferences (optional)</span>
-      <textarea className="form-input" name="instructions" rows={4} defaultValue={portfolio?.instructions} maxLength={4000}
+      <textarea className="form-input" name="instructions" rows={4} defaultValue={portfolio.instructions} maxLength={4000}
         placeholder="For example: favor liquid stocks with clear pivots." />
     </label>
   </>;
@@ -97,11 +97,6 @@ function readSettings(form: FormData): SettingsFields | undefined {
   if (!name || !Number.isInteger(maxPositionAllocationPct)
     || maxPositionAllocationPct < 5 || maxPositionAllocationPct > 20) return undefined;
   return { name, instructions, maxPositionAllocationPct };
-}
-
-function readAmount(form: FormData, field: string) {
-  const amount = Number(form.get(field));
-  return Number.isFinite(amount) && amount !== 0 ? amount : undefined;
 }
 
 function PortfolioDialog({ title, onClose, children, busy }: {
@@ -131,81 +126,16 @@ function PortfolioDialog({ title, onClose, children, busy }: {
   </dialog>;
 }
 
-function CreatePortfolioDialog({ market, onCancel, onCreated }: { market: Market; onCancel: () => void; onCreated: () => void }) {
-  const navigate = useNavigate();
-  const mounted = useMounted();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (saving) return;
-    const form = new FormData(event.currentTarget);
-    const settings = readSettings(form);
-    const capital = readAmount(form, 'capital');
-    const strategy = String(form.get('strategy') ?? '');
-    if (!settings || capital === undefined || capital <= 0 || !isPortfolioStrategy(strategy)) {
-      setError('Enter a name, a 5%–20% allocation cap, strategy and positive starting capital.');
-      return;
-    }
-
-    setSaving(true);
-    setError('');
-    try {
-      const created = await createPortfolio({ ...settings, market, capital, strategy });
-      if (mounted.current) {
-        onCreated();
-        navigate(portfolioLink(market, created.id, 'settings'), { state: { notice: 'Paper portfolio created.' } });
-      }
-    } catch (error) {
-      setError(messageOf(error));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return <PortfolioDialog title="Create paper portfolio" onClose={onCancel} busy={saving}>
-    <p className="portfolio-muted">A watchlist does not open positions. All trades are simulated; no brokerage account is created.</p>
-    <form onSubmit={submit}>
-      <fieldset className="portfolio-fields" disabled={saving}>
-        <PortfolioFields focusName />
-        <label className="portfolio-field">
-          <span className="form-label">Strategy</span>
-          <select className="form-input" name="strategy" defaultValue="long_swing" required>
-            {Object.entries(portfolioStrategies).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-          </select>
-          <small>Automatic paper trading and watchlist reviews are available for Long Swing only.</small>
-        </label>
-        <label className="portfolio-field">
-          <span className="form-label">Starting capital ({market === 'india' ? 'INR' : 'USD'})</span>
-          <input className="form-input" name="capital" type="number" step="0.000001" min="0.000001" max={portfolioMoneyLimit} required />
-        </label>
-      </fieldset>
-      {error && <div className="error-box" role="alert">{error}</div>}
-      <div className="portfolio-actions">
-        <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create portfolio'}</button>
-        <button className="btn btn-outline" type="button" disabled={saving} onClick={onCancel}>Cancel</button>
-      </div>
-    </form>
-  </PortfolioDialog>;
-}
-
-function PortfolioToolbar({ market, list }: { market: Market; list: ReturnType<typeof usePortfolioMonitor> }) {
-  const [creating, setCreating] = useState(false);
+function PortfolioToolbar({ market, list, selected }: { market: Market; list: ReturnType<typeof usePortfolioMonitor>; selected?: string }) {
+  const pointsOnly = market === 'us' && list.data?.portfolios.some(row =>
+    row.id === selected && row.strategy === 'intraday_options_scalping');
   return <section className="portfolio-board-heading" aria-label="Portfolio overview">
     <header className="portfolio-toolbar">
     <div className="portfolio-toolbar-identity">
-      <p className="portfolio-kicker">{displayMarket(market)} <span> / </span> {market === 'india' ? 'INR' : 'USD'}</p>
+      <p className="portfolio-kicker">{displayMarket(market)} <span> / </span> {pointsOnly ? 'QQQ points' : market === 'india' ? 'INR' : 'USD'}</p>
       <h1 className="page-title">Portfolios</h1>
-      {list.data && <WorkerStatus snapshot={list.data} stale={!!list.error} />}
+      {list.data && <WorkerStatus market={market} snapshot={list.data} stale={!!list.error} />}
     </div>
-    <div className="portfolio-toolbar-actions">
-      <button className="btn btn-primary" type="button" aria-haspopup="dialog" onClick={() => setCreating(true)}>
-        <Plus size={17} aria-hidden="true" /> New portfolio
-      </button>
-    </div>
-    {creating && <CreatePortfolioDialog market={market} onCancel={() => setCreating(false)}
-      onCreated={() => { setCreating(false); list.refresh(); }} />}
     </header>
     {list.error && <div className="portfolio-switch-error" role="alert">Live status unavailable. {list.error}{' '}
       <button className="btn btn-ghost btn-sm" type="button" onClick={list.refresh}>Retry</button>
@@ -250,14 +180,14 @@ function MarketPortfolios({ market, portfolioId }: { market?: Market; portfolioI
     {selected ? <Link to={portfolioLink(market)} className="back-link" replace>
       <LayoutGrid size={16} aria-hidden="true" /> All portfolios
     </Link> : <Link to={`/${market}`} className="back-link"><ChevronLeft size={16} aria-hidden="true" /> {displayMarket(market)}</Link>}
-    <PortfolioToolbar market={market} list={query} />
+    <PortfolioToolbar market={market} list={query} selected={selected} />
     <PortfolioBoard market={market} snapshot={query.data} stale={!!query.error} refresh={query.refresh}
       selected={selected} tab={search.get('tab')}>{workspace}</PortfolioBoard>
     {!selected && !query.data && !query.error && <p className="loading" role="status">Loading portfolios…</p>}
     {!selected && query.data && !query.data.portfolios.length && <section className="card portfolio-panel portfolio-empty">
       <Briefcase size={26} aria-hidden="true" />
       <h2>No paper portfolios yet</h2>
-      <p className="portfolio-muted">Choose New portfolio to set up a trading simulation for {displayMarket(market)}.</p>
+      <p className="portfolio-muted">No portfolios have been set up for your account in {displayMarket(market)}.</p>
     </section>}
   </main>;
 }
@@ -306,12 +236,13 @@ function CapitalDialog({ portfolio, hasOpenPositions, busy, error, onClose, subm
   const mode = hasOpenPositions ? direction : 'initial';
   const retry = useRef<{ amount: number; requestId: string } | null>(null);
   const preview = capitalEdit(target, portfolio.initialCapital, portfolio.cash, mode);
+  const invalidInitial = portfolio.strategy === 'intraday_options_scalping' && mode === 'initial' && Number(target) <= 0;
   const money = moneyFormatter(portfolio.currency);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    if ('error' in preview || preview.amount === 0) return;
+    if (invalidInitial || 'error' in preview || preview.amount === 0) return;
     if (retry.current?.amount !== preview.amount) retry.current = { amount: preview.amount, requestId: crypto.randomUUID() };
     if (await submit(preview.amount, retry.current.requestId)) onClose();
   }
@@ -334,14 +265,15 @@ function CapitalDialog({ portfolio, hasOpenPositions, busy, error, onClose, subm
           aria-describedby="capital-help capital-preview" onChange={event => setTarget(event.target.value)} />
       </label>
       <div id="capital-preview" className="portfolio-capital-preview" aria-live="polite">
-        {'error' in preview ? <p className="portfolio-muted">{target ? preview.error : `Available cash: ${money(portfolio.cash)}`}</p> :
+        {invalidInitial ? <p>Starting capital must be positive.</p>
+          : 'error' in preview ? <p className="portfolio-muted">{target ? preview.error : `Available cash: ${money(portfolio.cash)}`}</p> :
           <dl><div><dt>Ledger adjustment</dt><dd>{preview.amount === 0 ? 'No change' :
             `${mode === 'initial' ? `${preview.amount > 0 ? '+' : '−'}` : preview.amount > 0 ? 'Deposit ' : 'Withdraw '}${money(Math.abs(preview.amount))}`}</dd></div>
           <div><dt>Available cash after change</dt><dd>{money(preview.cashAfter)}</dd></div></dl>}
       </div>
       {error && <div className="error-box" role="alert">{error}</div>}
       <div className="portfolio-actions">
-        <button className="btn btn-primary" type="submit" disabled={busy || 'error' in preview || preview.amount === 0}>
+        <button className="btn btn-primary" type="submit" disabled={busy || invalidInitial || 'error' in preview || preview.amount === 0}>
           {busy ? 'Saving…' : mode === 'initial' ? 'Save initial capital' : mode === 'deposit' ? 'Deposit cash' : 'Withdraw cash'}
         </button>
         <button className="btn btn-outline" type="button" disabled={busy} onClick={onClose}>Cancel</button>
@@ -392,19 +324,29 @@ function PaperCloseDialog({ position, currency, busy, error, submit, onClose }: 
   </PortfolioDialog>;
 }
 
-const tabs = [
-  { id: 'positions', label: 'Positions', icon: Briefcase },
-  { id: 'watchlist', label: 'Watchlist', icon: ListChecks },
+const sharedTabs = [
   { id: 'activity', label: 'Activity', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings2 },
 ] as const;
-type PortfolioTab = typeof tabs[number]['id'];
+const portfolioTabs = [
+  { id: 'positions', label: 'Positions', icon: Briefcase },
+  { id: 'watchlist', label: 'Watchlist', icon: ListChecks },
+  ...sharedTabs,
+] as const;
+const scalpingTabs = [
+  { id: 'positions', label: 'Daily session', icon: Sun },
+  { id: 'simulation', label: 'Simulation', icon: Play },
+  ...sharedTabs,
+] as const;
+type Tabs = typeof portfolioTabs | typeof scalpingTabs;
+type PortfolioTab = Tabs[number]['id'];
 type Confirmation = {
   title: string; detail: string; label: string; danger?: boolean;
   write: () => Promise<void>; success: string; refreshList?: boolean;
 };
 
-function PortfolioTabs({ active, select, counts, children }: {
+function PortfolioTabs({ tabs, active, select, counts, children }: {
+  tabs: Tabs;
   active: PortfolioTab; select: (tab: PortfolioTab) => void;
   counts: Partial<Record<PortfolioTab, number>>; children: ReactNode;
 }) {
@@ -441,8 +383,9 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
   const read = useCallback((signal: AbortSignal) => fetchPortfolio(id, signal), [id]);
   const query = usePortfolioQuery(read);
   const run = list.data?.portfolios.find(p => p.id === id);
-  const location = useLocation();
   const [search, setSearch] = useSearchParams();
+  const scalping = query.data?.portfolio.strategy === 'intraday_options_scalping';
+  const tabs = scalping ? scalpingTabs : portfolioTabs;
   const tab = tabs.find(item => item.id === search.get('tab'))?.id ?? 'positions';
   const [editingCapital, setEditingCapital] = useState(false);
   const [closingPaper, setClosingPaper] = useState<PortfolioPosition | null>(null);
@@ -453,7 +396,7 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
   const closeRequests = useRef(new Map<PortfolioId, string>());
   const [settingsConflict, setSettingsConflict] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState<string>(() => location.state?.notice ?? '');
+  const [notice, setNotice] = useState('');
 
   async function mutate(
     write: () => Promise<void>, success: string, options?: { settings?: boolean },
@@ -490,7 +433,7 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
   const detail = query.data;
   const portfolio = detail?.portfolio;
   const disabled = pending || query.loading || !!query.error;
-  const openCount = detail?.positions.filter(position => isOpenPosition(position.status)).length ?? 0;
+  const openCount = scalping ? run?.positions ?? 0 : detail?.positions.filter(position => isOpenPosition(position.status)).length ?? 0;
   const hasOpenPositions = openCount > 0;
   const actualMarket = portfolio?.market;
   const title = useRef<HTMLHeadingElement>(null);
@@ -509,8 +452,14 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
     return <div className="error-box" role="alert">This portfolio has an unsupported market.</div>;
   }
   if (actualMarket && actualMarket !== market) {
-    return <Navigate to={portfolioLink(actualMarket, id, tab)} state={location.state} replace />;
+    return <Navigate to={portfolioLink(actualMarket, id, tab)} replace />;
   }
+  const archive = () => {
+    if (!portfolio) return;
+    setError('');
+    setConfirmation({ title: `Archive ${portfolio.name}?`, detail: 'Its history will remain accessible, but the portfolio will no longer be editable.',
+      label: 'Archive portfolio', danger: true, write: () => archivePortfolio(id), success: 'Paper portfolio archived.', refreshList: true });
+  };
 
   return <article className="portfolio-workbench" aria-label={portfolio?.name ?? 'Portfolio'}>
     <header className="workspace-heading">
@@ -538,19 +487,22 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
     {pending && <p className="portfolio-muted" role="status">Saving portfolio change…</p>}
     {!detail && query.loading && <p className="loading" role="status">Loading portfolio…</p>}
     {detail && portfolio && <>
-      <PortfolioTabs active={tab} counts={{ positions: openCount, watchlist: detail.watchlist.filter(item => isActiveWatchItem(item.status)).length }}
+      <PortfolioTabs tabs={tabs} active={tab} counts={{ positions: openCount, watchlist: detail.watchlist.filter(item => isActiveWatchItem(item.status)).length }}
         select={selected => setSearch(previous => {
           const next = new URLSearchParams(previous);
           if (selected === 'positions') next.delete('tab'); else next.set('tab', selected);
           return next;
         }, { replace: true, preventScrollReset: true })}>
+      {scalping && market ? <ScalpingWorkbench id={id} market={market} portfolio={portfolio} row={run} tab={tab}
+        disabled={disabled} refreshVersion={query.version} refresh={list.refresh} archive={archive}
+        editCapital={() => { setError(''); setEditingCapital(true); }} /> : <>
       {tab === 'positions' && <Balances portfolio={portfolio} adjustingCash={hasOpenPositions}
         disabled={disabled} open={() => { setError(''); setEditingCapital(true); }} />}
       {tab === 'watchlist' && detail.watchlistPlan && <p className="portfolio-published">
         <ListChecks size={16} aria-hidden="true" />
         For {detail.watchlistPlan.targetSession ?? 'the next trading day'} · Published {displayTime(detail.watchlistPlan.publishedAt)}
       </p>}
-      {tab !== 'settings' && <PortfolioHistory view={tab}
+      {tab !== 'settings' && tab !== 'simulation' && <PortfolioHistory view={tab}
         detail={detail}
         disabled={disabled}
         onRemoveWatchItem={item => { setError(''); setConfirmation({
@@ -601,16 +553,13 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
                 <p className="portfolio-muted">{hasOpenPositions
                   ? 'Close or void open positions before archiving.' : 'Archive this simulation and make it read-only.'}</p>
               </div>
-              <button type="button" className="btn btn-danger" disabled={disabled || hasOpenPositions} onClick={() => {
-                setError('');
-                setConfirmation({ title: `Archive ${portfolio.name}?`, detail: 'Its history will remain accessible, but the portfolio will no longer be editable.',
-                  label: 'Archive portfolio', danger: true, write: () => archivePortfolio(id), success: 'Paper portfolio archived.', refreshList: true });
-              }}>Archive portfolio</button>
+              <button type="button" className="btn btn-danger" disabled={disabled || hasOpenPositions} onClick={archive}>Archive portfolio</button>
             </section>
           </div>
           </details>
         </>}
       </div>}
+      </>}
       </PortfolioTabs>
       {closingPaper && !portfolio.archived && <PaperCloseDialog position={closingPaper} currency={portfolio.currency}
         busy={disabled} error={error} onClose={() => { setClosingPaper(null); setError(''); }}

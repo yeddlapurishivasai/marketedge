@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MarketEdge.Api\MarketEdge.Api.csproj" />
+    <Compile Include="..\..\src\MarketEdge.Portfolios.Worker\Execution\*.cs" Link="Execution\%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

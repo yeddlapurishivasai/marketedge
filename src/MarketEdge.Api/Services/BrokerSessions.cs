@@ -134,7 +134,7 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
             throw new PortfolioError(409, "The broker returned a different account. Log in with the linked account.");
         var accounts = Owned(new PortfolioActor(a.TenantId, a.OwnerId));
         if (await accounts.AnyAsync(b => b.Id != a.Id && b.Broker == a.Broker && b.BrokerUserId == login.UserId, ct))
-            throw new PortfolioError(409, "This account is already linked. Use its Re-login button.");
+            throw new PortfolioError(409, "This account is already linked. Use the existing account in Broker Login.");
         if (a.Broker == "zerodha" && a.BrokerUserId is null &&
             !await accounts.AnyAsync(b => b.IsDataDefault || b.Broker == "zerodha" && b.BrokerUserId != null, ct))
             a.IsDataDefault = true;

@@ -19,10 +19,6 @@ public sealed partial class PortfoliosController(PortfolioService service, IConf
     [HttpGet]
     public Task<PortfolioSummary[]> List(CancellationToken ct) => service.ListAsync(Owner(), ct);
 
-    [HttpPost]
-    public Task<PortfolioSummary> Create(PortfolioCreateRequest request, CancellationToken ct) =>
-        service.CreateAsync(Owner(), request, ct);
-
     [HttpGet("{id:guid}")]
     public Task<object> Detail(Guid id, CancellationToken ct) => service.DetailAsync(Owner(), id, ct);
 

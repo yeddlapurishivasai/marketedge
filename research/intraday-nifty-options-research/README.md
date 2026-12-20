@@ -16,7 +16,8 @@ INR returns, or model spreads, fees, time decay, slippage or approval latency.
 1. Run the synthetic tests below. Review [strategy.py](strategy.py) for
    `signals` -> `snapshot` -> `replay` -> `settle`. These are the strategy
    boundaries to port, not the old experiments or saved CSVs.
-2. Read [the frozen NSE-R1 instructions](astra-review/agents/nifty-signoff.agent.md)
+2. Read [the NSE-R2 instructions](astra-review/agents/nifty-signoff-r2.agent.md),
+   [the original NSE-R1 instructions](astra-review/agents/nifty-signoff.agent.md)
    and [astra.py](astra.py) for the exact prompt, response contract, isolation,
    validation, receipts and budget. [plugin.json](astra-review/plugin.json) is
    the local CLI plugin manifest, not a market data file.
@@ -28,7 +29,12 @@ INR returns, or model spreads, fees, time decay, slippage or approval latency.
 4. Before implementing, resolve the timing and option execution questions in
    [MarketEdge integration](#marketedge-integration). Keep AI off the exit path.
 
-## Frozen trading rules
+## Trading rules
+
+New NIFTY runs allow a **3-point near-touch** on EMA9 and EMA21 and a
+**60-point minimum individual target**. Archived results used exact touches
+and 2R only. Use `--exact-ema --legacy-2r` for those audits. Use a new cache
+for NSE-R2; do not reuse decisions made under a different target policy.
 
 All times are IST. A candle timestamp is its **start**. For a 09:30 decision,
 the last known minute is 09:29-09:30. A breakout's 09:30 open is not in the
@@ -37,14 +43,14 @@ review prompt. Index `n` counts completed minutes from 09:15.
 | Component | Contract |
 |---|---|
 | Direction | Last completed 5m close above the session proxy: CALL. Below: PUT. Equal: no entry. The proxy is the running unweighted mean of completed 5m `(high + low + close) / 3`, reset daily. Spot has no traded volume; this is **not true VWAP**. |
-| EMA pullback | 09:30 through 13:00, 5m closes only. EMA 9 > 21 > 40 for CALL, reversed for PUT. Previous close must be on the correct side of both the proxy and previous selected level. Current candle must span the current EMA9, EMA21 or proxy and close back on the correct side. EMA40 is alignment only. Merge simultaneous touches. |
+| EMA pullback | 09:30 through 13:00, 5m closes only. EMA 9 > 21 > 40 for CALL, reversed for PUT. Previous close must be on the correct side of both the proxy and previous selected level. The CALL low may miss EMA9 or EMA21 by up to 3 points above it; the PUT high may miss by up to 3 points below it. Compare before rounding. The candle must still close strictly on the correct side of the level. The proxy requires a literal touch. EMA40 is alignment only. Merge simultaneous touches. |
 | EMA entry and stop | Simulated entry at that 5m close. Stop 2 points beyond the session proxy in the adverse direction. No 25-point cap on this strategy. |
 | Confirmed break | 09:30 through 13:30. CALL: triple bottom or falling wedge. PUT: triple top or double top. Require a fresh 1m closing break, not just a wick. Only double top also needs a bearish candle pattern at the break or within the following two minutes with uninterrupted PUT bias. Use the actual confirmation time. |
-| Break entry and stop | Reference the completed signal candle. Stop 2 points below its low for CALL or above its high for PUT. At both the signal close and the next 1m open require correct proxy side, intact anchor and planned risk at most 25 points. Fill at that open only if valid; recompute 2R from the fill. |
+| Break entry and stop | Reference the completed signal candle. Stop 2 points below its low for CALL or above its high for PUT. At both the signal close and the next 1m open require correct proxy side, intact anchor and planned risk at most 25 points. Fill at that open only if valid; recompute the target from the fill. |
 | Conflicts | Earliest eligible signal wins. Confirmed break takes priority at the same minute. Never backfill the EMA after a veto or invalid breakout open. One open position across both strategies. No EMA entry at a close already used to exit; a subsequent breakout open is allowed. |
 | Limits | Five **filled** entries per day, not five reviews. On a veto stay flat, keep the slot and scan later signals. Do not just filter a precomputed mechanical trade list. |
 | Protection | Individual SL, shared daily **-50 loss** and **+100 profit** all trigger **on touch**, never wait for a candle close. Daily P&L is realized points plus current open points. Exit and lock the day on either daily threshold. |
-| Individual target | `R = abs(entry - trade_stop)`. Target `entry + 2 * (entry - trade_stop)`. Exit on the first qualifying 5m close for EMA or 1m close for a break. No trailing, partial exit, 50-minute timeout or sweep rule. Force flat at 15:10. |
+| Individual target | `R = abs(entry - trade_stop)`. Target `entry + direction * max(60, 2 * R)` in index points. The stop does not move. Exit on the first qualifying 5m close for EMA or 1m close for a break. No trailing, partial exit, 50-minute timeout or sweep rule. Force flat at 15:10. |
 
 The detector uses strict pivots with two completed bars on each side. A matching
 candlestick by itself is **not** a signal. Shape tolerances are based on the
@@ -67,14 +73,14 @@ levels by the same constant so the first open is 25,000. Omit the date, future
 bars, next breakout open, account details, outcome and baseline decisions.
 Each `history` row contains 5m OHLC, EMA9/21/40 and its five 1m OHLC bars.
 `trailing_1m` contains only completed minutes beyond the last 5m close.
-Include opening range, proxy, direction, pattern, stop, reference 2R and daily
+Include opening range, proxy, direction, pattern, stop, reference 2R, actual target reference and daily
 room. The stop-inside-normal-noise and already-down-25 observations are
 **context, not hard blocks**.
 
 The model may only `APPROVE` or `REJECT` the supplied side. Confidence,
 market condition, entry/stop quality and reason are diagnostics. It cannot
 change price levels, size, direction, portfolio rules or exits. Strictly
-validate `NSE-R1` and the entire schema. An invalid, missing or unverified
+validate `NSE-R2` (`NSE-R1` for legacy targets) and the entire schema. An invalid, missing or unverified
 answer fails the research run; never fall back to approval. Research uses the
 same immediate historical fills in both portfolios to isolate selection
 quality. These are not achievable timing guarantees.
@@ -115,7 +121,7 @@ python -B .\replay.py @period
 
 # Optional: replay already recorded responses. No new inference, even on a miss.
 $prior = Join-Path $root 'isolated-paper\local-signoff\evidence\astra-november'
-python -B .\replay.py @period --mode audit --cache $prior
+python -B .\replay.py @period --exact-ema --legacy-2r --mode audit --cache $prior
 ```
 
 The old external location is only a convenience if it still exists. For the

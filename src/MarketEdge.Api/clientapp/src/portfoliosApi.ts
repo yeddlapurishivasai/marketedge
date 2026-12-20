@@ -1,6 +1,5 @@
 import { authFetch } from './api';
 import type { Market } from './api';
-import type { PortfolioStrategy } from './portfolioDisplay';
 
 export type PortfolioId = string | number;
 
@@ -95,7 +94,6 @@ export interface PortfolioDetail {
 
 type SettingsFields = Pick<PortfolioSummary, 'name' | 'instructions'>;
 
-export type CreatePortfolioRequest = SettingsFields & { market: Market; capital: number; strategy?: PortfolioStrategy };
 export type PortfolioSettingsRequest = SettingsFields & Pick<PortfolioSummary, 'revision'> & {
   maxPositionAllocationPct?: number;
 };
@@ -193,6 +191,8 @@ export interface MonitorRow {
   review: AutomationOutcome | null;
   reviewStage: string | null;
   reviewStopped: boolean;
+  scalpingStatus?: string | null;
+  todayPoints?: number | null;
 }
 export interface PortfolioMonitor {
   asOf: string;
@@ -203,6 +203,137 @@ export interface PortfolioMonitor {
 
 export async function fetchPortfolioMonitor(market: Market, signal: AbortSignal): Promise<PortfolioMonitor> {
   return (await request(`${BASE}/monitor?market=${encodeURIComponent(market)}`, { signal, cache: 'no-store' })).json();
+}
+
+export interface ScalpSettings {
+  version: number;
+  accountId: string | null;
+  lots: number;
+  modelId: string;
+  modelVersion: number;
+  budgetUsd: number;
+  autoStart: boolean;
+  destinationIds: string[];
+}
+
+export interface ScalpDashboard {
+  settings: ScalpSettings | null;
+  running: boolean;
+  online: boolean;
+  blocker: string | null;
+  defaultAccount: string | null;
+  today: ScalpRunView | null;
+  history: ScalpRunSummary[];
+}
+
+export interface ScalpRunSummary {
+  id: string;
+  date: string;
+  createdAt: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'attention' | 'locked';
+  model: string;
+  source: string;
+  error: string | null;
+  minutes: number;
+  points: number;
+  gross: number | null;
+  net: number | null;
+  entries: number;
+  priced: number;
+  unsettled: number;
+  spentUsd: number;
+  sendTelegram: boolean;
+  sent: number;
+  pending: number;
+  failed: number;
+}
+
+export interface MinuteBar {
+  start: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface ScalpEvent {
+  at: string;
+  observedAt?: string | null;
+  decision?: 'approved' | 'rejected' | 'expired' | 'blocked' | 'failed' | null;
+  reused?: boolean | null;
+  notReviewed?: string | null;
+  premium?: {
+    symbol: string;
+    expiry: string;
+    strike: number;
+    right: 'CE' | 'PE';
+    units: number;
+    entry: number;
+    exit: number | null;
+    basis: 'depth' | '1m open' | '1m close';
+  } | null;
+  kind: string;
+  detail: string;
+  side?: string | null;
+  price?: number | null;
+  stop?: number | null;
+  target?: number | null;
+  points?: number | null;
+  gross?: number | null;
+  net?: number | null;
+  message?: string | null;
+  cash?: number | null;
+}
+
+export interface ScalpRunView {
+  run: ScalpRunSummary;
+  scanCount?: number | null;
+  reconstructed?: boolean;
+  bars: MinuteBar[];
+  events: ScalpEvent[];
+  cash: number | null;
+  lossLimit: number;
+  profitLimit: number;
+  deliveries: { topic: string; thread: number; sent: number; pending: number; failed: number }[];
+}
+
+export interface SimulationRequest {
+  requestId: string;
+  date: string;
+  version: number;
+  modelId: string;
+  modelVersion: number;
+  budgetUsd: number | null;
+  sendTelegram: boolean;
+  topics?: { id: string; version: number; botVersion: number }[];
+}
+
+export async function fetchScalping(id: PortfolioId, signal: AbortSignal): Promise<ScalpDashboard> {
+  return (await request(`${portfolioPath(id)}/scalping`, { signal, cache: 'no-store' })).json();
+}
+
+export async function saveScalping(id: PortfolioId, settings: ScalpSettings): Promise<ScalpDashboard> {
+  return (await request(`${portfolioPath(id)}/scalping`, jsonBody('PUT', settings))).json();
+}
+
+export async function setScalping(id: PortfolioId, start: boolean, version: number): Promise<ScalpDashboard> {
+  const action = start ? 'start' : 'pause';
+  return (await request(`${portfolioPath(id)}/scalping/${action}`, jsonBody('POST', { version }))).json();
+}
+
+export async function fetchSimulations(id: PortfolioId, signal: AbortSignal): Promise<ScalpRunSummary[]> {
+  return (await request(`${portfolioPath(id)}/simulations`, { signal, cache: 'no-store' })).json();
+}
+
+export async function startSimulation(id: PortfolioId, data: SimulationRequest): Promise<{ id: string }> {
+  const { topics, ...requestData } = data;
+  const payload = data.sendTelegram ? { ...requestData, topics } : requestData;
+  return (await request(`${portfolioPath(id)}/simulations`, jsonBody('POST', payload))).json();
+}
+
+export async function fetchScalpRun(id: PortfolioId, runId: string, simulation: boolean, signal: AbortSignal): Promise<ScalpRunView> {
+  const path = simulation ? 'simulations' : 'scalping/runs';
+  return (await request(`${portfolioPath(id)}/${path}/${segment(runId)}`, { signal, cache: 'no-store' })).json();
 }
 
 export async function stopWatchlist(id: PortfolioId, jobId: string): Promise<void> {
@@ -266,10 +397,6 @@ export async function requestWatchlist(id: PortfolioId, version: number, options
   settings?: AutomationSettings; targetSession?: string; forceAttempt?: number;
 } = {}): Promise<ReviewReceipt> {
   return (await request(`${portfolioPath(id)}/watchlist/run`, jsonBody('POST', { version, ...options }))).json();
-}
-
-export async function createPortfolio(data: CreatePortfolioRequest): Promise<PortfolioSummary> {
-  return (await request(BASE, jsonBody('POST', data))).json();
 }
 
 export async function fetchPortfolio(id: PortfolioId, signal?: AbortSignal): Promise<PortfolioDetail> {

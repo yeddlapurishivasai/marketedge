@@ -16,7 +16,7 @@ CREATE TABLE [portfolio].[Portfolios] (
     CONSTRAINT [CK_Portfolios_Market] CHECK (
         ([Market] = N'india' AND [Currency] = N'INR') OR ([Market] = N'us' AND [Currency] = N'USD')),
     CONSTRAINT [CK_Portfolios_Strategy] CHECK ([Strategy] IN
-        (N'long_swing', N'long_intraday', N'short_intraday', N'index_derivatives_intraday')
+        (N'long_swing', N'long_intraday', N'short_intraday', N'index_derivatives_intraday', N'intraday_options_scalping')
         AND ([Enabled] = 0 OR ([Strategy] = N'long_swing' AND [Archived] = 0))),
     CONSTRAINT [CK_Portfolios_MaxPositionAllocationPct] CHECK ([MaxPositionAllocationPct] BETWEEN 5 AND 20),
     INDEX [IX_Portfolios_Owner] ([TenantId], [OwnerId], [CreatedAt])

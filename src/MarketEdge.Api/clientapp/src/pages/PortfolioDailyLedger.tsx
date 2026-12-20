@@ -16,7 +16,9 @@ const detailLabels: Record<string, string> = {
   skip: 'Skipped check',
 };
 
-export function PortfolioActivityDays({ page, currency }: { page: PortfolioActivityPage; currency: string }) {
+export function PortfolioActivityDays({ page, currency, scalping = false }: {
+  page: PortfolioActivityPage; currency: string; scalping?: boolean;
+}) {
   const money = moneyFormatter(currency);
   const clock = new Intl.DateTimeFormat('en-GB', {
     timeZone: page.timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'shortOffset',
@@ -27,12 +29,12 @@ export function PortfolioActivityDays({ page, currency }: { page: PortfolioActiv
     <p className="portfolio-muted">Exchange time · {page.timeZone}</p>
     {page.days.map(day => <section key={day.date} className="portfolio-ledger-day" aria-label={day.date}>
       <h3><time dateTime={day.date}>{day.date}</time>
-        {tradeKinds.map(kind => {
+        {!scalping && tradeKinds.map(kind => {
           const count = day.trades.filter(t => t.kind === kind).length;
           return <span key={kind}>{count} {count === 1 ? tradeLabels[kind] : pluralLabels[kind]}</span>;
         })}
       </h3>
-      {day.trades.length ? <ol aria-label="Trades and stop changes">
+      {!scalping && (day.trades.length ? <ol aria-label="Trades and stop changes">
         {day.trades.map(trade => <li key={trade.id} className={`portfolio-ledger-trade trade-${trade.kind}`}>
           <div>
             {time(trade.at)}
@@ -51,13 +53,13 @@ export function PortfolioActivityDays({ page, currency }: { page: PortfolioActiv
           <p><span className="portfolio-muted">Reason: </span>{trade.reason?.replaceAll('_', ' ') || '—'}
             {trade.replacementReason && <> · {trade.replacementReason}</>}</p>
         </li>)}
-      </ol> : <p className="portfolio-muted">No trades or stop changes.</p>}
-      {!!day.details.length && <details>
-        <summary>Funding, watchlist, voids and check history ({day.details.length})</summary>
+      </ol> : <p className="portfolio-muted">No trades or stop changes.</p>)}
+      {!!day.details.length && <details open={scalping}>
+        <summary>{scalping ? 'Portfolio activity' : 'Funding, watchlist, voids and check history'} ({day.details.length})</summary>
         <ol>{day.details.map(item => <li key={item.id} className="portfolio-ledger-detail">
           {time(item.at)}
           <strong>{detailLabels[item.kind] ?? item.kind.replaceAll('_', ' ')}</strong>
-          {item.amount != null && <span>{money(item.amount)}</span>}
+          {item.amount != null && (!scalping || currency === 'INR') && <span>{money(item.amount)}</span>}
           {item.detail && <span>{item.detail.replace(/\bClaw portfolio\b/gi, 'Paper portfolio')}</span>}
         </li>)}</ol>
       </details>}
@@ -96,6 +98,7 @@ export function PortfolioDailyLedger({ portfolio }: { portfolio: PortfolioSummar
     {result?.error && <div className="error-box" role="alert">
       {result.error} <button type="button" className="btn btn-outline btn-sm" onClick={() => load([...cursors])}>Retry</button>
     </div>}
-    {result?.page && <PortfolioActivityDays page={result.page} currency={portfolio.currency} />}
+    {result?.page && <PortfolioActivityDays page={result.page} currency={portfolio.currency}
+      scalping={portfolio.strategy === 'intraday_options_scalping'} />}
   </section>;
 }

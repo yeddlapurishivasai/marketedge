@@ -11,6 +11,8 @@ Emas = tuple[D, D, D]
 PERIODS = (9, 21, 40)
 FIRST, EMA_LAST, LAST, SQUARE_OFF = 15, 225, 255, 355  # Minutes after 09:15 IST.
 MAX_ENTRIES, DAILY_LOSS, DAILY_PROFIT = 5, 50, 100
+EMA_BUFFER = D(3)
+MINIMUM_TARGET = D(60)
 
 
 def stamp(n: int) -> str:
@@ -76,7 +78,7 @@ class Signal:
         return self.direction * (price - self.mean) > 0 and 2 <= risk <= 25
 
 
-def pullback(previous: Frame, current: Frame, d: int) -> str:
+def pullback(previous: Frame, current: Frame, d: int, ema_buffer: D = EMA_BUFFER) -> str:
     a, b, c = current.emas
     prior = previous.bar[3]
     if d * (a - b) <= 0 or d * (b - c) <= 0 or d * (prior - previous.mean) <= 0:
@@ -84,11 +86,19 @@ def pullback(previous: Frame, current: Frame, d: int) -> str:
     _, high, low, close = current.bar
     levels = (("EMA9", previous.emas[0], a), ("EMA21", previous.emas[1], b),
               ("VWAP", previous.mean, current.mean))
-    return "+".join(name for name, old, now in levels
-                    if d * (prior - old) > 0 and low <= now <= high and d * (close - now) > 0)
+    hits = []
+    for name, old, now in levels:
+        if d * (prior - old) <= 0 or d * (close - now) <= 0:
+            continue
+        gap = low - now if d == 1 else now - high
+        if gap <= 0:
+            hits.append(name)
+        elif name != "VWAP" and gap <= ema_buffer:
+            hits.append(f"{name} (near {gap:.2f} pts)")
+    return "+".join(hits)
 
 
-def signals(bars: list[Bar], five: list[Frame]) -> Iterator[Signal]:
+def signals(bars: list[Bar], five: list[Frame], *, ema_buffer: D = EMA_BUFFER) -> Iterator[Signal]:
     pending = []
     for n in range(FIRST, min(len(bars), LAST) + 1):
         k = n // 5
@@ -119,7 +129,7 @@ def signals(bars: list[Bar], five: list[Frame]) -> Iterator[Signal]:
                 yield signal
                 continue
         if n % 5 == 0 and n <= EMA_LAST:
-            setup = pullback(five[k-2], frame, d)
+            setup = pullback(five[k-2], frame, d, ema_buffer)
             if setup:
                 yield Signal(n, "ema", setup, d, frame.mean, frame.mean - 2*d)
 
@@ -142,13 +152,17 @@ class Trade:
     ambiguous: bool
 
 
-def settle(signal: Signal, entry: D, bars: list[Bar], net: D) -> Trade:
+def target_from(signal: Signal, entry: D, minimum_target: D) -> D:
+    return entry + signal.direction * max(2 * abs(entry - signal.stop), minimum_target)
+
+
+def settle(signal: Signal, entry: D, bars: list[Bar], net: D, *, minimum_target: D = MINIMUM_TARGET) -> Trade:
     """Process bars starting with the entry minute, never the signal candle."""
     d = signal.direction
     risk = d * (entry - signal.stop)
     if risk <= 0 or not -DAILY_LOSS < net < DAILY_PROFIT:
         raise ValueError("Invalid trade risk or session already locked")
-    target = entry + d * 2 * risk
+    target = target_from(signal, entry, minimum_target)
     budget = DAILY_LOSS + net
     stop = entry - d * budget if budget <= risk else signal.stop
     profit = entry + d * (DAILY_PROFIT - net)
@@ -179,8 +193,9 @@ def settle(signal: Signal, entry: D, bars: list[Bar], net: D) -> Trade:
     raise ValueError("Missing square-off")
 
 
-def snapshot(signal: Signal, past: list[Bar], five: list[Frame], prior: list[Trade]) -> dict:
-    """Reproduce the compact, shifted NSE-R1 payload. Only completed prefixes enter here."""
+def snapshot(signal: Signal, past: list[Bar], five: list[Frame], prior: list[Trade],
+             *, minimum_target: D = MINIMUM_TARGET) -> dict:
+    """Build the shifted payload from completed prefixes, preserving NSE-R1 for legacy audits."""
     n = signal.minute
     k = n - n % 5
     if len(past) != n or len(five) * 5 != k or any(t.exit_ist > stamp(n) for t in prior):
@@ -207,7 +222,7 @@ def snapshot(signal: Signal, past: list[Bar], five: list[Frame], prior: list[Tra
                      points=points(t.points), reason=t.reason) for t in prior]
     charts = [dict(name=p.name, level=price(p.level), start=stamp(p.start), broke=stamp(p.minute))
               for p in signal.charts]
-    return dict(
+    payload = dict(
         opening_range_high=price(max(row.bar[1] for row in five[:3]), 2),
         opening_range_low=price(min(row.bar[2] for row in five[:3]), 2),
         history=history, asof_ist=stamp(n), session_mean=price(signal.mean, 2),
@@ -215,32 +230,37 @@ def snapshot(signal: Signal, past: list[Bar], five: list[Frame], prior: list[Tra
         bias_asof_ist=stamp(k), trailing_1m=[[price(x) for x in bar] for bar in past[k:]],
         previous_closed=previous, source=signal.source, setup=signal.setup, chart_breaks=charts,
         candle_patterns=candle_patterns(past, signal.direction), entry_reference=price(ref),
-        stop=price(signal.stop), target_2r_reference=price(ref + 2*(ref-signal.stop)),
+        stop=price(signal.stop), target_2r_reference=price(target_from(signal, ref, D(0))),
         risk_at_close=points(risk), median_prior_14_ranges=points(noise),
         effective_stop_distance=points(effective), stop_inside_noise=effective < noise,
         already_down_25=net <= -25, daily_loss_room=points(DAILY_LOSS+net),
         daily_profit_room=points(DAILY_PROFIT-net))
+    if minimum_target > 0:
+        payload["minimum_target_points"] = points(minimum_target)
+        payload["target_reference"] = price(target_from(signal, ref, minimum_target))
+    return payload
 
 
-def replay(bars: list[Bar], five: list[Frame], approve: Callable[[dict], bool] | None = None) -> list[Trade]:
+def replay(bars: list[Bar], five: list[Frame], approve: Callable[[dict], bool] | None = None,
+           *, ema_buffer: D = EMA_BUFFER, minimum_target: D = MINIMUM_TARGET) -> list[Trade]:
     if len(bars) != 375 or len(five) != 75:
         raise ValueError("Expected a complete regular NIFTY session")
     trades = []
     net = D(0)
-    for signal in signals(bars, five):
+    for signal in signals(bars, five, ema_buffer=ema_buffer):
         n = signal.minute
         if trades:
             last = trades[-1].exit_ist
             if stamp(n) < last or (signal.source == "ema" and stamp(n) == last):
                 continue
-        if approve is not None and not approve(snapshot(signal, bars[:n], five[:n//5], trades)):
+        if approve is not None and not approve(snapshot(signal, bars[:n], five[:n//5], trades, minimum_target=minimum_target)):
             continue
         entry = bars[n-1][3]
         if signal.source == "breakout":
             entry = bars[n][0]
             if not signal.valid_breakout(entry):
                 continue
-        trade = settle(signal, entry, bars, net)
+        trade = settle(signal, entry, bars, net, minimum_target=minimum_target)
         trades.append(trade)
         net = trade.daily_points
         if len(trades) == MAX_ENTRIES or net <= -DAILY_LOSS or net >= DAILY_PROFIT:

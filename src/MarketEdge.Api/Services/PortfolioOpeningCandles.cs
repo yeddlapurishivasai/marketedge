@@ -5,7 +5,7 @@ namespace MarketEdge.Api.Services;
 
 public sealed partial class PortfolioService
 {
-    private static TimeZoneInfo ExchangeZone(string market) => TimeZoneInfo.FindSystemTimeZoneById(market switch
+    internal static TimeZoneInfo ExchangeZone(string market) => TimeZoneInfo.FindSystemTimeZoneById(market switch
     {
         "india" => "Asia/Kolkata",
         "us" => "America/New_York",

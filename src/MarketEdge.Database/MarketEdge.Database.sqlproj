@@ -50,6 +50,10 @@
       <Private>True</Private>
     </ArtifactReference>
   </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'ScalpingOnly'">
+    <Build Remove="**\*.sql" />
+    <Build Include="Schemas\portfolio.sql;Tables\portfolio\Core.sql;Tables\portfolio\Automation.sql;Tables\BrokerAccounts.sql;Tables\portfolio\Scalping.sql;Tables\portfolio\ScalpExecution.sql" />
+  </ItemGroup>
   <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'WatchlistLifecycleOnly'">
     <Build Remove="**\*.sql" />
     <Build Include="Tables\portfolio\WatchlistItems.sql;Tables\portfolio\WatchlistBudgetReservations.sql" />

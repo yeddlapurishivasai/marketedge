@@ -168,7 +168,7 @@ export function PortfolioAutomation({ id, market, disabled, run, online, refresh
             <input type="checkbox" name="autoStart" defaultChecked={s.autoStart} />Auto-start at market open
           </label>
           {india && <label className="portfolio-field portfolio-field-wide">
-            <span className="form-label">Read account · <Link to="/india/brokers">Broker login</Link></span>
+            <span className="form-label">Read account · <Link to="/india/brokers">Manage accounts</Link></span>
             <select name="account" className="form-input" defaultValue={s.accountId ?? ''} key={accounts ? 'loaded' : 'loading'}>
               <option value="">Choose an account</option>
               {accounts?.map(a => <option key={a.id} value={a.id} disabled={a.status !== 'connected' && a.id !== s.accountId}>
