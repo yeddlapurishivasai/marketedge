@@ -1,3 +1,4 @@
+using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -7,16 +8,29 @@ public sealed record WatchlistReconciliation(DateOnly TargetSession, int Revisio
 
 public sealed partial class PortfolioService
 {
+    // Count prior sessions, not elapsed weekdays: the tenth trading day is still eligible.
+    internal static IQueryable<PortfolioWatchItem> UnexpiredItems(MarketEdgeDbContext db, PaperPortfolio row,
+        DateOnly session, DateTimeOffset now)
+    {
+        var days = TradingSessions(db, now);
+        return db.Set<PortfolioWatchItem>().Where(i => i.PortfolioId == row.Id &&
+            (i.LastSession >= session || i.LastSession == null && days.Count(s =>
+                s.Market == row.Market && s.Date >= i.FirstSession && s.Date < session) < WatchlistSessions));
+    }
+
+    private IQueryable<PortfolioWatchItem> ActiveItems(PaperPortfolio row, DateOnly session, DateTimeOffset now) =>
+        UnexpiredItems(db, row, session, now).Where(i => i.Status == "active" && i.FirstSession <= session);
+
     public Task<WatchlistReconciliation> ReconcilePlanningWatchlistAsync(PortfolioActor actor, Guid id, CancellationToken ct,
         DateOnly? scheduledSession = null) =>
         MutateAsync<WatchlistReconciliation>(actor, id, "plan", async (row, now) =>
         {
             var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession, actor);
             // A manual preview during the tenth open session must not expire today's tradable item.
-            var effective = now < previous.Close ? previous.Date : upcoming[0].Date;
+            var effective = now < previous.Close ? previous.Date : upcoming.Date;
             var counts = await ReconcileWatchlistAsync(row, actor, effective, now, null, null, ct);
             if (counts.Expired + counts.Invalidated != 0) Bump(row);
-            return new(upcoming[0].Date, row.Revision, counts.Expired, counts.Invalidated);
+            return new(upcoming.Date, row.Revision, counts.Expired, counts.Invalidated);
         }, ct, interactiveWatchlist: scheduledSession is null);
 
     private sealed record CompletedClose(string Ticker, DateOnly Date, decimal Price);
@@ -41,7 +55,22 @@ public sealed partial class PortfolioService
         var items = await db.Set<PortfolioWatchItem>().Where(i => i.PortfolioId == row.Id && i.Status == "active")
             .OrderBy(i => i.Ticker).ThenBy(i => i.Id).ToArrayAsync(ct);
         if (items.Length == 0) return (0, 0);
-        var live = items.Where(i => i.FirstSession <= session && i.LastSession >= session).ToArray();
+        var unresolved = items.Where(i => i.LastSession == null && i.FirstSession <= session).ToArray();
+        if (unresolved.Length > 0)
+        {
+            var first = unresolved.Min(i => i.FirstSession);
+            var dates = await Openings(row, now).Where(s => s.Date >= first && s.Date <= session)
+                .OrderBy(s => s.Date).Select(s => s.Date).ToArrayAsync(ct);
+            foreach (var item in unresolved)
+            {
+                var start = Array.BinarySearch(dates, item.FirstSession);
+                if (start < 0) start = ~start;
+                if (start < dates.Length && dates[start] <= session) item.FirstSession = dates[start];
+                if (dates.Length - start >= WatchlistSessions)
+                    item.LastSession = dates[start + WatchlistSessions - 1];
+            }
+        }
+        var live = items.Where(i => i.FirstSession <= session && (i.LastSession == null || i.LastSession >= session)).ToArray();
         var symbols = live.Select(i => i.Ticker).Distinct().ToArray();
         var held = (await Positions(row).AsNoTracking().Where(p => p.Status == "open" && symbols.Contains(p.Ticker))
             .Select(p => p.Ticker).ToArrayAsync(ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -85,9 +114,9 @@ public sealed partial class PortfolioService
     private Task<List<CompletedClose>> CompletedClosesAsync<T>(PaperPortfolio row, IQueryable<T> bars, string[] tickers,
         DateOnly first, DateOnly through, DateTimeOffset now, CancellationToken ct) where T : Bar1DBase =>
         (from bar in bars.AsNoTracking()
-         join s in Calendar(row) on bar.BarDate equals s.Date
+         join s in Openings(row, now) on bar.BarDate equals s.Date
          where tickers.Contains(bar.Ticker) && bar.BarDate >= first && bar.BarDate <= through && bar.Close > 0
-             && s.VerifiedAt <= now && s.Close <= now
+             && s.Close <= now
          orderby bar.BarDate
          select new CompletedClose(bar.Ticker, bar.BarDate, bar.Close!.Value)).ToListAsync(ct);
 }

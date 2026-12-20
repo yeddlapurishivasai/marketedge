@@ -53,14 +53,15 @@ public sealed partial class PortfolioService
     }
 
     private async Task<TelegramPaperNotification> EnqueueTelegramSwingAsync(PaperPortfolio row, SwingRunResult result,
-        DateTimeOffset now, CancellationToken ct)
+        DateTimeOffset now, CancellationToken ct, bool worker = false)
     {
         var hasAction = result.Actions.Any(a => a.Kind is "entry" or "exit" or "stop_move");
         var atFinalCandle = result.WindowStart is { } window
-            && window >= await Calendar(row).Where(s => s.Date == result.Session)
+            && window >= await Openings(row, now).Where(s => s.Date == result.Session)
                 .Select(s => s.Close).SingleAsync(ct);
         if (!hasAction && !atFinalCandle) return new("deferred", false, []);
-        if (await TelegramDestinationAsync(row.Id, "swing", ct) is not { } route) return new("disabled", false, []);
+        var route = worker ? null : await TelegramDestinationAsync(row.Id, "swing", ct);
+        if (!worker && route == null) return new("disabled", false, []);
         // New fills, cash entries and stop changes are still pending in this same transaction.
         await db.SaveChangesAsync(ct);
         string text;
@@ -80,12 +81,13 @@ public sealed partial class PortfolioService
         var prefix = $"**[{(row.Market == "india" ? "India" : "US")} Swing]**\n\n";
         var parts = TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.OutboxLimit - prefix.Length,
             FormattableString.Invariant($"**Paper Swing {result.Session:yyyy-MM-dd}** | run {result.RunId:D}"));
+        if (worker) return await QueuePartsAsync(row, result.RunId, parts.Select(p => prefix + p).ToArray(), now, ct);
         var deliveries = new List<Guid>();
         for (var i = 0; i < parts.Count; i++)
         {
             var receipt = i == 0 ? result.RunId :
                 new Guid(Convert.FromHexString(Digest(FormattableString.Invariant($"telegram-swing-part/v1:{result.RunId:D}:{i}")))[..16]);
-            var delivery = AddDelivery(row, route, "swing", receipt, now, parts[i]);
+            var delivery = AddDelivery(row, route!, "swing", receipt, now, parts[i]);
             delivery.AvailableAt = now.AddMilliseconds(i);
             deliveries.Add(delivery.Id);
         }

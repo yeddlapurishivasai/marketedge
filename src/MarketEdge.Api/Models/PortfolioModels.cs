@@ -24,7 +24,10 @@ public sealed record PortfolioProfile(Guid PortfolioId, int Version, string Inst
 public sealed record PortfolioGrant(Guid PortfolioId, Guid PrincipalId, bool CanPlan, bool CanExecute,
     bool CanReadPositions = false, bool CanOpenPositions = false, bool CanClosePositions = false, bool CanUpdatePositions = false);
 public sealed record PortfolioExchangeSession(string Market, DateOnly Date, DateTimeOffset Open,
-    DateTimeOffset Close, string Source, DateTimeOffset VerifiedAt);
+    DateTimeOffset Close, string Source, DateTimeOffset VerifiedAt)
+{
+    public decimal? CandleClose { get; init; }
+}
 public sealed record PortfolioCashEntry(Guid Id, Guid PortfolioId, Guid RequestId, string Kind, decimal Amount,
     DateTimeOffset At, string? Note);
 public sealed record PortfolioActivity(Guid Id, Guid PortfolioId, Guid ActorId, string Kind, string Detail, DateTimeOffset At);
@@ -91,7 +94,7 @@ public sealed class PortfolioWatchItem
     public decimal Confidence { get; set; }
     public required string Reason { get; set; }
     public DateOnly FirstSession { get; set; }
-    public DateOnly LastSession { get; set; }
+    public DateOnly? LastSession { get; set; }
     public string Status { get; set; } = "active";
     public decimal Trigger { get; set; }
     public decimal MaxEntry { get; set; }

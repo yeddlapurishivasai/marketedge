@@ -12,6 +12,7 @@ public sealed partial class PortfolioService
 {
     private const int CandidateLimit = 150;
     private const int MaxWatchlist = 30;
+    private const int WatchlistSessions = 10;
     private const int CandidateTokenBudget = 18_000;
     private const int CandidateByteBudget = 350_000;
     private const int MaxPromptBytes = 500_000;
@@ -22,7 +23,7 @@ public sealed partial class PortfolioService
 
     private sealed record PlanningInput(
         PortfolioExchangeSession Previous, PortfolioExchangeSession Next, PortfolioProfile Profile,
-        SwingPortfolioContextResult Evidence, string MaterialKey, DateOnly LastSession,
+        SwingPortfolioContextResult Evidence, string MaterialKey, DateOnly? LastSession,
         PlanningShortlist Shortlist, DateTimeOffset ValidUntil)
     {
         // Keep run identity independent of the optimistic write fence. Store both in the
@@ -176,7 +177,7 @@ public sealed partial class PortfolioService
         return stop;
     }
 
-    private void StageWatchPick(PortfolioPlan plan, PortfolioPick pick, int rank, decimal stop, string setupKey, DateOnly last)
+    private void StageWatchPick(PortfolioPlan plan, PortfolioPick pick, int rank, decimal stop, string setupKey, DateOnly? last)
     {
         var item = new PortfolioWatchItem
         {
@@ -246,13 +247,12 @@ public sealed partial class PortfolioService
         return new(plan.Id, plan.TargetSession, tickers, false, row.Revision);
     }
 
-    private async Task<(PortfolioExchangeSession Previous, PortfolioExchangeSession[] Upcoming)> PlanningSessionsAsync(
+    private async Task<(PortfolioExchangeSession Previous, PortfolioExchangeSession Next)> PlanningSessionsAsync(
         PaperPortfolio row, DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession, PortfolioActor? caller = null)
     {
         if (row.Archived) throw Conflict("Portfolio is archived.");
         if (row.Strategy != "long_swing") throw Conflict("Watchlist planning is available only for Long Swing portfolios.");
-        var previous = await Calendar(row).Where(x => x.Open <= now && x.VerifiedAt <= now)
-            .OrderByDescending(x => x.Date).FirstOrDefaultAsync(ct) ?? throw Conflict("No exchange session is available.");
+        var previous = await LatestOpeningAsync(row, now, ct) ?? throw Conflict("Waiting for recent completed market data.");
         var isIntraday = now < previous.Close;
         if (scheduledSession is { } intended)
         {
@@ -260,17 +260,12 @@ public sealed partial class PortfolioService
             if (isIntraday || previous.Date != intended || intended != DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, exchange).DateTime))
                 throw Conflict("Scheduled watchlist planning requires the intended verified session to have closed today in its exchange timezone.");
         }
-        var current = isIntraday && scheduledSession is null && caller is { ScheduleJobId: null } chat
+        var current = isIntraday && scheduledSession is null && caller is { ScheduleJobId: null, Worker: null } chat
             && AzureSwingBinding.For(config, row)?.ChatPlanner == chat.PrincipalId;
-        var start = previous.Open;
-        var upcoming = await Calendar(row).Where(x => (current ? x.Open >= start : x.Open > now) && x.VerifiedAt <= now)
-            .OrderBy(x => x.Date).Take(10).ToArrayAsync(ct);
-        if (current && upcoming.Length > 0)
-            previous = await Calendar(row).Where(x => x.Close <= start && x.VerifiedAt <= now)
-                .OrderByDescending(x => x.Date).FirstOrDefaultAsync(ct) ?? throw Conflict("No verified prior completed session.");
-        if (upcoming.Length != 10 || upcoming[0].Open > now.AddDays(10) || previous.Close < now.AddDays(-10))
-            throw Conflict("Verified exchange calendar does not cover the planned watchlist lifetime.");
-        return (previous, upcoming);
+        if (!current) return (previous, NextReviewWindow(previous));
+        var prior = await Openings(row, now).Where(x => x.Close <= previous.Open)
+            .OrderByDescending(x => x.Date).FirstOrDefaultAsync(ct) ?? throw Conflict("No prior completed session.");
+        return (prior, previous);
     }
 
     private async Task<PlanningInput> PlanningInputAsync(PaperPortfolio row, SwingPortfolioContextService source,
@@ -281,19 +276,19 @@ public sealed partial class PortfolioService
         if (!evidence.Ready || string.IsNullOrEmpty(evidence.SourceDigest))
             throw Conflict($"Session data is not available ({string.Join(", ", evidence.Blockers)}).");
         var profile = await ReadProfileAsync(row, ct);
-        var blocked = await BlockedPlanningTickersAsync(row, evidence, upcoming[0].Date, ct);
+        var blocked = await BlockedPlanningTickersAsync(row, evidence, upcoming.Date, ct);
         var eligible = evidence with { Candidates = evidence.Candidates.Where(c => !blocked.Contains(c.Ticker)).ToArray() };
         var shortlist = budgeted ? BuildScreenUniverse(eligible) : BuildPlanningShortlist(eligible);
         var materialKey = Digest(JsonSerializer.Serialize(new
         {
-            row.Id, row.Market, profile.Version, AsOf = previous.Date, Target = upcoming[0].Date,
-            upcoming[0].Open, upcoming[0].Close, LastSession = upcoming[^1].Date,
+            row.Id, row.Market, profile.Version, AsOf = previous.Date, Target = upcoming.Date, Lifetime = WatchlistSessions,
             // Publishing a selection excludes it from further planning. This must not change
             // the material key used for concurrent publication replay; revision fences state.
             evidence.SourceDigest, Candidates = evidence.Candidates
         }, PlanningJson));
-        var deadline = now >= upcoming[0].Open ? upcoming[0].Close : evidence.IsIntraday ? previous.Close : upcoming[0].Open;
-        return new PlanningInput(previous, upcoming[0], profile, evidence, materialKey, upcoming[^1].Date, shortlist, deadline);
+        var deadline = evidence.IsIntraday ? previous.Close
+            : upcoming.VerifiedAt == default ? previous.Close.AddDays(10) : upcoming.Close;
+        return new PlanningInput(previous, upcoming, profile, evidence, materialKey, null, shortlist, deadline);
     }
 
     private static Dictionary<string, SwingPortfolioCandidate> CandidateSet(SwingPortfolioContextResult input) =>
@@ -334,7 +329,7 @@ public sealed partial class PortfolioService
         var blocked = (await Positions(row).AsNoTracking().Where(x => x.Status == "open").Select(x => x.Ticker)
             .ToArrayAsync(ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var items = db.Set<PortfolioWatchItem>().AsNoTracking().Where(x => x.PortfolioId == row.Id);
-        blocked.UnionWith(await items.Where(x => x.Status == "active" || x.Status == "removed" && x.LastSession >= target)
+        blocked.UnionWith(await UnexpiredItems(db, row, target, clock.GetUtcNow()).Where(x => x.Status == "active" || x.Status == "removed")
             .Select(x => x.Ticker).ToArrayAsync(ct));
         var setupKeys = evidence.Candidates.Select(SetupKey).Distinct().ToArray();
         if (setupKeys.Length != 0)

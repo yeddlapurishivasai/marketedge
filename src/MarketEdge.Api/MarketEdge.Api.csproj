@@ -29,7 +29,7 @@
     <None Include="$(SpaRoot)**" Exclude="$(SpaRoot)node_modules\**" />
   </ItemGroup>
 
-  <Target Name="PublishSpa" AfterTargets="ComputeFilesToPublish">
+  <Target Name="PublishSpa" AfterTargets="ComputeFilesToPublish" Condition="'$(PortfolioWorker)' != 'true'">
     <Exec WorkingDirectory="$(SpaRoot)" Command="npm install" Condition="'$(SkipNpmInstall)' != 'true'" />
     <Exec WorkingDirectory="$(SpaRoot)" Command="npm run build" />
     <ItemGroup>

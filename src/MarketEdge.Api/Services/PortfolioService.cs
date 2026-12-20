@@ -12,7 +12,10 @@ public sealed class PortfolioError(int status, string message) : Exception(messa
 }
 
 public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId, Guid? ScheduleJobId = null,
-    Guid? WatchlistRunId = null, int? NativeScheduleVersion = null);
+    Guid? WatchlistRunId = null, int? NativeScheduleVersion = null)
+{
+    internal WorkerClaim? Worker { get; init; }
+}
 
 public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvider clock, IConfiguration? config = null)
 {
@@ -46,10 +49,10 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             CreatedAt = now, Strategy = strategy, MaxPositionAllocationPct = maxPositionAllocationPct
         };
         // Keep the legacy non-null database column populated without exposing scheduling in MarketEdge.
-        var profile = Profile(row.Id, 1, request.Instructions, request.ModelAlias, new TimeOnly(19, 0), now);
+        var profile = Profile(row.Id, 1, request.Instructions, request.ModelAlias ?? "Unconfigured", new TimeOnly(19, 0), now);
         db.AddRange(row, profile);
         Ledger(row, Guid.NewGuid(), "opening", request.Capital, null, now);
-        Event(row, owner, "created", "Claw portfolio created.", now);
+        Event(row, owner, "created", "Paper portfolio created.", now);
         await db.SaveChangesAsync(ct);
         return await SummaryAsync(row, ct);
     }
@@ -59,19 +62,21 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         var row = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
         var positions = await Positions(row).AsNoTracking().OrderBy(x => x.Status == "open" ? 0 : 1)
             .ThenByDescending(x => x.OpenedAt).Take(500).ToListAsync(ct);
+        var now = clock.GetUtcNow();
+        var verified = Openings(row, now);
         return new
         {
             Portfolio = await SummaryAsync(row, ct),
             WatchlistPlan = await db.Set<PortfolioPlan>().AsNoTracking()
                 .Where(plan => plan.PortfolioId == id && plan.Active)
-                .Select(plan => new { plan.TargetSession, PublishedAt = plan.At }).SingleOrDefaultAsync(ct),
+                .Select(plan => new
+                {
+                    TargetSession = verified.Where(s => s.Date >= plan.TargetSession).Min(s => (DateOnly?)s.Date),
+                    PublishedAt = plan.At
+                }).SingleOrDefaultAsync(ct),
             Positions = positions,
             PositionTheses = await PositionThesesAsync(row, positions, ct),
             Watchlist = await WatchlistAsync(row, ct),
-            Activity = await db.Set<PortfolioActivity>().AsNoTracking().Where(x => x.PortfolioId == id)
-                .OrderByDescending(x => x.At).Take(100).ToListAsync(ct),
-            Ledger = await db.Set<PortfolioCashEntry>().AsNoTracking().Where(x => x.PortfolioId == id)
-                .OrderByDescending(x => x.At).Take(100).ToListAsync(ct),
             Commands = await db.Set<PortfolioCommand>().AsNoTracking().Where(x => x.PortfolioId == id)
                 .OrderBy(x => x.Status == "pending" ? 0 : 1).ThenByDescending(x => x.At).Take(100).ToListAsync(ct)
         };
@@ -87,7 +92,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             row.Name = Text(request.Name, 120, "Name");
             row.MaxPositionAllocationPct = maxPositionAllocationPct;
             var previous = await ReadProfileAsync(row, ct);
-            var profile = Profile(id, row.ProfileVersion + 1, request.Instructions, request.ModelAlias, previous.NightlyTime, now);
+            var profile = Profile(id, row.ProfileVersion + 1, request.Instructions, request.ModelAlias ?? previous.ModelAlias, previous.NightlyTime, now);
             if (previous.Instructions != profile.Instructions || previous.ModelAlias != profile.ModelAlias)
             {
                 row.ProfileVersion = profile.Version;
@@ -245,6 +250,8 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         var row = await db.Set<PaperPortfolio>()
             .FromSqlInterpolated($"SELECT * FROM [portfolio].[Portfolios] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {id} AND [TenantId] = {actor.TenantId}")
             .SingleOrDefaultAsync(ct) ?? throw Missing();
+        // Claim and commit may share a DbContext across network I/O. Read the locked revision, not the tracked copy.
+        if (actor.Worker != null) await db.Entry(row).ReloadAsync(ct);
         await AuthorizeAsync(row, actor, capability, ct, interactiveWatchlist);
         if (row.Archived) throw Conflict("Portfolio is archived.");
         var result = await action(row, clock.GetUtcNow());
@@ -259,6 +266,11 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         bool interactiveWatchlist = false)
     {
         if (row.TenantId != actor.TenantId) throw Missing();
+        if (actor.Worker is { } claim)
+        {
+            await CheckWorkerAsync(row, actor, claim, capability, ct);
+            return;
+        }
         if (capability is null)
         {
             if (row.OwnerId != actor.PrincipalId) throw Missing();
@@ -337,8 +349,11 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             .ToDictionaryAsync(t => t.FilledPositionId!.Value, SelectionDetails, ct);
     }
 
-    private async Task<object> WatchlistAsync(PaperPortfolio row, CancellationToken ct) =>
-        await (from item in db.Set<PortfolioWatchItem>().AsNoTracking()
+    private async Task<object> WatchlistAsync(PaperPortfolio row, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var verified = Openings(row, now);
+        return await (from item in db.Set<PortfolioWatchItem>().AsNoTracking()
                join plan in db.Set<PortfolioPlan>().AsNoTracking().Where(p => p.Active) on item.PortfolioId equals plan.PortfolioId
                join t in db.Set<SwingEntryThesis>() on new { item.PortfolioId, item.PlanId, item.Ticker, WatchItemId = item.Id }
                    equals new { t.PortfolioId, t.PlanId, t.Ticker, t.WatchItemId } into theses
@@ -349,14 +364,22 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
                    item.PlanId == plan.Id descending, item.FirstSession, item.Ticker
                select new
                {
-                   item.Id, item.Ticker, item.Rank, item.Confidence, item.Reason, plan.TargetSession,
-                   item.FirstSession, item.LastSession, item.Status, item.Trigger, item.MaxEntry, item.Stop, item.MaxQuantity,
-                   item.ReviewState, item.ReviewPriority, item.ReviewedForSession, item.ReviewedAt, item.ReviewReason,
+                   item.Id, item.Ticker, item.Rank, item.Confidence, item.Reason,
+                   TargetSession = verified.Where(s => s.Date >= plan.TargetSession).Min(s => (DateOnly?)s.Date),
+                   FirstSession = item.LastSession != null ? item.FirstSession
+                       : verified.Where(s => s.Date >= item.FirstSession).Min(s => (DateOnly?)s.Date),
+                   LastSession = item.LastSession ?? verified.Where(s => s.Date >= item.FirstSession)
+                       .OrderBy(s => s.Date).Skip(WatchlistSessions - 1).Select(s => (DateOnly?)s.Date).FirstOrDefault(),
+                   item.Status, item.Trigger, item.MaxEntry, item.Stop, item.MaxQuantity,
+                   item.ReviewState, item.ReviewPriority,
+                   ReviewedForSession = verified.Where(s => s.Date >= item.ReviewedForSession).Min(s => (DateOnly?)s.Date),
+                   item.ReviewedAt, item.ReviewReason,
                    EntryThesis = thesis == null ? null : new PortfolioEntryThesis(thesis.Setup, thesis.Confirmation,
                        thesis.Invalidation, thesis.PriorityRationale),
                    Replacement = item.PlanId != plan.Id || thesis == null || thesis.ReplacementPositionId == null ? null :
                        new PortfolioReplacement(thesis.ReplacementPositionId.Value, thesis.ReplacementReason!)
                }).ToListAsync(ct);
+    }
 
     private async Task ResolveCommandsAsync(PaperPortfolio row, Guid positionId, string status, CancellationToken ct)
     {

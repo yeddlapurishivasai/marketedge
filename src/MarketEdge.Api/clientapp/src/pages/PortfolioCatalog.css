@@ -1,0 +1,20 @@
+.portfolio-catalog { width: min(100%, 960px); margin: 0 auto; padding: 28px 20px; overflow-wrap: anywhere; }
+.portfolio-catalog h2 { font-size: 1.15rem; }
+.portfolio-catalog p { color: var(--text-secondary); font-size: .9rem; line-height: 1.55; margin: 8px 0; }
+.portfolio-catalog [role="alert"] { padding: 12px; border-left: 3px solid var(--danger); color: var(--text); background: var(--danger-bg); }
+.portfolio-catalog section { margin: 16px 0; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.catalog-row, .catalog-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.catalog-row { justify-content: space-between; }
+.catalog-entry { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
+.catalog-entry p { font-size: .82rem; margin: 4px 0 0; }
+.portfolio-catalog form { background: var(--bg); padding: 16px; border-radius: var(--radius); margin-top: 16px; }
+.portfolio-catalog fieldset { display: grid; gap: 16px; min-width: 0; border: none; padding: 0; }
+.portfolio-catalog legend { margin-bottom: 12px; font-weight: 600; }
+.portfolio-catalog label { font-size: .85rem; font-weight: 600; display: grid; gap: 6px; min-width: 0; }
+.portfolio-catalog .form-input { min-width: 0; }
+.portfolio-catalog summary { cursor: pointer; font-size: .9rem; }
+.catalog-grid { display: grid; align-items: end; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+@media (max-width: 600px) {
+  .portfolio-catalog, .portfolio-catalog section, .portfolio-catalog form { padding: 12px; }
+  .portfolio-catalog .btn { white-space: normal; }
+}

@@ -16,7 +16,81 @@ most of them with **no arguments**. Override any parameter to target a different
 | Storage Queue | `stage-analysis-jobs` |
 | App Service Plan | `market-edge-dr-asp-01` |
 | API App Service | `market-edge-dr-api-01` (also serves the React UI) |
-| Worker App Service | `market-edge-dr-worker-01` |
+| Python worker App Service | `market-edge-dr-worker-01` |
+| Portfolio worker App Service | `market-edge-dr-portfolio-worker-01` |
+
+## Paper portfolio worker
+
+The portfolio worker has its own Linux Web App on `market-edge-dr-asp-01`,
+alongside the API and Python worker. New Linux Web Apps no longer offer the
+.NET 8 stack, so the app uses the .NET 10 host with a **self-contained .NET 8
+linux-x64 package**. Do not force major runtime roll-forward. Rebuild and redeploy
+for runtime patches. No Claw or API callback is required.
+
+1. Stop old Claw cron jobs, agents, portfolio lane workers and Telegram listeners.
+   Back up the database and existing ASP.NET Data Protection key ring. Do not
+   delete portfolio history, bindings or old key material. For a fresh database
+   use the full project. For an existing up-to-date portfolio schema, build the
+   additive package with `.\deploy\build-portfolio-schema.ps1 -Azure` (omit
+   `-Azure` for local SQL Server). Generate a `sqlpackage /Action:DeployReport`
+   and `/Action:Script` against the intended database using the printed DACPAC.
+   A new automation installation adds nine portfolio tables and their indexes
+   and constraints. For the forced-review upgrade from the `stopped` release,
+   use the scoped automation package with `DropObjectsNotInSource=False`,
+   `DropConstraintsNotInSource=True`, `AllowTableRecreation=False` and
+   `IncludeTransactionalScripts=True`. Verify the only dropped constraint is
+   the old `(PortfolioId, Kind, Session, CandleEnd)` unique key on `WorkerJobs`.
+   Expect `Attempt` defaulting to zero, the new attempt check and unique key,
+   and the one-active-review index. Leaving the old key blocks all reruns.
+   Deploy SQL, the attempt-aware worker, then API/UI, in that order. Review
+   before `/Action:Publish`; reject unrelated changes, data loss, pre/post scripts
+   or table rebuilding. Do not publish the baseline package. Repeat the report
+   after deployment.
+2. Mount the same **private, encrypted-at-rest**, persistent read/write directory
+   into the API and portfolio worker only. Set `Portfolios__KeyDirectory` on both
+   to the absolute mounted path. Copy the existing ring securely first, preserving
+   former key protection and access to old certificates. Both hosts use the
+   application name `MarketEdge.Brokers`. For certificate-wrapped keys also set
+   `Portfolios__KeyCertificateThumbprint` and provision the certificate and
+   private key to both hosts. Verify old logins decrypt before starting work.
+   The API and worker protect broker, model and bot material separately; no
+   credentials are sent to Claw or the Python worker.
+3. Enable Microsoft sign-in on the API with a specific Entra tenant. Configure
+   `ConnectionStrings__MarketEdge`, `Portfolios__Enabled` and
+   `Portfolios__AllowYahooFills` consistently in the API and worker using secure
+   App Service settings. Yahoo must be enabled for US prices and optional India
+   fallback. Grant only required SQL read/write and market context permissions,
+   not DDL. Keep the worker disabled until the API and database are ready.
+   The `dr` API and portfolio worker use separate system-assigned identities
+   with `Authentication=Active Directory Managed Identity` and share the
+   `portfolio-keys` Azure Files share on `marketedgedrkeys01` at
+   `/mounts/portfolioring`. For Azure SQL, use `CREATE USER ... FROM EXTERNAL
+   PROVIDER` or the managed identity's **client ID**, not its object ID, when
+   supplying a binary service principal SID. Do not reuse the Python SQL login.
+   Publish the nullable `portfolio.WatchlistItems.LastSession` change before
+   deploying either host. Keep existing expiry dates. Publish `portfolio.OpeningCandles`
+   from the automation DACPAC. Grant SELECT to the API and SELECT, INSERT to
+   the worker on that table. Neither host needs the legacy exchange calendar
+   table or import procedure. Allow outbound HTTPS to
+   `query1.finance.yahoo.com`. The worker verifies the first completed five-minute
+   candle of `^NSEI` or `^GSPC` once per market, not per portfolio. It checks
+   recent opens on startup without replaying trades. Deploy the worker first
+   and verify positive candle prices for both markets before switching the API.
+4. Deploy the API normally. `.\deploy\deploy-portfolio-worker.ps1` publishes
+   only the portfolio worker (`-BuildOnly` just packages it). The script sets
+   Always On and the startup command, then verifies the service identity via
+   `GET /`. A new app can be deployed without a SQL connection or mounted keys
+   in standby: `Portfolios__Enabled=false`, `/` reports `enabled: false`, and
+   `/health` returns **503 disabled** by design. When the schema, API, SQL access
+   and shared keys are ready, set `Portfolios__Enabled=true` on the worker.
+   Confirm `/health` returns **200** and the SQL heartbeat advances. Deployment
+   does not change this flag or copy API credentials.
+5. Configure the [shared bot and topics](../docs/telegram-paper-portfolios.md)
+   and [portfolio settings](../docs/unattended-paper-schedule.md) explicitly.
+   No private legacy bot is copied to the shared library. Verify one paper
+   portfolio first. For rollback stop the new worker **before** changing the
+   API or re-enabling any older scheduler. Preserve jobs, receipts and outbox
+   history to avoid duplicate sends or paid reviews.
 
 ## Prerequisites
 
@@ -52,7 +126,7 @@ az sql db create --resource-group market-edge-dr-rg-01 `
 # 3. Publish the dacpac + seed data
 .\deploy\deploy-database.ps1 -SeedData
 
-# 4. Publish API + UI + Worker + Claw
+# 4. Publish API + UI and both workers
 .\deploy\deploy-apps.ps1
 ```
 
@@ -65,7 +139,7 @@ az sql db create --resource-group market-edge-dr-rg-01 `
 ### C. Full end-to-end in one command
 
 ```powershell
-# Database (schema + seed) → app settings → API → Worker
+# Database (schema + seed) → app settings → API → both workers
 .\deploy\deploy-all.ps1 -SeedData
 ```
 
@@ -308,36 +382,33 @@ Typical "fresh database" flow:
 > The Azure SQL **database resource** must exist for `sqlpackage` to publish into it. If you
 > deleted it, recreate the empty DB first (see *Infrastructure setup*) before publishing.
 
-### 3. Publish API + UI + Worker + Claw — `deploy-apps.ps1`
+### 3. Publish API + UI and both workers — `deploy-apps.ps1`
 
 Publishes application code only (no database). The API publish builds the React frontend and
-bundles it into `wwwroot`, so this single script covers **API + UI + Worker**. It then runs
-`deploy-claw.ps1` to build the Claw gateway image (Docker Desktop, Linux containers), push it to
-`marketedgeclawacr01` and roll `market-edge-claw-01` to the new digest.
+bundles it into `wwwroot`. The Python worker and .NET portfolio worker are deployed
+independently. Claw is not part of this flow. Use `-PortfolioWorkerAppName` to
+override the portfolio Web App and `-SkipPortfolioWorker` to omit it.
 
 ```powershell
-# Publish API (with UI), Worker and Claw gateway
+# Publish API (with UI), Python worker and portfolio worker
 .\deploy\deploy-apps.ps1
 
-# Only the worker / only the API / skip the Claw image build
-.\deploy\deploy-apps.ps1 -SkipApi -SkipClaw
-.\deploy\deploy-apps.ps1 -SkipWorker -SkipClaw
-.\deploy\deploy-apps.ps1 -SkipClaw
-
-# Only the Claw gateway (or redeploy/roll back an already-pushed digest)
-.\deploy\deploy-claw.ps1
-.\deploy\deploy-claw.ps1 -ImageDigest sha256:<64 hex>
+# Only the portfolio worker / only the Python worker / only the API
+.\deploy\deploy-apps.ps1 -SkipApi -SkipWorker
+.\deploy\deploy-apps.ps1 -SkipApi -SkipPortfolioWorker
+.\deploy\deploy-apps.ps1 -SkipWorker -SkipPortfolioWorker
 
 # First-time deploy: also (re)apply app settings, then publish
 .\deploy\deploy-apps.ps1 -Configure -SqlUser sqladmin
 ```
 
-App settings/connection strings are **not** changed unless you pass `-Configure`
-(only needed on first deploy or when settings change).
+API and Python worker connection settings are **not** changed unless you pass `-Configure`.
+Configure the [portfolio worker](#paper-portfolio-worker) separately.
 This preserves existing Azure AI Foundry endpoint, model, key and broker settings.
 For an existing environment with schema changes, publish the dacpac first and
-then run `deploy-apps.ps1` without `-Configure`; `deploy-all.ps1` always reapplies
-the base connection settings.
+then run `deploy-apps.ps1` without `-Configure`. `deploy-all.ps1` reapplies the
+base settings but preserves an existing managed-identity API SQL connection.
+Change that connection explicitly if moving the API to another SQL server.
 
 The database script explicitly selects the SQL SDK's .NET Core build path and
 `netstandard2.1` target, including on Windows. App packages use unique temporary
@@ -358,9 +429,10 @@ signed-in user, not by the worker.
 |--------|---------|
 | `deploy-api.ps1` | Build + publish only the .NET API (incl. React UI). |
 | `deploy-worker.ps1` | Package + publish only the Python worker. |
+| `deploy-portfolio-worker.ps1` | Package and publish only the .NET portfolio worker, then check startup. |
 | `deploy-claw.ps1` | Build the replica-local Claw gateway image, push to ACR, roll `market-edge-claw-01` to the digest. Only the image changes; re-pair the owner dashboard afterwards. |
 | `configure-apps.ps1` | Set connection strings + app settings for API and Worker. |
-| `deploy-all.ps1` | End-to-end: database → settings → API → Worker (use `-Skip*` flags). |
+| `deploy-all.ps1` | End-to-end: database → settings → API → both workers (use `-Skip*` flags). |
 
 ```powershell
 # Everything in one shot (prompts for SQL password)
@@ -435,6 +507,13 @@ az webapp create --resource-group $RG --plan market-edge-dr-asp-01 `
     --name market-edge-dr-api-01 --runtime "DOTNETCORE:8.0"
 az webapp create --resource-group $RG --plan market-edge-dr-asp-01 `
     --name market-edge-dr-worker-01 --runtime "PYTHON:3.12"
+
+# Only when provisioning a new portfolio worker; reuse the existing plan.
+az webapp create --resource-group $RG --plan market-edge-dr-asp-01 `
+    --name market-edge-dr-portfolio-worker-01 --runtime "DOTNETCORE:10.0" `
+    --https-only true --basic-auth Disabled --startup-file "dotnet MarketEdge.Portfolios.Worker.dll"
+az webapp config appsettings set --resource-group $RG --name market-edge-dr-portfolio-worker-01 `
+    --settings Portfolios__Enabled=false SCM_DO_BUILD_DURING_DEPLOYMENT=false --output none
 ```
 
 ---

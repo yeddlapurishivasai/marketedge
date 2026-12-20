@@ -1,4 +1,36 @@
-# Telegram for Claw paper portfolios
+# Telegram for paper portfolios
+
+Open **Telegram** from either market. A single bot serves the configured tenant.
+Any signed-in user in that tenant can replace its write-only token or manage
+shared destinations. Add the bot to a private forum supergroup with permission
+to post. Enter a destination label and paste a non-General topic link, for example
+`https://t.me/c/1234567890/42`. Send the test and confirm it in the intended
+topic before saving. Names alone cannot address private groups. Repeat for
+additional topics. Replacing the bot requires re-verifying topics.
+
+**Telegram** and **Portfolio Settings** look up the saved bot's display name,
+@username and ID, and the actual Telegram group title alongside each saved
+destination label and topic number. These read-only lookups (`getMe` and
+`getChat`) never post messages or reveal the token. Use **Refresh** on the
+Telegram page to pick up a rename. If a lookup fails, saved destinations and
+their IDs remain available; the lookup does not change where messages go.
+
+In each **Paper Portfolio → Settings**, select any number of verified topics
+or none. Everyone able to read those topics can see the portfolio messages.
+Shared destination edits apply to future messages for **all** subscribers.
+Messages already queued are never redirected to changed destinations.
+
+The portfolio worker posts directly to Telegram, without Claw, inbound commands
+or a listener. Each destination gets the same formatted watchlist summary,
+trade and stop changes, and a digest when the closing candle has no action.
+Quiet intraday candles send nothing. Delivery is tracked separately per topic
+and part. An unconfirmed send is not automatically repeated; do not rerun a
+review or trade to recover it. A failure does not undo recorded activity.
+
+## Historical Claw integration (retired)
+
+The examples below document the original message format and the old integration.
+The linking, listener, skill and gateway setup instructions no longer apply.
 
 Use one bot in a private, **forum-enabled supergroup**, with separate topics such as *India Swing* and *US Swing*. A topic selects a portfolio; it is **not** an access boundary for group members who can read posts. Only the linked owner's numeric Telegram user ID may initiate a conversation or confirm a paid preview.
 

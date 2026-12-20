@@ -58,10 +58,6 @@ public sealed partial class PortfoliosController(PortfolioService service, IConf
     public Task<SimulatedPositionResult> CloseSimulated(Guid id, Guid positionId, CloseSimulatedPositionRequest request, CancellationToken ct) =>
         service.OwnerCloseSimulatedAsync(Owner(), id, positionId, request, ct);
 
-    [HttpPut("{id:guid}/grants/{principalId:guid}")]
-    public async Task<IActionResult> Grant(Guid id, Guid principalId, PortfolioGrantRequest request, CancellationToken ct)
-    { await service.SetGrantAsync(Owner(), id, principalId, request, ct); return NoContent(); }
-
     private PortfolioActor Owner()
     {
         PortfolioIdentity.RequireFeature(config);
@@ -105,7 +101,7 @@ public static class PortfolioIdentity
 
     public static void RequireFeature(IConfiguration config)
     {
-        if (!config.GetValue<bool>("Portfolios:Enabled")) throw new PortfolioError(404, "Claw Portfolios are not enabled.");
+        if (!config.GetValue<bool>("Portfolios:Enabled")) throw new PortfolioError(404, "Paper portfolios are not enabled.");
     }
 }
 

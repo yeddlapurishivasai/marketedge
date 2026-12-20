@@ -48,7 +48,8 @@ public sealed partial class PortfolioService
             }).ToArray();
             await CheckPreviewFenceAsync(row, input, plan, ct);
             var proposal = new WatchlistProposal(Guid.NewGuid(), id, plan.Id, actor.PrincipalId, snapshot, requestHash,
-                input.MaterialKey, row.Revision, input.Evidence.IsIntraday, input.Next.Date, input.LastSession,
+                input.MaterialKey, row.Revision, input.Evidence.IsIntraday, input.Next.Date,
+                input.LastSession ?? throw Conflict("A fixed expiry is required for a saved preview."),
                 input.ValidUntil, now, JsonSerializer.Serialize(saved, PlanningJson));
             db.Add(proposal);
             Event(row, actor, "watchlist_preview_saved", $"Unpublished proposal {proposal.Id:D}: {saved.Length} picks for {input.Next.Date:yyyy-MM-dd}.", now);
@@ -85,8 +86,7 @@ public sealed partial class PortfolioService
                     await approvals.CountAsync(p => p.Revision > proposal.BaseRevision && p.Revision <= row.Revision, ct))
                 throw Conflict("Portfolio, calendar or evidence has changed since this proposal was saved.");
 
-            var active = await db.Set<PortfolioWatchItem>().AsNoTracking().Where(i => i.PortfolioId == id && i.Status == "active"
-                && i.FirstSession <= input.Next.Date && i.LastSession >= input.Next.Date)
+            var active = await ActiveItems(row, input.Next.Date, now).AsNoTracking()
                 .OrderBy(i => i.Rank).ThenByDescending(i => i.PlanId == plan.Id).ThenBy(i => i.FirstSession)
                 .ThenBy(i => i.Ticker).ToArrayAsync(ct);
             var waiting = active.ToDictionary(i => i.Ticker, StringComparer.Ordinal);
@@ -102,7 +102,7 @@ public sealed partial class PortfolioService
             var holdings = await PlanningHoldingsAsync(row, input.Previous, now, ct);
             var openCount = await SwingPositions(row).CountAsync(p => p.Status == "open", ct);
             var summary = await SummaryAsync(row, ct);
-            var completed = await Calendar(row).Where(s => s.Close <= now && s.VerifiedAt <= now)
+            var completed = await Openings(row, now).Where(s => s.Close <= now)
                 .OrderByDescending(s => s.Date).Select(s => (DateOnly?)s.Date).FirstOrDefaultAsync(ct);
             var rank = lastRank;
             foreach (var s in selected)

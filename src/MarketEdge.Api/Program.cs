@@ -5,7 +5,6 @@ using MarketEdge.Api.Observability;
 using MarketEdge.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
-using Microsoft.AspNetCore.DataProtection;
 using MarketEdge.Api.Controllers;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -50,21 +49,9 @@ builder.Services.AddScoped<IAiInvestmentAnalysisRunner, AiInvestmentAnalysisRunn
 builder.Services.AddScoped<IBreakoutsService, BreakoutsService>();
 builder.Services.AddScoped<IMarketRegimeService, MarketRegimeService>();
 builder.Services.AddScoped<SwingShadowReadinessService>();
-builder.Services.AddScoped<SwingPortfolioContextService>();
-builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddScoped<PortfolioService>();
-builder.Services.AddHttpClient<IOfficialExchangeCalendar, OfficialExchangeCalendar>(client => {
-    client.Timeout = TimeSpan.FromSeconds(30);
-    client.MaxResponseContentBufferSize = 2 * 1024 * 1024;
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("MarketEdge-Calendar/1.0");
-}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
-builder.Services.AddScoped<TelegramSettingsService>();
-builder.Services.AddSingleton<TelegramTokenCipher>();
-builder.Services.AddSingleton<ITelegramTopicTestSender, TelegramTopicTestSender>();
+builder.Services.AddPortfolioRuntime(builder.Configuration);
+builder.Services.AddSingleton(new TelegramIdentityReader(TelegramTopicTestSender.Client));
 builder.Services.AddScoped<PortfolioExceptionFilter>();
-builder.Services.AddDataProtection().SetApplicationName("MarketEdge.Brokers");
-builder.Services.AddScoped<BrokerSessions>();
-builder.Services.AddScoped<BrokerCandles>();
 builder.Services.AddScoped<BrokerExceptionFilter>();
 builder.Services.AddHttpClient<BrokerLoginClient>(client =>
 {
@@ -75,23 +62,6 @@ builder.Services.AddHttpClient<BrokerLoginClient>(client =>
     AllowAutoRedirect = false, UseCookies = false,
     AutomaticDecompression = System.Net.DecompressionMethods.All
 }).RemoveAllLoggers();
-builder.Services.AddSingleton<SahiCandleClient>();
-builder.Services.AddHttpClient(nameof(SahiCandleClient), client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(15);
-    client.MaxResponseContentBufferSize = 48 * 1024 * 1024;
-}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
-{
-    AllowAutoRedirect = false, UseCookies = false,
-    AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
-}).RemoveAllLoggers();
-builder.Services.AddKiteSwingCandleClient();
-builder.Services.AddHttpClient<IManualYahooCandle, ManualYahooCandle>(c => {
-    c.Timeout = TimeSpan.FromSeconds(8);
-    c.MaxResponseContentBufferSize = 128 * 1024;
-    c.DefaultRequestHeaders.UserAgent.ParseAdd("MarketEdge-Paper/1.0");
-}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
-    .RemoveAllLoggers();
 builder.Services.AddHostedService<ScannerScheduleService>();
 builder.Services.AddHostedService<FundamentalsScheduleService>();
 builder.Services.AddHostedService<Stage2ScheduleService>();
@@ -101,7 +71,7 @@ builder.Services.AddHostedService<AiAnalysisBatchProcessor>();
 builder.Services.AddHostedService<AiAnalysisScheduleService>();
 
 // API
-builder.Services.AddControllers();
+builder.Services.AddControllers(options => options.Conventions.Add(new PaperPortfolioRoutes()));
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {

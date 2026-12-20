@@ -146,7 +146,7 @@ public sealed partial class PortfolioService
         var today = LocalDay(now);
         var from = todayOnly ? today : today.AddDays(-62);
         var through = todayOnly ? today : today.AddDays(62);
-        var sessions = await Calendar(row).Where(s => s.Date >= from && s.Date <= through && s.VerifiedAt <= now)
+        var sessions = await Openings(row, now).Where(s => s.Date >= from && s.Date <= through)
             .OrderBy(s => s.Date).ToListAsync(ct);
         var results = new List<SwingOpportunity>();
         var fixedClock = WatchlistClockIst(row) != null;

@@ -2,36 +2,38 @@
 
 ## Telegram and unattended Swing runs
 
-Open a Long Swing portfolio's **Settings** tab. Telegram starts disabled:
-configure the shared bot in the masked token field, link your account in a
-private bot chat, and verify that portfolio's forum topic. Use distinct India
-and US topics. Other group members may be able to read topic posts. A queued
-test is not a delivery confirmation. **Check test status** reuses the same
-request without sending a second message; the last successful delivery can be
-from any notification, not just the test.
+Open a Long Swing portfolio's **Settings** tab to choose a shared model, budget
+and optional Telegram topics. Daily checks and nightly reviews are independent.
+The portfolio worker confirms trading with the first completed five-minute
+NIFTY 50 or S&P 500 candle. Watchlist reviews need no future exchange dates.
+See [paper schedules](../../../docs/unattended-paper-schedule.md).
 
-The unattended schedule is a separate opt-in. It requires a running Claw host,
-the appropriate grants, and verified market data. Settings shows the next
-verified window, the latest missed opportunity (if applicable), and up to 20
-claimed attempts, including while the schedule is disabled. A window is not a
-promise of execution; check the listed blockers. Watchlist previews are
-unpublished; the active watchlist and Activity reflect committed publication
-and additions, not chat output.
+Run the frontend mocks with `node --test tests\portfolios.test.mjs tests\portfolioCatalog.test.mjs`.
 
-Run the frontend mocks with `node --test tests\portfolioOperations.test.mjs`.
+## Paper Portfolios
 
-## Claw Portfolios
-
-Choose **India** or **United States** on the home page, then open **Claw Portfolios**
+Choose **India** or **United States** on the home page, then open **Paper Portfolios**
 from that market's menu (`/india/portfolios` or `/us/portfolios`). Lists and new
 portfolios are scoped to the selected market. These simulations use
-INR for India and USD for the US. Claw controls when scheduled watchlists run.
-For an on-demand run, ask the bound Claw agent to run its watchlist skill. The Watchlist tab shows the accepted plan and its publication time; opening or refreshing it does not start planning.
+INR for India and USD for the US. Use **Run now** or **Save & run now** in Settings after market close.
+**Run now** stays visible after completion. Confirm the force rerun prompt
+to buy a fresh review for the same close and notify the selected topics on
+success. Automatic schedules and duplicate submissions cannot buy another run.
+**Nightly run history** in Settings shows active jobs first, their progress
+and stop control, plus prior outcomes and Telegram delivery. Selections appear
+only on the Watchlist tab.
+The Watchlist tab shows the accepted plan and its publication time; opening or refreshing it does not start planning.
 A watchlist run does not open positions. A granted Long Swing executor can open simulated positions at a scheduled tick when the execution checks pass.
 
-The portfolio name in the header is the switcher; **New portfolio** stays beside it.
+The market overview shows every active portfolio with separate daily and nightly
+status, last check, model and links to each tab. Search by name or model, or filter
+for active runs and portfolios needing attention. Open a card or any of its
+tabs without leaving the board (`?portfolio=<id>&tab=watchlist`). With multiple
+portfolios, the switcher keeps the current tab. **All portfolios** returns to
+the filtered cards. Existing links with the ID in the path still work.
+**Paper only** means no orders are sent to brokers.
 Choose a strategy when creating a portfolio. Long Swing has a built-in watchlist planner; the other strategy names do not install new agents or grant tools.
-The balance strip shows capital, equity, P&L and available cash. Open position rows
+The Positions tab shows capital, equity, P&L, risk and available cash. Open position rows
 show the current stop and how far it is above or below the last marked price. P&L
 is shown in currency and as a percentage of entry price × quantity (before fees for
 open positions; recorded realized P&L for closed positions). A stop is a monitored
@@ -42,7 +44,7 @@ Moving the stop to entry leaves fees at risk. **Total open risk** sums these
 amounts across open Swing positions, including pending closes; it excludes
 closed/voided trades and unfilled watchlist setups. Gaps can cause a larger loss.
 Expand a row to compare original and current risk, inspect the mark source or
-setup notes, and access actions.
+setup notes, and access actions. Closed and voided positions are in a collapsed history.
 Expand a Swing setup to see its entry thesis and why it outranks the alternative. A named replacement is conditional, not a pending sale. Expand a filled Swing position to read the thesis at its original entry; legacy fills without a recorded thesis remain visible.
 The Watchlist tab shows nightly review badges, reasons, review session/time and
 effective priority (`reviewPriority ?? rank`), retaining the server's ordering

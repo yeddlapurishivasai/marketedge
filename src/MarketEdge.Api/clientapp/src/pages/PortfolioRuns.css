@@ -1,0 +1,169 @@
+.portfolio-page .portfolio-board-heading {
+  background: transparent;
+  border: 0;
+  margin-bottom: 22px;
+}
+.portfolio-board-heading .portfolio-toolbar { padding: 0; }
+.portfolio-board-heading .page-title { margin: 2px 0 8px; letter-spacing: -.035em; }
+.portfolio-switch-error, .run-offline { padding: 8px 16px; color: var(--paper-loss); font-size: .85rem; }
+.run-offline { background: var(--danger-bg); }
+.run-worker, .run-filters, .run-filters > div, .run-filters label,
+.portfolio-tile header, .portfolio-tile footer, .portfolio-tile a,
+.run-label, .run-action, .run-state, .run-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.run-worker {
+  flex-wrap: wrap;
+  margin-top: 5px;
+  font-size: .76rem;
+  color: var(--text-secondary);
+}
+.run-state {
+  color: var(--text-secondary);
+  font-size: .82rem;
+  font-weight: 650;
+  gap: 7px;
+}
+.run-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+  flex: none;
+}
+.run-worker .run-state { font-size: inherit; }
+.run-state.is-running, .run-state.is-online { color: var(--paper-gain); }
+.run-state.is-running::before {
+  animation: run-pulse 1.9s ease-out infinite;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 16%, transparent);
+}
+@keyframes run-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 42%, transparent); }
+  85%, 100% { box-shadow: 0 0 0 7px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-state.is-running::before { animation: none; }
+}
+.run-state.is-failed, .portfolio-runs .run-problem { color: var(--paper-loss); }
+.run-filters { flex-wrap: wrap; justify-content: space-between; margin: 0 0 16px; }
+.run-filters > div { flex-wrap: wrap; gap: 4px; }
+.run-filters button, .run-command, .run-filters input {
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: .83rem;
+  border: 0;
+  min-width: 0;
+}
+.run-filters button, .run-command {
+  border-radius: 7px;
+  font-weight: 600;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+.run-filters button { color: var(--text-secondary); }
+.run-filters button span { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.run-filters button:hover { background: var(--surface-hover); }
+.run-filters button[aria-pressed="true"] {
+  color: var(--primary-dark);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border);
+}
+.run-filters label {
+  padding: 6px 11px;
+  min-height: 38px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  border-radius: var(--radius);
+}
+.run-filters input { outline: none; flex: 1; }
+.run-filters label:focus-within, .run-filters button:focus-visible,
+.run-command:focus-visible, .portfolio-tile a:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.portfolio-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 450px), 1fr));
+  gap: 18px;
+}
+.portfolio-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--surface);
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.portfolio-tile:only-child { grid-column: 1 / -1; }
+.portfolio-tile header { padding: 17px 18px; gap: 12px; }
+.run-icon {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 39px;
+  border-radius: 11px;
+  background: var(--primary-light);
+  color: var(--primary-dark);
+  flex: none;
+}
+.portfolio-tile header > div { min-width: 0; flex: 1; }
+.portfolio-tile header p, .run-lane p, .run-lane small {
+  font-size: .79rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.portfolio-tile a { color: var(--text); text-decoration: none; font-size: 1.05rem; font-weight: 650; overflow-wrap: anywhere; }
+.portfolio-tile a:hover { color: var(--primary-dark); }
+.portfolio-tile a svg { flex: none; }
+.portfolio-tile header a svg { color: var(--text-muted); }
+.portfolio-tile .portfolio-status { align-self: flex-start; font-size: .7rem; padding: 3px 8px; }
+.portfolio-tile footer {
+  flex-wrap: wrap;
+  margin-top: auto;
+  gap: 6px 20px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border-light);
+}
+.portfolio-tile footer a { font-size: .8rem; font-weight: 500; gap: 5px; min-height: 32px; color: var(--text-secondary); }
+.portfolio-tile footer b { color: var(--text); }
+.portfolio-tile footer a:last-child { margin-left: auto; padding: 0 5px; }
+.portfolio-tile .manual-strategy { padding: 18px; }
+.portfolio-runs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  container-type: inline-size;
+}
+.portfolio-tile .portfolio-runs { border-top: 1px solid var(--border-light); flex: 1; background: var(--surface-hover); }
+#portfolio-controls { border-top: 1px solid var(--border-light); scroll-margin-top: 84px; }
+@container (min-width: 760px) {
+  .run-lane .run-action { margin: 0; }
+  .run-lane .run-command { position: absolute; top: 22px; right: 20px; }
+  .run-lane { position: relative; }
+}
+.run-lane { min-width: 0; padding: 15px 18px; }
+.run-lane + .run-lane { border-left: 1px solid var(--border); }
+.run-label { font-size: .84rem; font-weight: 600; }
+.run-label svg { color: var(--primary-dark); }
+.run-action { justify-content: space-between; flex-wrap: wrap; min-height: 34px; margin: 5px 0; }
+.run-action .run-state { font-size: .94rem; }
+.run-command { background: var(--primary-light); color: var(--primary-dark); font-size: .76rem; min-height: 32px; padding: 4px 9px; gap: 5px; }
+.run-command.is-stop { background: var(--danger-bg); color: var(--paper-loss); }
+.run-command:hover { box-shadow: inset 0 0 0 1px currentColor; }
+.run-command:disabled { opacity: .55; cursor: not-allowed; }
+.run-lane small { display: block; font-size: .73rem; margin-top: 2px; }
+.portfolio-runs > .run-problem { grid-column: 1 / -1; padding: 8px 16px; font-size: .85rem; }
+@container (max-width: 455px) {
+  .run-lane { grid-column: 1 / -1; padding: 12px 15px; }
+  .run-lane + .run-lane { border-left: 0; border-top: 1px solid var(--border); }
+}
+@media (max-width: 620px) {
+  .run-filters label { width: 100%; }
+  .run-filters button { padding: 7px 8px; font-size: .76rem; }
+  .portfolio-tile footer { gap: 6px 12px; padding: 8px 12px; }
+  .portfolio-tile footer a { min-height: 38px; }
+  .portfolio-tile header { padding: 14px; gap: 8px; }
+  .run-command { min-height: 36px; }
+}

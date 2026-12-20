@@ -1,5 +1,10 @@
 # AI portfolio rollout
 
+**Current setup:** use the [portfolio worker](../deploy/DEPLOYMENT.md#paper-portfolio-worker)
+and [paper portfolio controls](unattended-paper-schedule.md). Claw has no menu
+entry or page. Its previous portfolio routes and Telegram listener are not
+exposed. The following material is retained only for the disconnected pilot.
+
 ## Local ZeroClaw standby
 
 With Docker Desktop running in Linux-container mode, run `.\scripts\Start-LocalZeroClaw.ps1` from the repository root. This starts the official ZeroClaw 0.9.0 image pinned by digest and verifies its CLI status. It does not publish ports, connect to MarketEdge, start a model call, or mount credentials. The named volume preserves ZeroClaw's local settings. Stop standby with `docker stop marketedge-zeroclaw`; restarting it does not delete the volume.
@@ -135,7 +140,7 @@ There is no per-portfolio entry switch. Before upgrading the API, review existin
 
 ## Provisioning prerequisites
 
-- Import a vetted open-session calendar using the DBA `[portfolio].[ImportExchangeSessions]` procedure. The JSON array has `{ "market", "date", "open", "close", "source" }` objects; times include UTC offsets, dates are exchange-local, and each row links to the authoritative calendar source. Omit holidays. Supply at least ten upcoming sessions and the previous completed session. Owners can subsequently use **Settings → Exchange calendar → Extend from official calendar** to fetch published dates and add missing sessions through the same procedure; they cannot supply arbitrary session rows. Reconcile cancellations or conflicting times with the database administrator before any domain automation is active.
+- The portfolio worker records actual NIFTY 50 and S&P 500 opening five-minute candles in `[portfolio].[OpeningCandles]`. Reviews use completed evidence without waiting for future dates. A setup expires after ten observed trading sessions, not ten weekdays. There is no exchange calendar to seed or maintain.
 - The [Swing data lookup](./SwingPortfolioContext.md) uses the latest completed weekly Stage 2 run and the available data for the current or most recent exchange session. Schedule after hours; an intraday run may have incomplete coverage and a provisional candle. No manual certification is required for Claw.
 - Configure and grant two distinct Entra application service principals (or managed identities). After connecting to Microsoft Graph in the intended tenant, use [Set-PortfolioAgentAppRoles.ps1](../scripts/Set-PortfolioAgentAppRoles.ps1) with the existing API application ID and the two service-principal **object IDs**. The script adds only the dedicated roles, does not create secrets, and supports `-WhatIf`. Using an owner user token, bind each principal via `PUT /api/portfolios/{id}/grants/{principalId}` with either `{ "canPlan": true, "canExecute": false }` or `{ "canPlan": false, "canExecute": true }`; both false revokes access.
 - For India Swing, the portfolio owner signs in each morning at **India → Broker Login**. This is separate from signing in to MarketEdge with Microsoft. The connected runner authenticates as its portfolio-scoped execution identity. It does not need broker credentials or a local instrument map.

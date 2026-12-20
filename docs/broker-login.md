@@ -41,8 +41,10 @@ disconnect do not switch accounts. Disconnect clears MarketEdge's saved session;
 remove also deletes its saved credentials. These actions do not revoke the app key
 at the broker. Signing out of MarketEdge does not stop already authorized jobs.
 
-The existing `kite-candle` portfolio route now reads the bound owner's data default,
-not the agent's login. Only the exact completed NSE five-minute candle is eligible.
+Paper portfolios use the owner’s selected read account, independently of **Use for
+data**. The dedicated .NET portfolio worker reads the broker directly. It never
+switches accounts and does not rely on a Claw route. Only the exact completed NSE
+five-minute candle is eligible.
 The response labels the source `zerodha` or `sahi`. Sahi uses its daily
 [instrument file](https://docs.sahi.com/api/v1/reference/scrip-master/) and
 [historical candles](https://docs.sahi.com/api/v1/reference/market-data/).
@@ -58,10 +60,11 @@ protected browser cookie and a single-use account version. Exclude callback quer
 strings, authorization headers and request bodies from access logs and telemetry.
 
 Persist and protect the ASP.NET Core Data Protection key ring at rest. Share the
-same ring and application name `MarketEdge.Brokers` across API replicas. Keep old
+same ring and application name `MarketEdge.Brokers` across API replicas and the
+[portfolio worker](../deploy/DEPLOYMENT.md#paper-portfolio-worker). Keep old
 keys available for decryption; losing them requires account setup again. The API
 protects credentials and sessions separately by tenant, owner, broker and account.
-Only the API needs access to broker credentials. Do not put broker keys, session
+Only the API and the dedicated portfolio worker need access. Do not put broker keys, session
 tokens or TOTP seeds in source control or the Python or Claw environments.
 
 ## Existing database cutover (manual)

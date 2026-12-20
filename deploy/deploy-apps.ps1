@@ -1,11 +1,10 @@
 <#
 .SYNOPSIS
-    Publishes the MarketEdge API (including the React UI), the Python Worker and the Claw gateway to Azure.
+    Publishes the API (including the React UI), Python worker and .NET portfolio worker to Azure.
 
 .DESCRIPTION
     Deploys application code only (no database). The API publish builds the React
-    frontend (clientapp) and bundles it into wwwroot, so this covers API + UI + Worker.
-    The Claw gateway image is built and rolled out via deploy-claw.ps1 (needs Docker).
+    frontend (clientapp) and bundles it into wwwroot. Claw is deployed separately.
     Defaults target the 'dr' environment in resource group market-edge-dr-rg-01.
 
     App settings / connection strings are NOT changed here. Use -Configure (and supply
@@ -19,7 +18,10 @@
     API App Service name. Default: market-edge-dr-api-01
 
 .PARAMETER WorkerAppName
-    Worker App Service name. Default: market-edge-dr-worker-01
+    Python worker App Service name. Default: market-edge-dr-worker-01
+
+.PARAMETER PortfolioWorkerAppName
+    Portfolio worker App Service name. Default: market-edge-dr-portfolio-worker-01
 
 .PARAMETER Configuration
     Build configuration. Default: Release
@@ -28,13 +30,10 @@
     Skip the API (+UI) deployment.
 
 .PARAMETER SkipWorker
-    Skip the Worker deployment.
+    Skip the Python worker deployment.
 
-.PARAMETER SkipClaw
-    Skip the Claw gateway (Container App) deployment.
-
-.PARAMETER ClawAppName
-    Claw Container App name. Default: market-edge-claw-01
+.PARAMETER SkipPortfolioWorker
+    Skip the .NET portfolio worker deployment.
 
 .PARAMETER Configure
     Also (re)apply app settings via configure-apps.ps1 before deploying.
@@ -57,15 +56,15 @@
     .\deploy-apps.ps1
 
 .EXAMPLE
-    # Publish only the worker
-    .\deploy-apps.ps1 -SkipApi -SkipClaw
+    # Publish only the .NET portfolio worker
+    .\deploy-apps.ps1 -SkipApi -SkipWorker
 
 .EXAMPLE
-    # Publish API (UI) + Claw, skip the worker
-    .\deploy-apps.ps1 -SkipWorker
+    # Publish only the API (including UI)
+    .\deploy-apps.ps1 -SkipWorker -SkipPortfolioWorker
 
 .EXAMPLE
-    # First-time deploy: apply settings, then publish both
+    # Apply API and Python worker settings, then publish all three apps
     .\deploy-apps.ps1 -Configure -SqlUser sqladmin
 #>
 
@@ -73,12 +72,12 @@ param(
     [string]$ResourceGroup  = "market-edge-dr-rg-01",
     [string]$ApiAppName     = "market-edge-dr-api-01",
     [string]$WorkerAppName  = "market-edge-dr-worker-01",
+    [string]$PortfolioWorkerAppName = "market-edge-dr-portfolio-worker-01",
     [string]$Configuration  = "Release",
 
     [switch]$SkipApi,
     [switch]$SkipWorker,
-    [switch]$SkipClaw,
-    [string]$ClawAppName    = "market-edge-claw-01",
+    [switch]$SkipPortfolioWorker,
 
     [switch]$Configure,
     [string]$SqlServer          = "market-edge-dr-sql-server-01.database.windows.net",
@@ -90,7 +89,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = $PSScriptRoot
 
-Write-Host "=== MarketEdge App Deployment (API + UI + Worker + Claw) ===" -ForegroundColor Magenta
+Write-Host "=== MarketEdge App Deployment (API + UI + Workers) ===" -ForegroundColor Magenta
 Write-Host ""
 
 # Optional: (re)apply app settings first
@@ -129,16 +128,15 @@ if (-not $SkipWorker) {
     Write-Host ""
 }
 
-# Claw gateway (Container App)
-if (-not $SkipClaw) {
-    Write-Host "--- Deploy Claw gateway ---" -ForegroundColor Cyan
-    & "$ScriptDir\deploy-claw.ps1" `
+if (-not $SkipPortfolioWorker) {
+    Write-Host "--- Deploy .NET portfolio worker ---" -ForegroundColor Cyan
+    & "$ScriptDir\deploy-portfolio-worker.ps1" `
         -ResourceGroup $ResourceGroup `
-        -AppName $ClawAppName | Out-Null
+        -AppName $PortfolioWorkerAppName `
+        -Configuration $Configuration
     Write-Host ""
 }
 
 Write-Host "=== App Deployment Complete ===" -ForegroundColor Magenta
-Write-Host "API/UI: https://$ApiAppName.azurewebsites.net" -ForegroundColor Green
-Write-Host "Worker: https://$WorkerAppName.azurewebsites.net" -ForegroundColor Green
-if (-not $SkipClaw) { Write-Host "Claw:   $ClawAppName (Container App)" -ForegroundColor Green }
+if (-not $SkipApi) { Write-Host "API/UI: https://$ApiAppName.azurewebsites.net" -ForegroundColor Green }
+if (-not $SkipWorker) { Write-Host "Worker: https://$WorkerAppName.azurewebsites.net" -ForegroundColor Green }

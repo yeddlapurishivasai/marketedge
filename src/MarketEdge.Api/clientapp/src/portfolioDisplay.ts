@@ -37,9 +37,12 @@ export function isPortfolioStrategy(value: string): value is PortfolioStrategy {
   return Object.prototype.hasOwnProperty.call(portfolioStrategies, value);
 }
 
-export function portfolioLink(market: Market, id?: PortfolioId) {
+export function portfolioLink(market: Market, id?: PortfolioId, tab?: string | null) {
   const list = `/${market}/portfolios`;
-  return id === undefined ? list : `${list}/${encodeURIComponent(id)}`;
+  if (id === undefined) return list;
+  const query = new URLSearchParams({ portfolio: String(id) });
+  if (tab && tab !== 'positions') query.set('tab', tab);
+  return `${list}?${query}`;
 }
 
 export function displayNumber(value: number | null | undefined) {
