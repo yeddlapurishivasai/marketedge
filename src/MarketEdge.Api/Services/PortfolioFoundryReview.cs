@@ -62,6 +62,8 @@ public sealed partial class PortfolioService
         }
 
         internal sealed record Call(JsonObject Body, int InputBound, int OutputCap, decimal MaxMicroUsd);
+        internal Task<FoundryResponse> ReviewCandidateAsync(Call call, CancellationToken ct) =>
+            client.CreatePortfolioResponseAsync(call.Body, ct);
         private sealed record Ranking(string[] Finalists);
 
         internal Call? Bound(string instructions, string input, JsonElement format, int outputCap, decimal previous)

@@ -25,8 +25,10 @@ public sealed class ClawOnlyWatchlistEndpointTests
             .AddApplicationPart(typeof(PortfoliosController).Assembly);
         await using var app = builder.Build();
         app.MapControllers();
-        var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>()
-            .Select(e => e.RoutePattern.RawText!).ToArray();
+        var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>().ToArray();
+        var collection = Assert.Single(endpoints, e => e.RoutePattern.RawText == "api/portfolios");
+        Assert.Equal(["GET"], collection.Metadata.GetRequiredMetadata<IHttpMethodMetadata>().HttpMethods);
+        var routes = endpoints.Select(e => e.RoutePattern.RawText!).ToArray();
         Assert.DoesNotContain(routes, path => path.Contains("/calendar") || path.Contains("/agent/") || path.Contains("/grants/") ||
             path.StartsWith("api/telegram/transport") || path.Contains("/{id:guid}/telegram/"));
         foreach (var suffix in new[] { "daily/start", "daily/stop", "watchlist/run", "watchlist/runs", "watchlist/{jobId:guid}/stop", "activity" })

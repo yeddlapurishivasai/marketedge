@@ -1,5 +1,6 @@
 using MarketEdge.Api.Data;
 using MarketEdge.Api.Services;
+using MarketEdge.Api.Services.Scalping;
 using MarketEdge.Portfolios.Worker;
 using Microsoft.EntityFrameworkCore;
 
@@ -28,6 +29,11 @@ if (enabled)
     }).RemoveAllLoggers();
     builder.Services.AddHostedService<PortfolioDispatcher>();
     builder.Services.AddHostedService<OpeningCandleMonitor>();
+    if (config.GetValue<bool>("Portfolios:ScalpingEnabled"))
+    {
+        builder.Services.AddScalpFeeds();
+        builder.Services.AddHostedService<ScalpingDispatcher>();
+    }
 }
 var app = builder.Build();
 app.MapGet("/", () => new { service = "MarketEdge.Portfolios.Worker", enabled });

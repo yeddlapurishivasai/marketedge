@@ -148,11 +148,6 @@ public sealed partial class PortfolioService
             b.TenantId == row.TenantId && b.OwnerId == row.OwnerId && b.Market == row.Market && b.Id == account
             && (a.AccountId == account || b.Status == "connected" && b.ExpiresAt > now), ct)))
             throw Invalid("Choose one of your connected accounts.");
-        var ids = request.DestinationIds ?? throw Invalid("Send the selected topics.");
-        if (ids.Length != 0 && await (from d in db.Set<PortfolioDestination>()
-                                      join bot in db.Set<PortfolioBot>() on d.TenantId equals bot.TenantId
-                                      where d.TenantId == row.TenantId && ids.Contains(d.Id) && d.Enabled && d.BotVersion == bot.Version
-                                      select d.Id).CountAsync(ct) != ids.Length) throw Invalid("Choose distinct verified Telegram topics.");
         if (a.Version == 0) db.Add(a);
         a.AccountId = request.AccountId;
         a.ModelId = request.ModelId;
@@ -169,12 +164,23 @@ public sealed partial class PortfolioService
         }
         if (row.Market == "india" && a.AccountId == null && session != null && a.Session == session.Date && a.StartedAt != null)
             throw Invalid("Stop daily trading before removing the read account.");
+        await SaveTopicsAsync(row, request.DestinationIds, ct);
+        Event(row, owner, "automation_settings", "Updated paper trading and watchlist settings.", now);
+        return a;
+    }
+
+    private async Task SaveTopicsAsync(PaperPortfolio row, Guid[] ids, CancellationToken ct)
+    {
+        if (ids == null) throw Invalid("Send the selected topics.");
+        if (ids.Length != 0 && await (from d in db.Set<PortfolioDestination>()
+                                      join bot in db.Set<PortfolioBot>() on d.TenantId equals bot.TenantId
+                                      where d.TenantId == row.TenantId && ids.Contains(d.Id) && d.Enabled && d.BotVersion == bot.Version
+                                      select d.Id).CountAsync(ct) != ids.Length) throw Invalid("Choose distinct verified Telegram topics.");
+        var id = row.Id;
         var existing = await db.Set<PortfolioSubscription>().Where(s => s.PortfolioId == id).ToListAsync(ct);
         db.RemoveRange(existing.Where(s => !ids.Contains(s.DestinationId)));
         foreach (var dest in ids.Except(existing.Select(s => s.DestinationId)))
             db.Add(new PortfolioSubscription(row.TenantId, id, dest, Guid.NewGuid()));
-        Event(row, owner, "automation_settings", "Updated paper trading and watchlist settings.", now);
-        return a;
     }
 
     public async Task<AutomationView> DailyAsync(PortfolioActor owner, Guid id, AutomationCommand request,

@@ -1,0 +1,223 @@
+using System.Text.Json;
+using MarketEdge.Api.Models;
+using MarketEdge.Api.Services.Scalping;
+using Microsoft.EntityFrameworkCore;
+
+namespace MarketEdge.Api.Services;
+
+public sealed partial class PortfolioService
+{
+    private static void RequireScalp(PaperPortfolio row)
+    {
+        if (row.Strategy != ScalpSession.Strategy || row.OwnerId == Guid.Empty || row.TenantId == Guid.Empty)
+            throw Missing();
+    }
+
+    private async Task<PaperPortfolio> ScalpBook(PortfolioActor owner, Guid id, CancellationToken ct)
+    {
+        var row = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, ct) ?? throw Missing();
+        RequireScalp(row);
+        return row;
+    }
+
+    private static int Budget(decimal amount) => amount > 0 && amount <= int.MaxValue / 1_000_000m &&
+        decimal.Round(amount, 6) == amount ? (int)(amount * 1_000_000m) :
+        throw Invalid("Enter a positive review cap in USD, up to 2147.483647 with at most six decimal places.");
+
+    private async Task<PortfolioModel> ScalpModel(Guid tenant, Guid? id, int version, CancellationToken ct)
+    {
+        var m = await db.Set<PortfolioModel>().AsNoTracking().SingleOrDefaultAsync(m => m.TenantId == tenant
+            && m.Id == id && m.Version == version && m.Enabled && m.ProtectedKey != "", ct);
+        if (m == null || !PortfolioFoundryEndpoint.SupportedModel(m.BaseModel ?? m.Deployment))
+            throw Conflict("Review model unavailable or changed. Choose an enabled model.");
+        return m;
+    }
+
+    private async Task ValidateScalpFeed(PaperPortfolio row, Guid? account, DateTimeOffset now, CancellationToken ct)
+    {
+        if (row.Market == "us")
+        {
+            if (account.HasValue) throw Invalid("QQQ uses no broker.");
+            if (config?.GetValue<bool>("Portfolios:AllowYahooFills") != true) throw Conflict("Enable Yahoo paper prices for QQQ.");
+        }
+        else if (!await db.BrokerAccounts.AnyAsync(b => b.Id == account && b.TenantId == row.TenantId &&
+            b.OwnerId == row.OwnerId && b.Market == "india" && b.Status == "connected" && b.ExpiresAt > now, ct))
+            throw Conflict("Select a connected India read account in Broker Login.");
+    }
+
+    public async Task<ScalpDashboard> ConfigureScalpingAsync(PortfolioActor owner, Guid id, ScalpSettings request, CancellationToken ct)
+    {
+        await MutateAsync(owner, id, null, async (row, now) =>
+        {
+            RequireScalp(row);
+            var a = await db.Set<PortfolioAutomation>().FindAsync([id], ct) ?? Defaults(row);
+            if (a.Version != request.Version || row.TenantId != a.TenantId) throw Conflict("Refresh the portfolio settings.");
+            if (request.Lots < 1 || row.Market == "us" && request.Lots != 1) throw Invalid("Choose a positive whole lot count for India only.");
+            var settings = await db.Set<ScalpConfiguration>().FindAsync([id], ct) ?? new ScalpConfiguration { PortfolioId = id };
+            var budget = Budget(request.BudgetUsd);
+            if (await db.Set<ScalpRun>().AnyAsync(r => r.PortfolioId == id && !r.Simulation && r.Active, ct)
+                && (request.AccountId != a.AccountId || request.Lots != settings.Lots || request.ModelId != a.ModelId ||
+                    request.ModelVersion != settings.ModelVersion || budget != a.BudgetMicroUsd))
+                throw Conflict("Account, lots, budget and model are pinned for the current trading day.");
+            await ScalpModel(row.TenantId, request.ModelId, request.ModelVersion, ct);
+            await ValidateScalpFeed(row, request.AccountId, now, ct);
+            if (a.Version == 0) db.AddRange(a, settings);
+            settings.Lots = request.Lots;
+            settings.ModelVersion = request.ModelVersion;
+            settings.Problem = null;
+            a.ModelId = request.ModelId;
+            a.AccountId = request.AccountId;
+            a.AutoStart = request.AutoStart;
+            a.NightlyEnabled = false;
+            a.BudgetMicroUsd = budget;
+            a.Version++;
+            await SaveTopicsAsync(row, request.DestinationIds, ct);
+            Event(row, owner, "scalp_settings", "Updated intraday paper trading settings.", now);
+            Bump(row);
+            return true;
+        }, ct);
+        return await ScalpingAsync(owner, id, ct);
+    }
+
+    public async Task<ScalpDashboard> ScalpControlAsync(PortfolioActor owner, Guid id, int version, bool start, CancellationToken ct)
+    {
+        await MutateAsync(owner, id, null, async (row, now) =>
+        {
+            RequireScalp(row);
+            var a = await db.Set<PortfolioAutomation>().FindAsync([id], ct) ?? throw Conflict("Save scalping settings first.");
+            var settings = await db.Set<ScalpConfiguration>().FindAsync([id], ct) ?? throw Missing();
+            if (a.Version != version || row.TenantId != a.TenantId) throw Conflict("Scalping settings changed. Refresh first.");
+            var day = ExchangeDay(row.Market, now);
+            if (start)
+            {
+                await ValidateScalpFeed(row, a.AccountId, now, ct);
+                await ScalpModel(row.TenantId, a.ModelId, settings.ModelVersion, ct);
+                var hours = FeedHours.For(row.Market, day, config);
+                if (now < hours.Open || now >= hours.Close.AddMinutes(-20) ||
+                    await db.Set<ScalpRun>().AnyAsync(r => r.PortfolioId == id && !r.Simulation && r.Session == day && !r.Active, ct))
+                    throw Conflict("Outside the trading session or the session is already closed.");
+            }
+            a.Session = day;
+            a.StartedAt = start ? now : null;
+            a.Version++;
+            Event(row, owner, start ? "scalp_start" : "scalp_pause",
+                start ? "Requested a start after feed verification." : "Paused entries. Exit monitoring continues.", now);
+            Bump(row);
+            return true;
+        }, ct);
+        return await ScalpingAsync(owner, id, ct);
+    }
+
+    public async Task<ScalpDashboard> ScalpingAsync(PortfolioActor owner, Guid id, CancellationToken ct)
+    {
+        var row = await ScalpBook(owner, id, ct);
+        var now = clock.GetUtcNow();
+        var s = await db.Set<ScalpConfiguration>().AsNoTracking().SingleOrDefaultAsync(s => s.PortfolioId == id, ct);
+        var a = await db.Set<PortfolioAutomation>().AsNoTracking().SingleOrDefaultAsync(a =>
+            a.TenantId == owner.TenantId && a.PortfolioId == id, ct);
+        var topics = await db.Set<PortfolioSubscription>().Where(x => x.PortfolioId == id && x.TenantId == owner.TenantId)
+            .Select(x => x.DestinationId).ToArrayAsync(ct);
+        var account = row.Market == "us" ? null : await db.BrokerAccounts.AsNoTracking().Where(b => b.TenantId == owner.TenantId
+            && b.OwnerId == owner.PrincipalId && b.IsDataDefault && b.Status == "connected" && b.ExpiresAt > now)
+            .Select(b => b.Label).SingleOrDefaultAsync(ct);
+        var settings = s != null && a?.ModelId is Guid model ? new ScalpSettings(a.Version, a.AccountId, s.Lots, model,
+            s.ModelVersion, a.BudgetMicroUsd / 1_000_000m, a.AutoStart, topics) : null;
+        var runs = await ScalpViews(id, false, null, ct);
+        var today = runs.FirstOrDefault(r => r.Run.Date == ExchangeDay(row.Market, now));
+        var running = a?.Session == ExchangeDay(row.Market, now) && a.StartedAt.HasValue &&
+            today?.Run.Status is not ("completed" or "failed" or "locked");
+        return new(settings, running, s?.Heartbeat >= now.AddMinutes(-2), s?.Problem ?? today?.Run.Error,
+            account, today ?? runs.FirstOrDefault(), runs.Select(r => r.Run).ToArray());
+    }
+
+    public async Task<ScalpRunSummary[]> SimulationsAsync(PortfolioActor owner, Guid id, CancellationToken ct)
+    {
+        await ScalpBook(owner, id, ct);
+        return (await ScalpViews(id, true, null, ct)).Select(x => x.Run).ToArray();
+    }
+
+    public async Task<ScalpRunView> ScalpRunAsync(PortfolioActor owner, Guid id, Guid runId, bool simulation, CancellationToken ct)
+    {
+        await ScalpBook(owner, id, ct);
+        return (await ScalpViews(id, simulation, runId, ct)).SingleOrDefault() ?? throw Missing();
+    }
+
+    private async Task<ScalpRunView[]> ScalpViews(Guid id, bool simulation, Guid? runId, CancellationToken ct)
+    {
+        var query = db.Set<ScalpRun>().AsNoTracking().Where(r => r.PortfolioId == id && r.Simulation == simulation);
+        if (runId.HasValue) query = query.Where(r => r.Id == runId);
+        var runs = await query.OrderByDescending(r => r.Sequence).Take(simulation ? 10 : 30).ToArrayAsync(ct);
+        if (runs.Length == 0) return [];
+        var ids = runs.Select(r => r.Id).ToArray();
+        var parts = await (from m in db.Set<ScalpMessage>() join p in db.Set<PortfolioNotificationPart>() on m.EventId equals p.EventId
+                           join d in db.Set<PortfolioDestination>() on p.DestinationId equals d.Id
+                           where ids.Contains(m.RunId) && p.PortfolioId == id
+                           select new { m.RunId, p.Status, p.DestinationId, p.ThreadId,
+                               Topic = d.Version == p.DestinationVersion ? d.Name : "Previous topic" }).ToListAsync(ct);
+        return runs.Select(r =>
+        {
+            var state = ScalpSession.Read(r.State);
+            var delivery = parts.Where(x => x.RunId == r.Id).ToArray();
+            var sent = delivery.Count(x => x.Status == "sent");
+            var pending = delivery.Count(x => x.Status is "pending" or "sending");
+            var summary = new ScalpRunSummary(r.Id, r.Session, r.CreatedAt, r.Status, r.ModelName, r.Source, r.Error,
+                state.Bars.Count, r.Points, state.Gross, state.Net, state.Entries, state.Priced,
+                r.Unsettled, r.Spent / 1_000_000m, r.Bindings != "[]" || delivery.Length > 0, sent, pending, delivery.Length - sent - pending);
+            var topics = delivery.GroupBy(x => new { x.DestinationId, x.Topic, x.ThreadId }).Select(g =>
+                new ScalpDelivery(g.Key.Topic, g.Key.ThreadId, g.Count(x => x.Status == "sent"),
+                    g.Count(x => x.Status is "pending" or "sending"),
+                    g.Count(x => x.Status is "failed" or "uncertain" or "canceled"))).ToArray();
+            var timeline = state.Timeline(simulation && runId.HasValue);
+            return new ScalpRunView(summary, [.. state.Bars], timeline.Events, state.Cash, state.Loss, state.Profit,
+                topics, timeline.Scans, timeline.Reconstructed);
+        }).ToArray();
+    }
+
+    private static ScalpRun NewRun(PortfolioAutomation a, ScalpConfiguration s, PortfolioModel model,
+        DateOnly day, DateTimeOffset now) => new()
+    {
+        PortfolioId = a.PortfolioId, Session = day, CreatedAt = now, Lots = s.Lots,
+        SettingsVersion = a.Version, ModelId = model.Id, ModelVersion = model.Version, ModelName = model.Name,
+        InputRate = model.InputRate, OutputRate = model.OutputRate, Deployment = model.Deployment,
+        DailyBudget = a.BudgetMicroUsd, Budget = a.BudgetMicroUsd
+    };
+
+    public Task<Guid> SimulateAsync(PortfolioActor owner, Guid id, SimulationRequest request, CancellationToken ct) =>
+        MutateAsync(owner, id, null, async (row, now) =>
+        {
+            RequireScalp(row);
+            if (request.RequestId == Guid.Empty) throw Invalid("Simulation request ID required.");
+            var digest = Digest(JsonSerializer.Serialize(request));
+            var receipt = await db.Set<ScalpRequest>().FindAsync([id, request.RequestId], ct);
+            if (receipt != null) return receipt.Digest == digest ? receipt.RunId : throw Conflict("Request ID already used.");
+            var s = await db.Set<ScalpConfiguration>().FindAsync([id], ct) ?? throw Conflict("Save the portfolio settings first.");
+            var a = await db.Set<PortfolioAutomation>().FindAsync([id], ct) ?? throw Missing();
+            if (a.Version != request.Version || a.TenantId != owner.TenantId) throw Conflict("Refresh the portfolio settings.");
+            if (request.Date == default || request.Date > ExchangeDay(row.Market, now) ||
+                FeedHours.For(row.Market, request.Date, config).Close > now)
+                throw Invalid("Choose a completed trading day.");
+            var model = await ScalpModel(row.TenantId, request.ModelId, request.ModelVersion, ct);
+            var run = NewRun(a, s, model, request.Date, now);
+            run.Simulation = true;
+            run.Budget = request.BudgetUsd.HasValue ? Budget(request.BudgetUsd.Value) : 0;
+            if (request.SendTelegram)
+            {
+                var routes = await ScalpBindings(row, ct);
+                if (routes.Length == 0 || routes.Length != await db.Set<PortfolioSubscription>().CountAsync(x => x.PortfolioId == id, ct)
+                    || request.Topics?.Length != routes.Length || !routes.All(r =>
+                        request.Topics.Contains(new SimulationTopic(r.DestinationId, r.DestinationVersion, r.BotVersion))))
+                    throw Conflict("Verify and save daily Telegram topics before opting in.");
+                run.Bindings = JsonSerializer.Serialize(routes);
+            }
+            var history = db.Set<ScalpRun>().Where(r => r.PortfolioId == id && r.Simulation);
+            if (await history.AnyAsync(r => r.Active, ct)) throw Conflict("A simulation is already running.");
+            var expired = await history.OrderByDescending(r => r.Sequence).Skip(9).Select(r => r.Id).ToArrayAsync(ct);
+            if (expired.Length > 0)
+            {
+                await db.Set<ScalpTape>().Where(x => expired.Contains(x.RunId)).ExecuteDeleteAsync(ct);
+                await history.Where(r => expired.Contains(r.Id)).ExecuteDeleteAsync(ct);
+            }
+            db.AddRange(run, new ScalpRequest(id, request.RequestId, digest, run.Id));
+            return run.Id;
+        }, ct);
+}

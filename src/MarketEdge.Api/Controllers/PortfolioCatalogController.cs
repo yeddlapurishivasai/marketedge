@@ -16,7 +16,10 @@ using Microsoft.EntityFrameworkCore;
 namespace MarketEdge.Api.Controllers;
 
 public sealed record CatalogModel(Guid Id, int Version, string Name, string Endpoint, string Deployment,
-    decimal InputRate, decimal OutputRate, int ContextTokens, int OutputTokens, bool Enabled, bool KeyConfigured, string? BaseModel);
+    decimal InputRate, decimal OutputRate, int ContextTokens, int OutputTokens, bool Enabled, bool KeyConfigured, string? BaseModel)
+{
+    public bool Supported => PortfolioFoundryEndpoint.SupportedModel(BaseModel ?? Deployment);
+}
 public sealed record CatalogDestination(Guid Id, int Version, string Name, string ChatId, int MessageThreadId,
     int BotVersion, bool Enabled);
 public sealed record PortfolioCatalog(CatalogModel[] Models, bool BotConfigured, int BotVersion, CatalogDestination[] Destinations);

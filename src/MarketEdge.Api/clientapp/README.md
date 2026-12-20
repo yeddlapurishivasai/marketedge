@@ -10,12 +10,30 @@ See [paper schedules](../../../docs/unattended-paper-schedule.md).
 
 Run the frontend mocks with `node --test tests\portfolios.test.mjs tests\portfolioCatalog.test.mjs`.
 
+## Intraday Options Scalping
+
+Open **NIFTY Intraday Options Scalping** in India or **QQQ Intraday Options Scalping** in the US.
+India tracks NIFTY 50 points and funded paper option premiums in INR. Choose
+a connected read account and whole lots in **Settings**. Experimental US
+portfolios use delayed QQQ bars and report points only, without cash or a broker.
+Choose a review model, daily USD review cap and start schedule. Telegram topics
+are optional. **Daily session** shows the latest observations and controls;
+pausing entries does not stop exit monitoring. **Activity** includes daily runs.
+
+Use **Simulation** for a completed exchange date. Recorded inputs are preferred.
+India history uses your **Use for data** default, not the daily read account.
+An optional model override lasts one run. Leave the separate cap blank to block
+fresh reviews. Telegram previews are local unless you explicitly opt into real
+posts to the displayed daily topics. The ten newest runs open newest first.
+Playback and refresh are read-only. If submission is uncertain, inspect the list
+and retry only the identical request rather than authorizing another run.
+
 ## Paper Portfolios
 
 Choose **India** or **United States** on the home page, then open **Paper Portfolios**
 from that market's menu (`/india/portfolios` or `/us/portfolios`). Lists and new
-portfolios are scoped to the selected market. These simulations use
-INR for India and USD for the US. Use **Run now** or **Save & run now** in Settings after market close.
+portfolios are scoped to the selected market. Funded portfolios use
+INR for India and USD for the US. For Long Swing, use **Run now** or **Save & run now** in Settings after market close.
 **Run now** stays visible after completion. Confirm the force rerun prompt
 to buy a fresh review for the same close and notify the selected topics on
 success. Automatic schedules and duplicate submissions cannot buy another run.
@@ -25,14 +43,14 @@ only on the Watchlist tab.
 The Watchlist tab shows the accepted plan and its publication time; opening or refreshing it does not start planning.
 A watchlist run does not open positions. A granted Long Swing executor can open simulated positions at a scheduled tick when the execution checks pass.
 
-The market overview shows every active portfolio with separate daily and nightly
-status, last check, model and links to each tab. Search by name or model, or filter
+The market overview shows active portfolios with strategy-specific status,
+model and links to each tab. Search by name or model, or filter
 for active runs and portfolios needing attention. Open a card or any of its
 tabs without leaving the board (`?portfolio=<id>&tab=watchlist`). With multiple
 portfolios, the switcher keeps the current tab. **All portfolios** returns to
 the filtered cards. Existing links with the ID in the path still work.
 **Paper only** means no orders are sent to brokers.
-Choose a strategy when creating a portfolio. Long Swing has a built-in watchlist planner; the other strategy names do not install new agents or grant tools.
+Portfolios and their strategies are provisioned by development, not from the app. Long Swing has a built-in watchlist planner.
 The Positions tab shows capital, equity, P&L, risk and available cash. Open position rows
 show the current stop and how far it is above or below the last marked price. P&L
 is shown in currency and as a percentage of entry price × quantity (before fees for

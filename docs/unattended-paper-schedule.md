@@ -1,5 +1,7 @@
 # Running paper portfolios
 
+The Long Swing instructions below do not apply to [Intraday Options Scalping](#intraday-options-scalping).
+
 The current scheduler is **MarketEdge.Portfolios.Worker**. Configure it using the
 [deployment guide](../deploy/DEPLOYMENT.md#paper-portfolio-worker). Leave the old
 Claw cron jobs, agents and Telegram transport off. Existing positions, history
@@ -86,6 +88,137 @@ per page. Pass the opaque `nextBefore` cursor as `before` to read older runs,
 including other attempts for the same close. Use the returned review ID in
 `POST /api/portfolios/{id}/watchlist/{jobId}/stop`. Repeating a stop for the
 same job is safe. A completed review cannot be canceled.
+
+## Intraday Options Scalping
+
+Open **NIFTY Intraday Options Scalping** in India or **QQQ Intraday Options
+Scalping** in the US, alongside Swing. Portfolios are provisioned by development
+only. This does not convert **Index Derivatives Intraday** positions. Enable the
+[scalping worker and schema](../deploy/DEPLOYMENT.md#intraday-scalping-upgrade)
+first. Do not enable inference or market-data capture until the relevant data
+permissions and costs have been reviewed.
+
+1. In **Settings**, select an enabled entry reviewer from **Models**. New
+   portfolios preselect GPT-6.3 Astra if available, including deployment aliases.
+   Unavailable models cannot be selected. There is no silent model fallback.
+   Enter a daily USD ceiling and choose whether to auto-start. The worker
+   reserves the worst-case charge before each model request. An unresolved
+   request stays charged against the cap and is not automatically retried.
+2. **India** requires positive paper capital, whole lots (default one), and an
+   explicit connected [read account](broker-login.md). A NIFTY 50 signal buys
+   the nearest listed ATM CE or PE, including expiry day, rounding exact strike
+   ties upward. The same instrument, lot size and quantity are used at exit.
+   Quotes older than three seconds are ineligible. Sahi index freshness is
+   receipt-based; initial reconnect snapshots do not count.
+3. **US** uses Yahoo regular-session QQQ one-minute bars only. No cash, option
+   prices, US broker or dollar returns. Bar touches become observable only on
+   completion. A first full minute after approval is modeled at its open when
+   that bar arrives. This is experimental, not evidence of executable fills.
+4. Select optional verified [Telegram topics](telegram-paper-portfolios.md).
+   Start or pause on the daily page. Pause blocks entries; **open positions
+   continue to receive exit checks**. The worker uses the exchange clock,
+   warm-up history and actual feed, not a browser timer. Monitor **Activity**
+   for reviews, skips, delivery, cash, coverage and interrupted sessions.
+
+The two setups are the research's aligned EMA pullback and confirmed chart
+break. Both require a valid approval within 30 seconds of signal close. No
+model participates in exits. NIFTY looks for setups from 09:30 IST through
+13:00 (EMA) or 13:30 (breaks); QQQ from 09:45 ET through 13:15 or 13:45.
+Only one underlying position may be open. Five entries maximum per session.
+Trade stops and daily loss/profit thresholds are on touch; the individual target requires a
+five-minute close for EMA or one-minute close for breaks. Square-off is
+20 minutes before close. NIFTY uses a two-point stop offset, 25-point breakout
+risk ceiling, and -50/+100 daily points including open P&L. QQQ scales these
+risk distances by the opening price divided by 25,000, rounded to cents.
+
+New NIFTY paper trades and candle simulations target the greater of **60
+NIFTY points or twice the original entry-to-stop distance**. Add that distance
+for a CALL and subtract it for a PUT. A 25-point risk targets 60 points;
+a 40-point risk still targets 80. This is not a premium target or a guaranteed
+profit. Daily limits and square-off can exit earlier. QQQ remains at 2R.
+The NSE-R2 reviewer uses the same target as the worker. Earlier recordings
+retain their original 2R rule; new reviews require matching NSE-R2 receipts
+or a separately authorized simulation budget.
+
+For new NIFTY sessions and candle simulations, a five-minute CALL low may be
+up to **3 index points above** EMA 9 or EMA 21; a PUT high may be up to **3
+points below**. The timeline labels near-touches with the gap. Alignment,
+the previous candle test, the close back on the correct side and model
+approval still apply. The session average and QQQ still require a touch.
+Recorded sessions retain their original tolerance. New setups may require
+fresh review authorization because no matching decision exists.
+
+India shows separate results: directional **index points** and **INR option
+P&L**. Buy at the ask, sell at the bid, using sufficient depth for every unit.
+Gross = (bid at exit - ask at entry) x lots x lot size for either long option.
+Estimated net uses the standard [Sahi](https://www.sahi.com/pricing) or
+[Zerodha](https://zerodha.com/charges/) NFO schedule, version 2026-11,
+starting November 13. Estimates are per order and exclude offers, negotiated
+terms and contract-note rounding. Unknown charges leave net unavailable.
+Insufficient cash or a missing entry quote means points only. Missing exit
+evidence leaves the premium debit reserved, not a zero-price sale. Do not
+replace it with a later price. Remaining cash can fund subsequent signals.
+Check the priced/total count before interpreting partial INR results.
+
+### Rehearsing a trading day
+
+In **Simulation** choose a completed exchange date. The portfolio worker starts
+a separate job using the daily session loop. It advances the market clock on
+each recorded observation or historical minute and waits at a qualifying
+setup for the selected model's decision before processing later candles.
+There is no need to start the current day's portfolio. NIFTY warms the EMAs
+with five preceding regular sessions when available; QQQ uses the previous
+regular session. A recorded day reuses its original inputs and warm-up.
+India then reads only the signed-in owner's **Use for data** default. Recorded
+playback and QQQ do not need this login. Provider availability, especially
+Yahoo's minute history, limits usable dates. Missing history is not a flat day.
+
+The timeline shows the setup and reference levels before the decision, whether
+the review was fresh or recorded, and any resulting skip, entry or exit.
+The worker checks every completed minute in the setup window, including
+while a trade is open or entries are locked. A regular session has 241 such
+checks. **Technical setups** use the same candle-only rules as the research.
+Only eligible setups go to the model. The timeline explains why a setup
+was not sent, separately from a model rejection or failed review. Detection
+continues after a daily limit without opening trades or buying more reviews.
+Older completed simulations can show recomputed setups from their recorded
+candles and EMA warm-up. These do not change historical decisions, trades,
+messages or charges. Different candle feeds or warm-up histories can change
+the signals; changing only the model cannot.
+
+A candle approximation cannot reconstruct tick order, approval-time prices
+or option depth. Intrabar ties take the stop first and are flagged. For an
+India minute replay the worker looks up the nearest NIFTY weekly expiry for
+the simulated date (Tuesday or previous regular day), the nearest 50-point
+strike at entry (ties higher), and the approved CE/PE. It uses the owner's
+default broker to resolve that exact contract and fetch its historical
+one-minute candles, not its current premium. The entry uses the option open
+of the modeled entry minute. An opening gap uses that exit minute's open;
+other exits use its close, including intraminute touches whose exact time
+is unknown. For an exit reported at 11:58 the closing candle starts at 11:57.
+The timeline and Telegram call these **estimates**, not bid/ask fills.
+
+The original expiry, strike, right, ID and lot size remain fixed. Missing
+or expired contracts, inadequate traded volume and missing price evidence
+remain unpriced; the worker never rolls to a different contract. Expired
+instruments generally require a previously captured session, because
+[Kite's instrument master only includes active contracts](https://kite.trade/docs/connect/v3/historical/).
+Recorded daily sessions still use their original order-book evidence.
+Opening an older simulation does not change its results. Run the same date
+with the same model and a blank fresh-review cap to reuse verified decisions
+without authorizing any new model calls.
+
+Reuse of a review requires a matching snapshot,
+policy and model version and preserves latency. The model can be overridden for
+one simulation. Leave the fresh-review cap blank to avoid new paid calls; a
+missing decision then blocks the run. An explicitly authorized cap is separate
+from the daily portfolio. Paper cash, actual trading permissions and daily
+state are never modified. Telegram delivery requires a separate per-run opt-in.
+
+The latest ten simulations are retained per portfolio in submission order.
+Opening one, stepping or changing playback speed does not rerun it. A new
+confirmed run of the same date counts separately. Billing, request and
+delivery safeguards survive eviction of playback data.
 
 ## Historical Claw scheduler (retired)
 

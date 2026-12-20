@@ -12,6 +12,13 @@ public static class PortfolioModelConfiguration
     {
         builder.ConfigureWatchlistProposals();
         builder.ConfigureTelegramOutbox();
+        builder.Entity<ScalpConfiguration>().HasOne<PortfolioAutomation>().WithOne()
+            .HasForeignKey<ScalpConfiguration>(x => x.PortfolioId);
+        builder.Entity<ScalpRun>();
+        builder.Entity<ScalpTape>();
+        builder.Entity<ScalpReview>();
+        builder.Entity<ScalpMessage>();
+        builder.Entity<ScalpRequest>();
         builder.Entity<PortfolioModel>().ToTable("Models", "portfolio");
         builder.Entity<PortfolioBot>().ToTable("SharedBots", "portfolio");
         builder.Entity<PortfolioDestination>().ToTable("Destinations", "portfolio");

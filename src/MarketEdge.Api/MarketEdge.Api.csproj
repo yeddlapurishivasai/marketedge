@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Azure.Storage.Blobs" Version="12.*" />
     <PackageReference Include="Azure.Storage.Queues" Version="12.*" />
+    <PackageReference Include="Google.Protobuf" Version="3.30.2" />
     <PackageReference Include="Microsoft.AspNetCore.SpaProxy" Version="8.*" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.*" />
     <PackageReference Include="Microsoft.Identity.Web" Version="3.*" />
@@ -25,6 +26,8 @@
 
   <ItemGroup>
     <Content Remove="$(SpaRoot)**" />
+    <EmbeddedResource Include="..\..\research\intraday-nifty-options-research\astra-review\agents\nifty-signoff.agent.md" LogicalName="Scalping.NSE-R1" />
+    <EmbeddedResource Include="..\..\research\intraday-nifty-options-research\astra-review\agents\nifty-signoff-r2.agent.md" LogicalName="Scalping.NSE-R2" />
     <Content Include="Ai\*.skill.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(SpaRoot)**" Exclude="$(SpaRoot)node_modules\**" />
   </ItemGroup>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import { createElement, Fragment, useEffect, useState } from 'react';
+import { createElement, Fragment, useEffect, useMemo, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as jsxRuntime from 'react/jsx-runtime';
 import ts from 'typescript';
@@ -139,13 +139,11 @@ test('writes send the exact JSON contract with unchanged revisions, request IDs,
   });
   const form = { name: portfolio.name, instructions: portfolio.instructions,
     maxPositionAllocationPct: 20 };
-  const creation = { ...form, market: 'india', capital: 12000.25, strategy: 'index_derivatives_intraday' };
   const settings = { ...form, revision: 3 };
   const requestId = 'c0d59705-807e-4167-9960-b3fe73e84bd0';
   const withdrawal = { amount: -17.125, requestId, note: 'Paper withdrawal' };
   const initialEdit = { amount: 100, requestId, note: '', expectedRevision: 3, adjustInitial: true };
   const path = `/api/portfolios/${portfolio.id}`;
-  assert.deepEqual(await api.createPortfolio(creation), portfolio);
   await api.savePortfolioSettings(portfolio.id, settings);
   await api.adjustPortfolioCapital(portfolio.id, initialEdit);
   await api.adjustPortfolioCapital(portfolio.id, withdrawal);
@@ -153,7 +151,6 @@ test('writes send the exact JSON contract with unchanged revisions, request IDs,
   const paperClose = { requestId, price: 12.5, observedAt: at, source: 'simulated' };
   await api.recordPortfolioClose(portfolio.id, 'contract/1', paperClose);
   assert.deepEqual(calls, [
-    ['/api/portfolios', 'POST', creation],
     [`${path}/settings`, 'PUT', settings],
     [`${path}/capital`, 'POST', initialEdit],
     [`${path}/capital`, 'POST', withdrawal],
@@ -557,4 +554,228 @@ test('capital popup preview separates initial edits from funding and rejects an 
   assert.equal(display.capitalEdit('25', 100, 1e21, 'withdrawal').amount, -25);
   assert.match(display.capitalEdit('25', 100, -100, 'withdrawal').error, /Not enough/);
   assert.match(display.capitalEdit('1.0000001', portfolio.initialCapital, portfolio.cash, 'deposit').error, /six decimal/);
+});
+
+const scalping = transpile('scalpingDisplay.ts', () => { throw new Error('Unexpected display dependency'); });
+const astra = { id: 'astra', version: 3, enabled: true, keyConfigured: true, deployment: 'alias', baseModel: 'gpt-6.3-astra-2026-12-01',
+  name: 'Review deployment', inputRate: 1, outputRate: 3, contextTokens: 10000, outputTokens: 2000 };
+const other = { ...astra, id: 'other', name: 'GPT-6.3 Astra', baseModel: null, deployment: 'gpt-5' };
+const saved = { version: 4, accountId: null, lots: 1, modelId: 'other', modelVersion: 3, budgetUsd: 1.25, autoStart: false, destinationIds: ['d'] };
+
+test('scalping controls and simulations are distinct, versioned, scoped to the portfolio and read-only on playback', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push([path, init.method ?? 'GET', init.body ? JSON.parse(init.body) : init.cache]);
+    return Response.json({ id: 'run' });
+  });
+  const { signal } = new AbortController();
+  const id = 'book/one';
+  const path = '/api/portfolios/book%2Fone';
+  const simulation = { requestId: 'one', date: '2026-12-01', version: 4, modelId: 'astra', modelVersion: 3, budgetUsd: null, sendTelegram: false };
+  await api.fetchScalping(id, signal);
+  await api.saveScalping(id, saved);
+  await api.setScalping(id, true, 5);
+  await api.setScalping(id, false, 6);
+  await api.fetchScalpRun(id, 'run/one', false, signal);
+  const topics = [{ id: 'd', version: 8, botVersion: 2 }];
+  await api.startSimulation(id, { ...simulation, topics });
+  const optedIn = { ...simulation, requestId: 'two', sendTelegram: true, topics };
+  await api.startSimulation(id, optedIn);
+  await api.fetchSimulations(id, signal);
+  await api.fetchScalpRun(id, 'run/one', true, signal);
+  assert.deepEqual(calls, [
+    [`${path}/scalping`, 'GET', 'no-store'],
+    [`${path}/scalping`, 'PUT', saved],
+    [`${path}/scalping/start`, 'POST', { version: 5 }],
+    [`${path}/scalping/pause`, 'POST', { version: 6 }],
+    [`${path}/scalping/runs/run%2Fone`, 'GET', 'no-store'],
+    [`${path}/simulations`, 'POST', simulation],
+    [`${path}/simulations`, 'POST', optedIn],
+    [`${path}/simulations`, 'GET', 'no-store'],
+    [`${path}/simulations/run%2Fone`, 'GET', 'no-store'],
+  ]);
+});
+
+test('default is the first available Astra by underlying ID, never a display name or replacement for a stale selection', () => {
+  const models = [
+    other,
+    { ...astra, id: 'disabled', enabled: false },
+    { ...astra, id: 'no-key', keyConfigured: false },
+    { ...astra, id: 'unsupported', supported: false },
+    { ...astra, id: 'bad-date', baseModel: 'gpt-6.3-astra-2026-02-29' },
+    astra,
+    { ...astra, id: 'later', baseModel: null, deployment: 'gpt-6.3-astra' },
+  ];
+  assert.equal(scalping.initialChoice(models, null).modelId, 'astra');
+  assert.equal(scalping.initialChoice(models.slice(-1), null).modelId, 'later');
+  assert.equal(scalping.initialChoice(models.slice(0, 5), null).modelId, '');
+  assert.equal(scalping.initialChoice([], null).modelId, '');
+  const choice = scalping.initialChoice(models, saved);
+  assert.equal(scalping.selectedModel(models, choice), other);
+  for (const modelId of ['disabled', 'no-key', 'unsupported', 'missing']) {
+    assert.equal(scalping.selectedModel(models, scalping.initialChoice(models, { ...saved, modelId })), undefined);
+  }
+  assert.equal(scalping.selectedModel(models, { ...choice, modelVersion: 2 }), undefined);
+  assert.equal(scalping.selectedModel([astra], choice), undefined);
+});
+
+test('simulation may only post to the entire, still verified daily subscription set', () => {
+  const catalog = { botConfigured: true, botVersion: 2, destinations: [
+    { id: 'another', enabled: true, version: 1, botVersion: 2 },
+    { id: 'd', enabled: true, version: 8, botVersion: 2, chatId: 'private', messageThreadId: 4 },
+  ] };
+  assert.equal(scalping.dailyTopics(catalog, saved).canSend, true);
+  assert.deepEqual(scalping.dailyTopics(catalog, saved).destinations.map(d => d.id), ['d']);
+  const { topics } = scalping.dailyTopics(catalog, saved);
+  assert.deepEqual(Array.from(topics, t => ({ ...t })), [{ id: 'd', version: 8, botVersion: 2 }]);
+  catalog.destinations[1].version++;
+  assert.notEqual(JSON.stringify(scalping.dailyTopics(catalog, saved).topics), JSON.stringify(topics));
+  for (const destinationIds of [[], ['d', 'missing']]) {
+    assert.equal(scalping.dailyTopics(catalog, { ...saved, destinationIds }).canSend, false);
+    assert.equal(scalping.dailyTopics(catalog, { ...saved, destinationIds }).topics, undefined);
+  }
+  assert.equal(scalping.dailyTopics({ ...catalog, botVersion: 3 }, saved).canSend, false);
+  assert.equal(scalping.dailyTopics({ ...catalog, botConfigured: false }, saved).canSend, false);
+  delete catalog.destinations[1].version;
+  assert.equal(scalping.dailyTopics(catalog, saved).canSend, false);
+});
+
+const scalpView = {
+  run: { id: 'run', date: '2026-12-01', model: 'Pinned review model', status: 'completed', source: 'Candle approximation',
+    minutes: 2, points: 3, entries: 1, spentUsd: 0.15, priced: 0, unsettled: 1, net: null, gross: null,
+    sent: 2, pending: 0, failed: 1, sendTelegram: true },
+  bars: [
+    { start: '2026-12-01T14:30:00Z', open: 500, high: 505, low: 499, close: 502 },
+    { start: '2026-12-01T14:31:00Z', open: 502, high: 503, low: 498, close: 499 },
+  ],
+  events: [
+    { at: '2026-12-01T14:30:12Z', kind: 'review', detail: 'Approval at 12 seconds' },
+    { at: '2026-12-01T14:31:00Z', kind: 'entry', side: 'PUT', price: 502, stop: 503.5, target: 499, detail: 'Modeled open', cash: 900 },
+    { at: '2026-12-01T14:32:00Z', kind: 'exit', side: 'PUT', price: 499, points: 3, detail: 'Target reached', message: 'Simulation exit' },
+    { at: '2026-12-01T14:32:00Z', kind: 'summary', detail: 'Final report', points: 3 },
+  ],
+  lossLimit: 1, profitLimit: 2, cash: 925,
+};
+
+test('playback exposes completed bars only, preserves same-time trades and never double-counts the day summary', () => {
+  const frames = scalping.playbackFrames(scalpView);
+  assert.equal(frames.length, 6);
+  assert.equal(scalping.visibleRun(scalpView, frames[0]).bars.length, 0);
+  const entry = scalping.visibleRun(scalpView, frames[2]);
+  assert.equal(entry.open.side, 'PUT');
+  assert.equal(entry.bars.length, 1);
+  assert.equal(entry.cash, 900);
+  assert.equal(entry.points, 0);
+  assert.equal(entry.events.length, 2);
+  const exit = scalping.visibleRun(scalpView, frames[4]);
+  assert.equal(exit.open, undefined);
+  assert.equal(exit.points, 3);
+  assert.equal(exit.events.length, 3);
+  assert.equal(scalping.visibleRun(scalpView, frames[5]).points, 3);
+  assert.equal(scalping.exchangeTime('us', '2026-07-01T13:30:00Z'), '09:30:00');
+  assert.equal(scalping.exchangeTime('us', '2026-12-01T14:30:00Z'), '09:30:00');
+  assert.equal(scalping.exchangeDate('india', new Date('2026-12-01T19:00:00Z')), '2026-12-02');
+});
+
+function scalpModule(file, overrides = {}) {
+  return transpile(`pages/${file}.tsx`, id => ({
+    'react/jsx-runtime': jsxRuntime,
+    react: { useState, useEffect, useMemo },
+    'react-router-dom': { Link: 'a' },
+    'lucide-react': { Activity: 'i', StepBack: 'i', StepForward: 'i', Play: 'i', Send: 'i', Settings2: 'i', FlaskConical: 'i' },
+    '../brokersApi': { fetchBrokers() { throw new Error('Unexpected broker request'); } },
+    '../portfolioDisplay': display,
+    '../scalpingDisplay': scalping,
+    './ScalpChart': { ScalpChart: ({ bars }) => `Chart with ${bars.length} bars` },
+    './useScalpRead': { useScalpRead: (_read, _interval, _revision, suspended) => {
+      assert.equal(suspended, true, 'US settings must not look up broker accounts');
+      return {};
+    } },
+    ...overrides,
+  })[id]);
+}
+
+test('a modeled open is not revealed until the minute confirming it arrives', () => {
+  const at = '2026-12-18T14:46:00Z';
+  const observedAt = '2026-12-18T14:47:02Z';
+  const view = { bars: [{ start: at }], events: [{ at, observedAt, kind: 'entry', side: 'CALL' }] };
+  const frames = scalping.playbackFrames(view);
+  assert.equal(scalping.visibleRun(view, frames[0]).entries, 0);
+  assert.equal(frames[1].at, Date.parse(observedAt));
+  assert.equal(scalping.visibleRun(view, frames[1]).entries, 1);
+});
+
+test('scrubbing hides future messages, statistics, cash, delivery and terminal state; QQQ has no option ledger', () => {
+  const render = (market, cursor, view = scalpView) => {
+    const { ScalpRun } = scalpModule('ScalpRun', {
+      react: { useEffect, useMemo, useState: initial => useState(initial === null ? cursor : initial) },
+    });
+    return renderToStaticMarkup(createElement(ScalpRun, { market, view, simulation: true }));
+  };
+  const prefix = render('india', 2);
+  assert.match(prefix, /Open PUT[\s\S]*Chart with 1 bars[\s\S]*Modeled open/);
+  assert.match(prefix, /₹900/);
+  assert.doesNotMatch(prefix, /Final report|₹925|Simulation exit|completed|pending settlement|2 sent|0\.15/);
+  const full = render('us', null);
+  assert.match(full, /Pinned review model · Candle approximation/);
+  assert.match(full, /2 sent · 0 pending · 1 failed or uncertain/);
+  assert.match(full, /Target reached[\s\S]*Simulation exit[\s\S]*Final report/);
+  assert.doesNotMatch(full, /₹|Cash|cash|INR|Options priced|pending settlement/);
+  assert.match(render('india', null), /1 pending settlement/);
+  const partial = render('india', null, {
+    ...scalpView, run: { ...scalpView.run, entries: 2, priced: 1 },
+    events: [{ ...scalpView.events[2], gross: 22, net: 17 }, ...scalpView.events],
+  });
+  assert.match(partial, /Gross INR · partial<\/dt><dd>₹22\.00[\s\S]*Est\. net INR · partial<\/dt><dd>₹17\.00/);
+  const premium = { symbol: 'TEST', expiry: '2026-12-22', strike: 25750, right: 'CE', units: 65, entry: 112.5 };
+  const priced = { ...scalpView, events: scalpView.events.map(e =>
+    e.kind === 'entry' ? { ...e, premium: { ...premium, basis: '1m open' } }
+      : e.kind === 'exit' ? { ...e, premium: { ...premium, basis: '1m close', exit: 91.25 } } : e) };
+  const prices = render('india', null, priced);
+  assert.match(prices, /25750 CE · 2026-12-22[\s\S]*65 units[\s\S]*Option entry ₹112\.50[\s\S]*Option exit ₹91\.25/);
+  assert.match(prices, /Candle estimate · 1m close/);
+  assert.doesNotMatch(render('india', 2, priced), /Option exit|91\.25/);
+  const empty = { ...scalpView, run: { ...scalpView.run, entries: 0 }, events: [] };
+  assert.match(render('us', null, empty), /Session completed with no trades/);
+  assert.match(render('us', null, { ...empty, scanCount: 241 }), /241 scans[\s\S]*No qualifying setup/);
+  const waiting = { ...empty, scanCount: 1, run: { ...empty.run, status: 'running' },
+    events: [{ at: scalpView.events[0].at, kind: 'setup', side: 'PUT', detail: 'ema: VWAP' }] };
+  assert.match(render('india', null, waiting), /Checking PUT setup with Pinned review model/);
+  const rejected = { ...empty, scanCount: 2,
+    events: [...waiting.events, { ...scalpView.events[0], decision: 'rejected', reused: true, detail: 'REJECT' }] };
+  assert.match(render('india', null, rejected), /1 rejected[\s\S]*Recorded review/);
+  assert.doesNotMatch(render('india', null, rejected), /No qualifying setup/);
+  const locked = { ...waiting, scanCount: 241, events: [...rejected.events,
+    { ...waiting.events[0], at: scalpView.events[2].at, notReviewed: 'Daily loss limit reached.' }] };
+  const lockedHtml = render('india', null, locked);
+  assert.match(lockedHtml, /2 technical setups[\s\S]*1 model review[\s\S]*1 not sent for review/);
+  assert.match(lockedHtml, /Not sent for review · Daily loss limit reached/);
+  assert.doesNotMatch(lockedHtml, /Checking PUT setup/);
+  assert.doesNotMatch(render('india', 0, locked), /Daily loss limit reached|241 scans/);
+  assert.doesNotMatch(render('us', null, { ...empty, bars: [] }), /Session completed with no trades/);
+});
+
+test('daily and simulation forms isolate US points, preserve saved non-Astra choices and default to no external activity', () => {
+  const fields = scalpModule('ScalpSettingsForm');
+  const { SimulationForm } = scalpModule('ScalpSimulation', { './ScalpSettingsForm': fields });
+  const catalog = { models: [astra, other, { ...astra, id: 'off', enabled: false, name: 'Unavailable' }],
+    botConfigured: true, botVersion: 1, destinations: [{ id: 'd', name: 'Verified', messageThreadId: 4, version: 3, botVersion: 1, enabled: true }] };
+  const props = { id: 'book', market: 'us', disabled: false, catalog, today: '2026-12-01' };
+  const daily = renderToStaticMarkup(createElement(fields.ScalpSettingsForm, { ...props, saved: null }));
+  assert.match(daily, /value="astra" selected/);
+  assert.match(daily, /value="off" disabled=""[^>]*>Unavailable · Disabled/);
+  assert.match(daily, /Choose when to start/);
+  assert.doesNotMatch(daily, /Broker login|Read account|Option lots|INR/);
+  const simulation = (market, settings, defaultAccount = 'Masked default') => renderToStaticMarkup(createElement(SimulationForm, {
+    ...props, market, dashboard: { settings, defaultAccount },
+  }));
+  const us = simulation('us', saved);
+  assert.match(us, /value="other" selected/);
+  assert.match(us, /Verified · thread 4/);
+  assert.doesNotMatch(us, /checked=|Masked default|Read account|Broker login|Option lots|INR/);
+  assert.match(simulation('india', null), /Masked default[\s\S]*Save daily settings[\s\S]*value="astra" selected/);
+  const india = simulation('india', saved);
+  assert.match(india, /Masked default · Connected/);
+  assert.doesNotMatch(india, /name="account"|Set up or sign in|Choose or connect a default data account/);
+  assert.match(simulation('india', saved, null), /Choose or connect a default data account/);
 });

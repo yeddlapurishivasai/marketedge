@@ -12,6 +12,7 @@ export interface CatalogModel extends CatalogEntry {
   deployment: string;
   baseModel?: string | null;
   keyConfigured: boolean;
+  supported?: boolean;
   inputRate: number;
   outputRate: number;
   contextTokens: number;
@@ -95,7 +96,7 @@ export async function fetchPortfolioCatalog(signal?: AbortSignal): Promise<Portf
   const { models, destinations, botVersion, botConfigured } = await request<PortfolioCatalog>('', { signal });
   return {
     botVersion, botConfigured,
-    models: models.map(model => ({ ...modelFields(model), id: model.id, keyConfigured: model.keyConfigured })),
+    models: models.map(model => ({ ...modelFields(model), id: model.id, keyConfigured: model.keyConfigured, supported: model.supported })),
     destinations: destinations.map(topic => ({
       ...topicFields(topic), id: topic.id, enabled: botConfigured && topic.botVersion === botVersion && topic.enabled,
     })),

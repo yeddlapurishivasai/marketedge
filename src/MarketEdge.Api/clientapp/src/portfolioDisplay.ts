@@ -30,6 +30,7 @@ export const portfolioStrategies = {
   long_intraday: 'Long Intraday',
   short_intraday: 'Short Intraday',
   index_derivatives_intraday: 'Index Derivatives Intraday',
+  intraday_options_scalping: 'Intraday Options Scalping',
 } as const;
 export type PortfolioStrategy = keyof typeof portfolioStrategies;
 

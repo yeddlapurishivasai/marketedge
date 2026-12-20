@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using MarketEdge.Api.Services.Scalping;
 using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
 using Microsoft.AspNetCore.DataProtection;
@@ -26,8 +28,40 @@ public sealed partial class PortfolioService
         await QueuePartsAsync(row, eventId, TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.TelegramLimit, header), now, ct);
     }
 
+    private sealed record TopicBinding(Guid BindingId, Guid DestinationId, int DestinationVersion, int BotVersion);
+
+    private Task<TopicBinding[]> ScalpBindings(PaperPortfolio row, CancellationToken ct) =>
+        (from s in db.Set<PortfolioSubscription>()
+         join d in db.Set<PortfolioDestination>() on s.DestinationId equals d.Id
+         join b in db.Set<PortfolioBot>() on d.TenantId equals b.TenantId
+         where s.PortfolioId == row.Id && s.TenantId == row.TenantId && d.TenantId == row.TenantId &&
+             d.Enabled && d.BotVersion == b.Version
+         select new TopicBinding(s.BindingId, d.Id, d.Version, b.Version)).ToArrayAsync(ct);
+
+    private async Task QueueScalpEvents(PaperPortfolio row, ScalpRun run, ScalpSession state, int from,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var frozen = run.Simulation ? JsonSerializer.Deserialize<TopicBinding[]>(run.Bindings)
+            ?? throw Conflict("Missing simulation topic snapshot.") : null;
+        for (var i = from; i < state.Events.Count; i++)
+        {
+            var e = state.Events[i];
+            if (e.Message == null) continue;
+            var kind = run.Simulation ? $"SIMULATION - NOT A LIVE CALL | {run.Id:N}" : "PAPER";
+            var instrument = row.Market == "india" ? "NIFTY 50 IST" : "QQQ ET | 1m bar simulation";
+            var at = TimeZoneInfo.ConvertTime(e.At, ExchangeZone(row.Market));
+            var label = state.BarOnly && row.Market == "india" ? " | candle approximation" : "";
+            var message = FormattableString.Invariant($"**{kind}**\n{instrument} {at:yyyy-MM-dd HH:mm:ss}{label}\n{e.Message}");
+            state.Events[i] = e with { Message = message };
+            if (frozen is { Length: 0 }) continue;
+            var eventId = Guid.NewGuid();
+            db.Add(new ScalpMessage(eventId, run.Id, i, run.Simulation));
+            await QueuePartsAsync(row, eventId, [message], now, ct, frozen);
+        }
+    }
+
     private async Task<TelegramPaperNotification> QueuePartsAsync(PaperPortfolio row, Guid eventId,
-        IReadOnlyList<string> messages, DateTimeOffset now, CancellationToken ct)
+        IReadOnlyList<string> messages, DateTimeOffset now, CancellationToken ct, TopicBinding[]? frozen = null)
     {
         var destinations = await (from s in db.Set<PortfolioSubscription>().AsNoTracking()
                                   join d in db.Set<PortfolioDestination>() on s.DestinationId equals d.Id
@@ -39,6 +73,7 @@ public sealed partial class PortfolioService
         foreach (var route in destinations)
         {
             var d = route.Destination;
+            if (frozen != null && !frozen.Contains(new TopicBinding(route.BindingId, d.Id, d.Version, d.BotVersion))) continue;
             for (int i = 0; i < messages.Count; ++i)
             {
                 var id = Guid.NewGuid();
@@ -68,9 +103,19 @@ public sealed class PortfolioNotifications(MarketEdgeDbContext db, TimeProvider 
                 other.DestinationId == p.DestinationId && other.Part < p.Part &&
                 (other.Status == "failed" || other.Status == "uncertain" || other.Status == "canceled")))
             .ExecuteUpdateAsync(x => x.SetProperty(p => p.Status, "canceled"), ct);
-        return await parts.Where(p => p.Status == "pending" && !parts.Any(other => other.EventId == p.EventId &&
-                other.DestinationId == p.DestinationId && other.Part < p.Part && other.Status != "sent"))
-            .OrderBy(p => p.At).Select(p => p.Id).Take(100).ToArrayAsync(ct);
+        var messages = db.Set<ScalpMessage>();
+        var ordered = from part in parts
+                      join m in messages on part.EventId equals m.EventId into linked
+                      from m in linked.DefaultIfEmpty()
+                      where part.Status == "pending" && !parts.Any(other => other.EventId == part.EventId &&
+                          other.DestinationId == part.DestinationId && other.Part < part.Part && other.Status != "sent")
+                      where m == null || !(from earlier in messages join p in parts on earlier.EventId equals p.EventId
+                          where earlier.RunId == m.RunId && earlier.Sequence < m.Sequence &&
+                              p.DestinationId == part.DestinationId && (p.Status == "pending" || p.Status == "sending")
+                          select earlier.EventId).Any()
+                      orderby m != null && m.Simulation, part.At
+                      select part.Id;
+        return await ordered.Take(100).ToArrayAsync(ct);
     }
 
     public async Task DeliverAsync(Guid id, CancellationToken ct)
