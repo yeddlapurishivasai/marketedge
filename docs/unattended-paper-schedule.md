@@ -1,4 +1,96 @@
-# Running the portfolio-bound paper scheduler
+# Running paper portfolios
+
+The current scheduler is **MarketEdge.Portfolios.Worker**. Configure it using the
+[deployment guide](../deploy/DEPLOYMENT.md#paper-portfolio-worker). Leave the old
+Claw cron jobs, agents and Telegram transport off. Existing positions, history
+and pending watchlists stay with their portfolio. Saving the new setup, not an
+old Claw opt-in, activates the defaults below.
+
+1. In **Models**, add a shared Azure Foundry HTTPS `/openai/v1/responses` endpoint,
+   deployment and key. Supply the underlying Responses model for a custom alias.
+   Check the actual uncached input and output prices per million tokens and the
+   supported token limits. Do not assume that another deployment costs the same.
+   Keys are write-only; changing the endpoint requires a fresh key.
+   For GPT-6.3 Astra, use `gpt-6.3-astra` as the deployment or as the base model
+   for a custom deployment name. The worker conservatively budgets one token per
+   UTF-8 byte for Astra text and limits inputs to the short-context tier. At
+   $8/$40 per million input/output tokens, the default $0.15 review budget can
+   block a two-pass review. Saving a model never raises a portfolio's budget.
+2. Open a Long Swing **Paper Portfolio → Settings**. For India, select a connected
+   read-only account from [Broker Login](broker-login.md). US uses Yahoo. Choose a
+   model, review budget (USD 0.15 by default) and optionally
+   [Telegram topics](telegram-paper-portfolios.md).
+3. **Auto-start at market open** defaults on. Saving during an open session also
+   starts that session unless you explicitly stopped it. **Start today** begins
+   with the next completed five-minute candle. **Stop today** stops entries,
+   exits **and stop-loss checks** until explicitly restarted or the next session;
+   it does not sell positions or change tomorrow's setting. Disabling auto-start
+   alone doesn't stop a running session. Both buttons require a verified open
+   market. Missed candles are never backfilled.
+4. **Run nightly** is independent and defaults on when model and budget are saved.
+   Set the IST time per portfolio: India defaults to 22:00 on the trading day;
+   US to 05:00 the following day. A missed review can run once before the next
+   verified open. **Run now** works from close until the next open even with
+   recurrence disabled. If you have unsaved changes, **Save & run now** saves
+   all settings and requests the review in one transaction. A broker login is
+   needed for India daily prices, not for a watchlist review.
+   Both modes use the latest completed market data. No exchange calendar or
+   manual sync is needed. The worker checks the first five-minute candle for
+   NIFTY 50 (09:15-09:20 IST) or the S&P 500 (09:30-09:35 Eastern).
+   Without that day's candle, trading stays off. The worker retries delayed
+   quotes. A holiday does not expire a setup or trigger another paid review.
+   New setups stay eligible for ten trading sessions, including the first.
+   Until the tenth trading day is known, Watchlist and Telegram show the lifetime
+   instead of guessing an expiry. Existing fixed expiry dates are preserved.
+   **Run now** remains in Settings after completion. To repeat a completed,
+   stopped or failed review for the same close, confirm the **force rerun**
+   prompt. This starts a separate budgeted review with the selected model.
+   A successful rerun publishes a fresh plan, reviews existing setups without
+   resetting their lifetimes and sends an update to the selected Telegram
+   topics. Canceling the prompt saves nothing and queues no work. **Nightly
+   run history** lists manual and scheduled reviews, including queued and
+   in-progress jobs with a stop control. The timestamp is the latest job
+   transition in IST. Completed rows show Telegram delivery when applicable.
+   Open the Watchlist tab for the selections. Replays and automatic schedules
+   never buy an additional review for the same close. Each confirmed rerun has
+   its own ceiling covering both screening and pending/chart review,
+   based on configured pricing; it is not a provider billing statement.
+5. **Portfolios** shows all your portfolios in the selected market. While the
+   page is visible a single status request refreshes the board every three seconds.
+   Daily simulation stays **Running** between checks and shows the next check.
+   Watchlist reviews show **Queued**, **Running** with progress, or the final
+   outcome. An offline worker does not count as running. **Stop review** stops
+   only that portfolio's queued or running review for this session, without
+   disabling recurrence. Already submitted model requests may still be billed;
+   the stopped worker cannot publish a new watchlist or queue its notification.
+   Stopping does not undo already recorded changes. **Stop today** is separate.
+6. Check **Activity** for entries, exits and SL changes by exchange date. Expand
+   a day for cash movements, watchlist changes and diagnostics. Without a valid
+   plan, active checks still manage holdings with eligible prices; they don't
+   generate intraday picks. Multiple active portfolios evaluate independently.
+
+The signed-in owner uses `GET/PUT /api/portfolios/{id}/schedule` for settings and
+`POST` to `daily/start`, `daily/stop` or `watchlist/run` under that portfolio with
+`{"version": ...}` from `settings.version`. `watchlist/run` optionally accepts
+the full edited `settings` with the same version. Send `targetSession` from
+`reviewWindow` to reject a changed target. This is the earliest eligible date;
+the first actual market open determines the trading day. A queued review is not a completed
+review. A forced request must include `targetSession` and `forceAttempt`, the
+next attempt number for that session (`1` after the original `0`). Reuse the
+same number if a request outcome is unclear; do not increment automatically.
+Stale or overlapping runs cannot start another paid call. Refresh on a version
+conflict. The worker reads SQL directly.
+`GET /api/portfolios/monitor?market=india` (or `us`) returns the owner's live
+status and counts. `GET /api/portfolios/{id}/watchlist/runs` returns ten reviews
+per page. Pass the opaque `nextBefore` cursor as `before` to read older runs,
+including other attempts for the same close. Use the returned review ID in
+`POST /api/portfolios/{id}/watchlist/{jobId}/stop`. Repeating a stop for the
+same job is safe. A completed review cannot be canceled.
+
+## Historical Claw scheduler (retired)
+
+Everything below describes the **previous** deployment. Do not run these
+instructions alongside the portfolio worker.
 
 MarketEdge SQL owns the opt-in, verified exchange calendar, paper portfolios and run history. The **native ZeroClaw daemon** is the only clock on `market-edge-claw-01` (`MARKETEDGE_NATIVE_CRON=1`). Config → Agents → the market agent → Cron lists one watchlist job and one recurring paper job per market: two schedule definitions per market, four total when India and US are both enabled. The paper job wakes every five minutes on weekdays; the API decides whether a verified completed candle can be evaluated. The former independent dispatcher is retired; do not install parallel workers.
 
@@ -85,16 +177,6 @@ It does not rerun paper evaluation, renew model budget or change a stored tradin
 Already-sent or uncertain parts are never resent automatically.
 
 In either paired market chat, `Dry run schedule` **only reads** the upcoming verified SQL windows: it does not claim, call Foundry, trade, or send Telegram, and is not a preview of edited native cron expressions. The signed-in owner's **Settings → Unattended Swing schedule** shows claimed verified-window attempts separately. Native paper runs outside those windows are recorded in native run history and SQL paper receipts, not as scheduled slot claims. Disabling a book prevents native paper dispatches and new claims; it does not block direct manual commands. The gateway uses its existing API managed identity and Foundry credential; pairing and Telegram are not scheduler credentials.
-
-## Extending the verified exchange calendar
-
-Open the Long Swing portfolio's **Settings → Exchange calendar**. The card shows the latest verified session, the number of future sessions, and whether there is enough coverage for a watchlist's ten-trading-session lifetime. A weekday trigger is not a verified session: holidays and early closes still need exchange evidence. Nine future sessions are insufficient even when tomorrow's paper-run windows exist.
-
-Choose **Extend through (exchange-local date)** and click **Extend from official calendar**. The API fetches published NSE cash-equity or NYSE holiday/session information for that market. It verifies the requested range (up to 180 days ahead), includes recent session coverage, and uses the existing `[portfolio].[ImportExchangeSessions]` procedure to add only missing sessions. The calendar is shared by all portfolios in that market. Published holidays, special hours and US daylight saving are retained; an unpublished year, unavailable source or conflicting saved session fails explicitly rather than assuming ordinary weekdays. Existing times and provenance are not silently replaced or deleted; discrepancies require administrator review.
-
-Only the signed-in portfolio owner can extend the calendar. Planner, executor and Telegram transport tokens cannot call this settings operation. The request accepts an end date, not client-supplied sessions or arbitrary source URLs. Repeating an extension does not duplicate sessions. An extension records a portfolio activity entry but never enables scheduling, reserves model budget, publishes a watchlist or evaluates paper trades.
-
-The read-only status endpoint is `GET /api/portfolios/{id}/calendar`; the owner extension endpoint is `POST /api/portfolios/{id}/calendar/extend` with `{"through":"2026-12-31"}`. This is separate from the planner's existing `GET .../agent/calendar`. If a nightly run failed for insufficient coverage, extend and check readiness before explicitly requesting another run. A later data-readiness or budget error remains a separate prerequisite and is not bypassed by calendar maintenance.
 
 ## Alternative standalone worker deployment (not for the Azure gateway books)
 

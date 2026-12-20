@@ -5,7 +5,7 @@ using MarketEdge.Api.Models;
 namespace MarketEdge.Api.Services;
 
 internal sealed record TelegramWatchlistPlan(string Ticker, decimal Trigger, decimal MaxEntry, decimal Stop,
-    int MaxQuantity, DateOnly FirstSession, DateOnly LastSession, string Status);
+    int MaxQuantity, DateOnly? FirstSession, DateOnly? LastSession, string Status);
 
 internal static class TelegramPortfolioMessages
 {
@@ -39,9 +39,9 @@ internal static class TelegramPortfolioMessages
     internal static string RankedSymbols(IReadOnlyList<string> tickers) => tickers.Count == 0 ? "None." :
         string.Join("\n", tickers.Select((ticker, i) => FormattableString.Invariant($"{i + 1}. {ticker}")));
 
-    internal static string Watchlist(string market, DateOnly session, IReadOnlyList<string> tickers, bool preview) =>
+    internal static string Watchlist(string market, DateOnly? session, IReadOnlyList<string> tickers, bool preview) =>
         FormattableString.Invariant($"**[{(market == "india" ? "India" : "US")} Swing] {(preview ? "Unpublished watchlist preview" : "Current watchlist")}**")
-        + FormattableString.Invariant($"\nSession: {session:yyyy-MM-dd}\n\n**Stocks ({tickers.Count})**\n")
+        + FormattableString.Invariant($"\nSession: {session?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "Next trading day"}\n\n**Stocks ({tickers.Count})**\n")
         + RankedSymbols(tickers);
 
     internal static string WatchlistPlans(IReadOnlyList<TelegramWatchlistPlan> plans, string currency)
@@ -56,8 +56,9 @@ internal static class TelegramPortfolioMessages
                 .Append(Number(plan.MaxEntry)).Append("\nInitial SL: ").Append(Number(plan.Stop))
                 .Append("\nQuantity cap: ").Append(plan.MaxQuantity.ToString(CultureInfo.InvariantCulture))
                 .Append("\nRisk at cap: ").Append(Money(riskCeiling, currency))
-                .Append("\nValid: ").Append(plan.FirstSession.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
-                .Append(" to ").Append(plan.LastSession.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                .Append("\nValid: ").Append(plan.FirstSession?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "Next trading day")
+                .Append(plan.LastSession is { } last ? " to " + last.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                    : " for 10 trading sessions")
                 .Append("\nStatus: ").Append(plan.Status);
         }
         text.Append("\n\nEntry requires an in-band completed candle. Actual size is capped by cash and risk rules; SL risk is estimated, not a guaranteed loss cap.");

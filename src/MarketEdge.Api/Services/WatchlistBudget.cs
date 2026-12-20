@@ -6,7 +6,10 @@ namespace MarketEdge.Api.Services;
 public sealed partial class PortfolioService
 {
     private bool ExplicitRun(PortfolioActor actor, PaperPortfolio row) =>
-        actor.WatchlistRunId is not null && actor.ScheduleJobId is null && AzureSwingBinding.For(config,row)?.ChatPlanner == actor.PrincipalId;
+        actor.WatchlistRunId is not null && actor.ScheduleJobId is null &&
+        (actor.Worker is { Kind: "review" } worker
+            ? worker.JobId == actor.WatchlistRunId && worker.PortfolioId == row.Id
+            : AzureSwingBinding.For(config,row)?.ChatPlanner == actor.PrincipalId);
 
     public Task<WatchlistBudgetPermit> ReserveWatchlistBudgetAsync(PortfolioActor actor, Guid id, WatchlistBudgetRequest request,
         SwingPortfolioContextService source, CancellationToken ct, DateOnly? scheduledSession = null) =>

@@ -43,6 +43,13 @@
     <Build Remove="**\*.sql" />
     <Build Include="Schemas\portfolio.sql;Tables\portfolio\Core.sql" />
   </ItemGroup>
+  <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'AutomationOnly'">
+    <Build Remove="**\*.sql" />
+    <Build Include="Tables\portfolio\Automation.sql" />
+    <ArtifactReference Include="$(PortfolioBaselineDacpac)">
+      <Private>True</Private>
+    </ArtifactReference>
+  </ItemGroup>
   <ItemGroup Condition="'$(PortfolioSchemaScope)' == 'WatchlistLifecycleOnly'">
     <Build Remove="**\*.sql" />
     <Build Include="Tables\portfolio\WatchlistItems.sql;Tables\portfolio\WatchlistBudgetReservations.sql" />

@@ -7,7 +7,7 @@ CREATE TABLE [portfolio].[WatchlistItems] (
     [Confidence] DECIMAL(19,6) NOT NULL,
     [Reason] NVARCHAR(2000) NOT NULL,
     [FirstSession] DATE NOT NULL,
-    [LastSession] DATE NOT NULL,
+    [LastSession] DATE NULL,
     [Status] NVARCHAR(16) NOT NULL,
     [Trigger] DECIMAL(19,6) NOT NULL,
     [MaxEntry] DECIMAL(19,6) NOT NULL,

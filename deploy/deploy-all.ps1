@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Full deployment: database schema + seed, API, and Worker to Azure.
+    Full deployment: database schema + seed, API, Python worker and portfolio worker to Azure.
 
 .PARAMETER ResourceGroup
     Azure resource group name.
@@ -23,6 +23,9 @@
 .PARAMETER WorkerAppName
     Worker App Service name. Default: market-edge-dr-worker-01
 
+.PARAMETER PortfolioWorkerAppName
+    Portfolio worker App Service name. Default: market-edge-dr-portfolio-worker-01
+
 .PARAMETER SeedData
     If specified, seeds the database after schema deployment.
 
@@ -33,7 +36,10 @@
     Skip API deployment.
 
 .PARAMETER SkipWorker
-    Skip Worker deployment.
+    Skip Python worker deployment.
+
+.PARAMETER SkipPortfolioWorker
+    Skip .NET portfolio worker deployment.
 
 .EXAMPLE
     .\deploy-all.ps1 `
@@ -57,11 +63,13 @@ param(
 
     [string]$ApiAppName = "market-edge-dr-api-01",
     [string]$WorkerAppName = "market-edge-dr-worker-01",
+    [string]$PortfolioWorkerAppName = "market-edge-dr-portfolio-worker-01",
 
     [switch]$SeedData,
     [switch]$SkipDatabase,
     [switch]$SkipApi,
     [switch]$SkipWorker,
+    [switch]$SkipPortfolioWorker,
 
     # Optional data-preserving SQL migration run before the dacpac publish.
     [string]$PreMigrationScript
@@ -92,37 +100,16 @@ if (-not $SkipDatabase) {
     Write-Host ""
 }
 
-# 2. Configure app settings
-Write-Host "--- Step 2: Configure App Settings ---" -ForegroundColor Cyan
-& "$ScriptDir\configure-apps.ps1" `
+& "$ScriptDir\deploy-apps.ps1" -Configure `
     -ResourceGroup $ResourceGroup `
     -ApiAppName $ApiAppName `
     -WorkerAppName $WorkerAppName `
+    -PortfolioWorkerAppName $PortfolioWorkerAppName `
+    -SkipApi:$SkipApi -SkipWorker:$SkipWorker -SkipPortfolioWorker:$SkipPortfolioWorker `
     -SqlServer $SqlServer `
     -SqlUser $SqlUser `
     -SqlPassword $SqlPassword `
     -StorageAccountName $StorageAccountName
 Write-Host ""
 
-# 3. Deploy API
-if (-not $SkipApi) {
-    Write-Host "--- Step 3: Deploy API ---" -ForegroundColor Cyan
-    & "$ScriptDir\deploy-api.ps1" `
-        -ResourceGroup $ResourceGroup `
-        -AppName $ApiAppName
-    Write-Host ""
-}
-
-# 4. Deploy Worker
-if (-not $SkipWorker) {
-    Write-Host "--- Step 4: Deploy Worker ---" -ForegroundColor Cyan
-    & "$ScriptDir\deploy-worker.ps1" `
-        -ResourceGroup $ResourceGroup `
-        -AppName $WorkerAppName
-    Write-Host ""
-}
-
 Write-Host "=== Deployment Complete ===" -ForegroundColor Magenta
-Write-Host ""
-Write-Host "API:    https://$ApiAppName.azurewebsites.net" -ForegroundColor Green
-Write-Host "Worker: https://$WorkerAppName.azurewebsites.net" -ForegroundColor Green

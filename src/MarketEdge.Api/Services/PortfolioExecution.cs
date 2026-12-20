@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,16 +10,27 @@ public sealed partial class PortfolioService
 {
     private static readonly TimeSpan FinalCandleGrace = TimeSpan.FromMinutes(5);
 
-    private IQueryable<PortfolioExchangeSession> Calendar(PaperPortfolio row) =>
-        db.Set<PortfolioExchangeSession>().AsNoTracking().Where(x => x.Market == row.Market);
+    internal static IQueryable<PortfolioExchangeSession> TradingSessions(MarketEdgeDbContext db, DateTimeOffset now) =>
+        db.Set<PortfolioExchangeSession>().AsNoTracking().Where(s => s.VerifiedAt <= now && s.Open.AddMinutes(5) <= now);
+
+    private IQueryable<PortfolioExchangeSession> Openings(PaperPortfolio row, DateTimeOffset now) =>
+        TradingSessions(db, now).Where(x => x.Market == row.Market);
+
+    private IQueryable<PortfolioPlan> SessionPlans(PaperPortfolio row, PortfolioExchangeSession session, DateTimeOffset now)
+    {
+        var days = Openings(row, now);
+        return db.Set<PortfolioPlan>().Where(p => p.PortfolioId == row.Id && p.Active
+            && p.ProfileVersion == row.ProfileVersion && p.At <= now && p.TargetSession <= session.Date
+            && (p.TargetSession == session.Date || p.At < session.Open
+                && !days.Any(d => d.Date >= p.TargetSession && d.Date < session.Date)));
+    }
 
     private Task<PortfolioExchangeSession?> OpenSessionAsync(PaperPortfolio row, DateTimeOffset now, CancellationToken ct) =>
-        Calendar(row).SingleOrDefaultAsync(x => x.Open <= now && now < x.Close && x.VerifiedAt <= now, ct);
+        Openings(row, now).SingleOrDefaultAsync(x => now < x.Close, ct);
 
     private Task<PortfolioExchangeSession?> PaperEvaluationSessionAsync(
         PaperPortfolio row, DateTimeOffset now, CancellationToken ct) =>
-        Calendar(row).SingleOrDefaultAsync(x => x.VerifiedAt <= now
-            && (x.Open <= now && now < x.Close || x.Close <= now && now < x.Close.AddMinutes(5)), ct);
+        Openings(row, now).SingleOrDefaultAsync(x => now < x.Close.AddMinutes(5), ct);
 
     private static void RequireLegacyMonitorStrategy(PaperPortfolio row)
     {
@@ -57,7 +69,7 @@ public sealed partial class PortfolioService
         PaperPortfolio row, PortfolioExchangeSession? session, DateTimeOffset now, CancellationToken ct)
     {
         if (session is null) return ("unavailable", false);
-        var prior = await Calendar(row).Where(x => x.Date < session.Date && x.VerifiedAt <= now)
+        var prior = await Openings(row, now).Where(x => x.Date < session.Date)
             .OrderByDescending(x => x.Date).Select(x => (DateOnly?)x.Date).FirstOrDefaultAsync(ct);
         if (prior is null) return ("unavailable", false);
         var data = row.Market == "india"
@@ -166,7 +178,7 @@ public sealed partial class PortfolioService
                 var queued = (await db.Set<PortfolioCommand>().Where(x => x.PortfolioId == id && x.Status == "pending")
                     .Select(x => x.PositionId).ToListAsync(ct)).ToHashSet();
                 // Liquidation needs a verified regime and current holding marks, not a plan, scanner data, or SMA.
-                var prior = riskOff ? null : await Calendar(row).Where(x => x.Date < session.Date && x.VerifiedAt <= now)
+                var prior = riskOff ? null : await Openings(row, now).Where(x => x.Date < session.Date)
                     .OrderByDescending(x => x.Date).Select(x => (DateOnly?)x.Date).FirstOrDefaultAsync(ct);
                 var evidence = prior is { } day ? await source.BuildAsync(row.Market, day, session.Open, ct,
                     additionalTickers: positions.Select(x => x.Ticker).Distinct(StringComparer.Ordinal).Take(250).ToArray()) : null;
@@ -228,13 +240,14 @@ public sealed partial class PortfolioService
             row.LastRunAt = now;
             Bump(row);
             var result = new SwingRunResult("processed", request.RequestId, session.Date, window, request.Slot, row.Revision, actions);
-            result = result with { Telegram = await EnqueueTelegramSwingAsync(row, result, now, ct) };
+            result = result with { Telegram = await EnqueueTelegramSwingAsync(row, result, now, ct, actor.Worker != null) };
             db.Add(new PortfolioTick(id, request.RequestId, session.Date, request.Slot, now, window, JsonSerializer.Serialize(result)));
             // Evidence and notification snapshot reads must finish in the same candle.
             var finished = clock.GetUtcNow();
             var deadline = window == session.Close ? session.Close.Add(FinalCandleGrace) : session.Close;
             if (finished < now || finished >= deadline || (window.HasValue && PaperEvaluationWindow(session, finished) != window))
                 throw Conflict("Session or evaluation window elapsed before the run completed.");
+            if (actor.Worker is { } claim) await CompleteWorkerJobAsync(claim, finished, ct);
             return result;
         }, ct);
 
@@ -260,9 +273,7 @@ public sealed partial class PortfolioService
         decimal cash, int capacity, string regime, SwingPortfolioContextResult? evidence, DateTimeOffset now,
         List<SwingRunAction> actions, CancellationToken ct)
     {
-        var plan = await db.Set<PortfolioPlan>().AsNoTracking().SingleOrDefaultAsync(x => x.PortfolioId == row.Id
-            && x.Active && x.TargetSession == session.Date && x.ProfileVersion == row.ProfileVersion
-            && x.At <= now, ct);
+        var plan = await SessionPlans(row, session, now).AsNoTracking().SingleOrDefaultAsync(ct);
         if (plan is null || capacity == 0 || evidence is not { Ready: true })
         {
             actions.Add(new("skip", plan is null ? "no_current_plan" : capacity == 0
@@ -288,8 +299,7 @@ public sealed partial class PortfolioService
         var openCount = open.Length;
         var atRisk = open.Count(x => x.CurrentStop < x.Entry);
         var equity = cash + open.Sum(x => x.Quantity * observations[x.Ticker].Price);
-        var items = await db.Set<PortfolioWatchItem>().Where(x => x.PortfolioId == row.Id
-            && x.Status == "active" && x.FirstSession <= session.Date && x.LastSession >= session.Date)
+        var items = await ActiveItems(row, session.Date, now)
             .OrderBy(x => x.ReviewPriority ?? x.Rank).ThenByDescending(x => x.PlanId == plan.Id).ThenBy(x => x.FirstSession)
             .ThenBy(x => x.Ticker).ToListAsync(ct);
         var origins = items.Select(i => i.PlanId).Append(plan.Id).Distinct().ToArray();

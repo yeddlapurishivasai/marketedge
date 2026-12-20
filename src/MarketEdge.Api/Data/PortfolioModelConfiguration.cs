@@ -12,12 +12,23 @@ public static class PortfolioModelConfiguration
     {
         builder.ConfigureWatchlistProposals();
         builder.ConfigureTelegramOutbox();
+        builder.Entity<PortfolioModel>().ToTable("Models", "portfolio");
+        builder.Entity<PortfolioBot>().ToTable("SharedBots", "portfolio");
+        builder.Entity<PortfolioDestination>().ToTable("Destinations", "portfolio");
+        builder.Entity<PortfolioAutomation>().ToTable("Automation", "portfolio");
+        var subscriptions = builder.Entity<PortfolioSubscription>().ToTable("Subscriptions", "portfolio");
+        subscriptions.HasKey(s => new { s.PortfolioId, s.DestinationId });
+        subscriptions.HasOne<PortfolioAutomation>().WithMany().HasForeignKey(s => s.PortfolioId);
+        builder.Entity<PortfolioWorkerJob>().ToTable("WorkerJobs", "portfolio");
+        builder.Entity<PortfolioHeartbeat>().ToTable("WorkerHeartbeat", "portfolio").Property(h => h.Id).ValueGeneratedNever();
+        builder.Entity<PortfolioNotificationPart>().ToTable("NotificationParts", "portfolio");
         // The old schema requires a bit on insert and requires it to be false when archived.
         builder.Entity<PaperPortfolio>().ToTable("Portfolios", "portfolio")
             .Property<bool>(LegacyEntryFlag).HasColumnName("Enabled");
         builder.Entity<PortfolioProfile>().ToTable("Profiles", "portfolio").HasKey(x => new { x.PortfolioId, x.Version });
         builder.Entity<PortfolioGrant>().ToTable("Grants", "portfolio").HasKey(x => new { x.PortfolioId, x.PrincipalId });
-        builder.Entity<PortfolioExchangeSession>().ToTable("ExchangeSessions", "portfolio").HasKey(x => new { x.Market, x.Date });
+        builder.Entity<PortfolioExchangeSession>().ToTable("OpeningCandles", "portfolio").HasKey(x => new { x.Market, x.Date });
+        builder.Entity<PortfolioExchangeSession>().Property(x => x.CandleClose).HasPrecision(19, 6);
         builder.Entity<SwingSchedule>().ToTable("SwingSchedules", "portfolio").HasKey(x => x.PortfolioId);
         builder.Entity<SwingScheduleJob>().ToTable("SwingScheduleJobs", "portfolio");
         builder.Entity<PortfolioPlan>().ToTable("Plans", "portfolio");

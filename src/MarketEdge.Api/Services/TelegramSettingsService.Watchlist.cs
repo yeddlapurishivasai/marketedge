@@ -94,8 +94,8 @@ public sealed partial class TelegramSettingsService
         }
         else
         {
-            tickers = await db.Set<PortfolioWatchItem>().Where(w => w.PortfolioId == id && w.Status == "active"
-                && w.FirstSession <= plan.TargetSession && w.LastSession >= plan.TargetSession)
+            tickers = await PortfolioService.UnexpiredItems(db, book, plan.TargetSession, at)
+                .Where(w => w.Status == "active" && w.FirstSession <= plan.TargetSession)
                 .OrderBy(w => w.ReviewPriority ?? w.Rank).ThenBy(w => w.Ticker).Select(w => w.Ticker).Take(101).ToArrayAsync(ct);
         }
         if (tickers.Length > 100 || tickers.Any(t => t.Length is 0 or > 30 || t.Any(c =>
@@ -103,25 +103,13 @@ public sealed partial class TelegramSettingsService
             throw new PortfolioError(409, "Invalid watchlist symbols.");
         var text = TelegramPortfolioMessages.Watchlist(book.Market, plan.TargetSession, tickers, request.ProposalId.HasValue);
         if (runSummaryText != null) text += "\n\n" + runSummaryText;
-        if (reviewResult != null)
-        {
-            if (reviewResult.ReviewedTickers is { } reviewed)
-                text += $"\n\n**Chart-reviewed new finalists ({reviewed.Count})**\n"
-                    + TelegramPortfolioMessages.RankedSymbols(reviewed);
-            text += "\n\n**Nightly review**\n" + PortfolioService.ReviewSummary(reviewResult)
-                + "\n\n**Priority**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Priority)
-                + "\n\n**Waiting for retest (do not chase)**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Waiting)
-                + "\n\n**Suspended**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Suspended)
-                + "\n\n**Retired**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Retired)
-                + "\n\n**Review unavailable (entry blocked)**\n" + TelegramPortfolioMessages.RankedSymbols(reviewResult.Unavailable);
-        }
+        if (reviewResult != null) text += ReviewDetails(reviewResult);
         if (request.RunStatus != null)
         {
             var selected = runSummary?.SelectedTickers ?? Array.Empty<string>();
-            var plans = await db.Set<PortfolioWatchItem>().AsNoTracking()
-                .Where(w => w.PortfolioId == id && ((w.Status == "active"
-                    && w.FirstSession <= plan.TargetSession && w.LastSession >= plan.TargetSession)
-                    || (w.PlanId == plan.Id && selected.Contains(w.Ticker))))
+            var plans = await PortfolioService.UnexpiredItems(db, book, plan.TargetSession, at).AsNoTracking()
+                .Where(w => w.Status == "active" && w.FirstSession <= plan.TargetSession
+                    || w.PlanId == plan.Id && selected.Contains(w.Ticker))
                 .OrderBy(w => w.ReviewPriority ?? w.Rank).ThenBy(w => w.Ticker)
                 .Select(w => new TelegramWatchlistPlan(w.Ticker, w.Trigger, w.MaxEntry, w.Stop, w.MaxQuantity,
                     w.FirstSession, w.LastSession, w.ReviewState == "unreviewed" ? w.Status : w.ReviewState)).ToArrayAsync(ct);
@@ -132,7 +120,7 @@ public sealed partial class TelegramSettingsService
                 "no_new_picks" => "\n\n**Watchlist run complete**\nNo new picks.",
                 "updated" => "\n\n**Watchlist run complete**\nNew picks added.",
                 "published" => "\n\n**Watchlist run complete**\nPlan published.",
-                "reviewed" => "\n\n**Nightly review complete**\nPriority is not a buy order; fresh entry-band, cash and risk checks still apply.",
+                "reviewed" => ReviewComplete,
                 _ => "\n\n**Watchlist run complete**\nExisting plan retained."
             };
         var token = cipher.Unprotect(bot);
@@ -145,6 +133,18 @@ public sealed partial class TelegramSettingsService
         await sendTx.CommitAsync(ct);
         return new(id, request.RequestId, book.Market, plan.TargetSession, tickers.Length, request.ProposalId.HasValue ? "preview" : "current");
     }
+
+    internal const string ReviewComplete = "\n\n**Nightly review complete**\nPriority is not a buy order; fresh entry-band, cash and risk checks still apply.";
+
+    internal static string ReviewDetails(WatchlistReviewResult result) =>
+        (result.ReviewedTickers is { } reviewed
+            ? $"\n\n**Chart-reviewed new finalists ({reviewed.Count})**\n" + TelegramPortfolioMessages.RankedSymbols(reviewed) : "")
+        + "\n\n**Nightly review**\n" + PortfolioService.ReviewSummary(result)
+        + "\n\n**Priority**\n" + TelegramPortfolioMessages.RankedSymbols(result.Priority)
+        + "\n\n**Waiting for retest (do not chase)**\n" + TelegramPortfolioMessages.RankedSymbols(result.Waiting)
+        + "\n\n**Suspended**\n" + TelegramPortfolioMessages.RankedSymbols(result.Suspended)
+        + "\n\n**Retired**\n" + TelegramPortfolioMessages.RankedSymbols(result.Retired)
+        + "\n\n**Review unavailable (entry blocked)**\n" + TelegramPortfolioMessages.RankedSymbols(result.Unavailable);
 
     internal static string FormatWatchlistRunSummary(TelegramWatchlistRunSummary? summary)
     {

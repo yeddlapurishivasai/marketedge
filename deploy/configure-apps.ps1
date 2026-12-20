@@ -71,14 +71,24 @@ if (-not $StorageConn) { throw "Failed to retrieve storage connection string" }
 # --- Configure API App Service ---
 Write-Host "`nConfiguring API ($ApiAppName)..." -ForegroundColor Cyan
 
-$apiSqlConn = "Server=$SqlServer;Database=MarketEdge;User Id=$SqlUser;Password=$PlainPassword;TrustServerCertificate=True;Encrypt=True;"
+$existingSql = az webapp config connection-string list `
+    --resource-group $ResourceGroup --name $ApiAppName `
+    --query "[?name=='MarketEdge'].value" --output tsv --only-show-errors
+if ($LASTEXITCODE) { throw "Cannot determine the API's existing SQL authentication mode." }
 
-az webapp config connection-string set `
-    --resource-group $ResourceGroup `
-    --name $ApiAppName `
-    --connection-string-type SQLAzure `
-    --settings MarketEdge="$apiSqlConn" `
-    --output none
+# A full deployment must not replace a managed identity with the Python worker's SQL login.
+if ($existingSql -match '(?:^|;)\s*Authentication\s*=\s*Active Directory (?:Managed Identity|MSI)\s*(?:;|$)') {
+    Write-Host "  Preserving the API's managed-identity SQL connection."
+} else {
+    $apiSqlConn = "Server=$SqlServer;Database=MarketEdge;User Id=$SqlUser;Password=$PlainPassword;TrustServerCertificate=True;Encrypt=True;"
+    az webapp config connection-string set `
+        --resource-group $ResourceGroup `
+        --name $ApiAppName `
+        --connection-string-type SQLAzure `
+        --settings MarketEdge="$apiSqlConn" `
+        --output none
+    if ($LASTEXITCODE) { throw 'API SQL configuration failed.' }
+}
 
 az webapp config appsettings set `
     --resource-group $ResourceGroup `

@@ -16,7 +16,7 @@ public interface ITelegramTopicTestSender
 public sealed class TelegramTopicTestSender : ITelegramTopicTestSender
 {
     // Bot API tokens are part of the URL. No logging handlers, redirects, proxy or trace propagation.
-    private static readonly HttpClient Client = new(new SocketsHttpHandler {
+    internal static readonly HttpClient Client = new(new SocketsHttpHandler {
         AllowAutoRedirect = false, UseProxy = false, UseCookies = false, ActivityHeadersPropagator = null,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5)
     }) { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 32_768 };

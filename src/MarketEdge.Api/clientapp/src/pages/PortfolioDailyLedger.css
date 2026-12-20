@@ -1,0 +1,61 @@
+.portfolio-ledger-nav,
+.portfolio-ledger-detail {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.portfolio-ledger-nav h2 { margin-right: auto; }
+.portfolio-ledger-day {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.portfolio-ledger-day h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  font-size: .94rem;
+  padding: 12px 15px;
+  background: var(--surface-hover);
+  border-radius: 12px 12px 0 0;
+}
+.portfolio-ledger-day h3 time { margin-right: auto; }
+.portfolio-ledger-day h3 span { font-size: .75rem; color: var(--text-secondary); font-weight: 500; }
+.portfolio-ledger-day > .portfolio-muted, .portfolio-ledger-day > details { padding: 8px 15px; }
+.portfolio-ledger-day ol { list-style: none; margin: 0; padding: 0; }
+.portfolio-ledger-day li {
+  padding: 14px 16px;
+  border-top: 1px solid var(--border-light);
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+}
+.portfolio-ledger-day li time { font-size: .78rem; color: var(--text-secondary); }
+.portfolio-ledger-trade {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(0, 4fr);
+  gap: 6px 20px;
+}
+.portfolio-ledger-trade strong { display: block; }
+.portfolio-ledger-trade > div { padding-left: 10px; border-left: 3px solid var(--primary); }
+.portfolio-ledger-trade.trade-entry > div { border-color: var(--paper-gain); }
+.portfolio-ledger-trade.trade-exit > div { border-color: var(--paper-loss); }
+.portfolio-ledger-trade .portfolio-row-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(88px, 100%), 1fr));
+  gap: 6px 14px;
+}
+.portfolio-ledger-trade p { grid-column: 2; }
+.portfolio-ledger-day summary {
+  padding-block: 10px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: .875rem;
+}
+.portfolio-ledger-detail span { white-space: pre-wrap; }
+@container (max-width: 700px) {
+  .portfolio-ledger-trade { grid-template-columns: 1fr; }
+  .portfolio-ledger-trade p { grid-column: auto; }
+}

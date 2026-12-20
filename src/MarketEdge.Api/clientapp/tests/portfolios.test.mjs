@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import { createElement, Fragment, useState } from 'react';
+import { createElement, Fragment, useEffect, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as jsxRuntime from 'react/jsx-runtime';
 import ts from 'typescript';
@@ -12,7 +12,7 @@ function transpile(file, require) {
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
-  const sandbox = { exports: {}, require };
+  const sandbox = { exports: {}, require, URLSearchParams };
   vm.runInNewContext(compiled, sandbox);
   return sandbox.exports;
 }
@@ -27,7 +27,7 @@ function loadApi(authFetch) {
 const portfolio = {
   id: '36a6c381-67b1-42b0-98ba-657a0e38e766', name: 'Paper Swing', market: 'india',
   currency: 'INR', strategy: 'long_swing', archived: false, revision: 3,
-  instructions: 'Prefer liquid stocks.', modelAlias: 'configured-model',
+  instructions: 'Prefer liquid stocks.',
   maxPositionAllocationPct: 20,
   cash: 10025.375, initialCapital: 12000.25, contributedCapital: 12000.25, equity: null, realizedPnl: -1.375,
   totalOpenRiskAmount: 3.6315, lastRunAt: null,
@@ -75,6 +75,61 @@ test('list and detail use shared authenticated reads without scheduling work or 
   ]);
 });
 
+test('daily commands never rewrite recurring settings or include a client clock', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push([path, init.method, JSON.parse(init.body)]);
+    return Response.json({ status: 'queued' });
+  });
+  const settings = { version: 1, autoStart: true, nightlyEnabled: false, nightlyTime: '05:30',
+    budgetUsd: 0.25, modelId: 'model', accountId: 'account', destinationIds: ['a', 'b'] };
+  await api.saveAutomation('a/b', settings);
+  await api.setDaily('a/b', true, 2);
+  await api.setDaily('a/b', false, 3);
+  await api.requestWatchlist('a/b', 4);
+  const confirmed = { settings, targetSession: '2026-12-21' };
+  await api.requestWatchlist('a/b', settings.version, confirmed);
+  await api.requestWatchlist('a/b', settings.version, { ...confirmed, forceAttempt: 2 });
+  const base = '/api/portfolios/a%2Fb';
+  assert.deepEqual(calls, [
+    [`${base}/schedule`, 'PUT', settings],
+    [`${base}/daily/start`, 'POST', { version: 2 }],
+    [`${base}/daily/stop`, 'POST', { version: 3 }],
+    [`${base}/watchlist/run`, 'POST', { version: 4 }],
+    [`${base}/watchlist/run`, 'POST', { version: settings.version, ...confirmed }],
+    [`${base}/watchlist/run`, 'POST', { version: settings.version, ...confirmed, forceAttempt: 2 }],
+  ]);
+});
+
+test('monitor polls one market without caching and stops only the requested review', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push([path, init.method ?? 'GET', init.cache, init.body]);
+    return Response.json({ portfolios: [] });
+  });
+  await api.fetchPortfolioMonitor('india', new AbortController().signal);
+  await api.stopWatchlist('p/1', 'job/2');
+  assert.deepEqual(calls, [
+    ['/api/portfolios/monitor?market=india', 'GET', 'no-store', undefined],
+    ['/api/portfolios/p%2F1/watchlist/job%2F2/stop', 'POST', undefined, undefined],
+  ]);
+});
+
+test('nightly history stays scoped to the portfolio and follows the exclusive server cursor', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push([path, init.method ?? 'GET', init.cache, init.signal]);
+    return Response.json({ runs: [], nextBefore: '2026-12-15:3' });
+  });
+  const { signal } = new AbortController();
+  const first = await api.fetchNightlyRuns('p/1', undefined, signal);
+  await api.fetchNightlyRuns('p/1', first.nextBefore, signal);
+  assert.deepEqual(calls, [
+    ['/api/portfolios/p%2F1/watchlist/runs', 'GET', 'no-store', signal],
+    ['/api/portfolios/p%2F1/watchlist/runs?before=2026-12-15%3A3', 'GET', 'no-store', signal],
+  ]);
+});
+
 test('writes send the exact JSON contract with unchanged revisions, request IDs, and signed decimal amounts', async () => {
   const calls = [];
   const api = loadApi(async (path, init) => {
@@ -82,7 +137,7 @@ test('writes send the exact JSON contract with unchanged revisions, request IDs,
     assert.equal(init.headers['Content-Type'], 'application/json');
     return Response.json(portfolio);
   });
-  const form = { name: portfolio.name, instructions: portfolio.instructions, modelAlias: portfolio.modelAlias,
+  const form = { name: portfolio.name, instructions: portfolio.instructions,
     maxPositionAllocationPct: 20 };
   const creation = { ...form, market: 'india', capital: 12000.25, strategy: 'index_derivatives_intraday' };
   const settings = { ...form, revision: 3 };
@@ -140,16 +195,91 @@ test('preserves revision conflicts, validation details, and authorization failur
 
 const display = transpile('portfolioDisplay.ts', () => { throw new Error('Unexpected display dependency'); });
 
+test('an active review appears immediately in nightly history before the history fetch finishes', () => {
+  const { PortfolioNightlyRuns } = transpile('pages/PortfolioNightlyRuns.tsx', id => {
+    if (id === 'react/jsx-runtime') return jsxRuntime;
+    if (id === 'react') return { useEffect, useState };
+    if (id === 'lucide-react') return { History: () => null };
+    if (id === './PortfolioRuns') return { StopReviewButton: ({ jobId }) => `Stop ${jobId}` };
+    assert.equal(id, '../portfoliosApi');
+    return {};
+  });
+  const html = renderToStaticMarkup(createElement(PortfolioNightlyRuns, {
+    id: portfolio.id, name: portfolio.name, latest: { id: 'active-job', at, status: 'running' },
+    stage: 'Analyzing candidates', online: true, refresh() {},
+  }));
+  assert.match(html, /Nightly run history[\s\S]*In progress[\s\S]*Analyzing candidates[\s\S]*Stop active-job/);
+  assert.doesNotMatch(html, /No nightly runs|Loading nightly runs/);
+});
+
+test('portfolio links select a workspace on the same market board, including tab links', () => {
+  for (const market of ['india', 'us']) {
+    const board = display.portfolioLink(market);
+    for (const tab of ['positions', 'watchlist', 'activity', 'settings']) {
+      const link = new URL(display.portfolioLink(market, 'p/1 & 2', tab), 'https://example.invalid');
+      assert.equal(link.pathname, board);
+      assert.equal(link.searchParams.get('portfolio'), 'p/1 & 2');
+      assert.equal(link.searchParams.get('tab') ?? 'positions', tab);
+    }
+  }
+});
+
+test('the run panel separates scheduled and active runs and keeps stop available on lost heartbeat', () => {
+  const { PortfolioRuns } = transpile('pages/PortfolioRuns.tsx', id => {
+    if (id === 'react/jsx-runtime') return jsxRuntime;
+    if (id === 'react') return { useState };
+    if (id === 'lucide-react') return { Sun: () => null, Moon: () => null, Square: () => null };
+    if (id === '../portfolioDisplay') return display;
+    return {};
+  });
+  const render = (row, workerOnline = true) => renderToStaticMarkup(createElement(PortfolioRuns, {
+    row: { name: portfolio.name, version: 2, nightlyEnabled: true, nightlyTime: '22:00', model: 'Example', ...row },
+    snapshot: { marketOpen: false, workerOnline }, stale: false, refresh() {},
+  }));
+  const scheduled = render({});
+  assert.match(scheduled, /Scheduled/);
+  assert.doesNotMatch(scheduled, /Stop today|Stop review|Running/);
+  const pending = render({ review: { id: 'job', status: 'queued', at } });
+  assert.match(pending, /Queued/);
+  assert.match(pending, /Stop review/);
+  const running = render({ review: { id: 'job', status: 'running', at }, reviewStage: 'Analyzing candidates' });
+  assert.match(running, /Running/);
+  assert.match(running, /Analyzing candidates/);
+  assert.doesNotMatch(running, /Stop today/);
+  const offline = render({ startedAt: at }, false);
+  assert.match(offline, /Not reporting/);
+  assert.match(offline, /Stop today/);
+  assert.doesNotMatch(offline, /Running|Stop review/);
+});
+
+const dailyLedger = transpile('pages/PortfolioDailyLedger.tsx', id => {
+  if (id === 'react/jsx-runtime') return jsxRuntime;
+  if (id === 'react') return { useEffect, useState };
+  if (id === '../portfolioDisplay') return display;
+  if (id === './PortfolioDailyLedger.css') return {};
+  assert.equal(id, '../portfolioActivityApi');
+  return { fetchPortfolioActivity() { throw new Error('No reads during render'); } };
+});
+
 const { PortfolioHistory, PortfolioMetrics } = transpile('pages/PortfolioHistory.tsx', id => {
   if (id === 'react/jsx-runtime') return jsxRuntime;
   if (id === 'react') return { Fragment, useState };
   if (id === 'lucide-react') return { ChevronDown: () => null };
+  if (id === './PortfolioDailyLedger') return dailyLedger;
   assert.equal(id, '../portfolioDisplay');
   return display;
 });
 const handlers = {
   onRemoveWatchItem() {}, onClosePosition() {}, onVoidPosition() {}, onCancelCommand() {},
 };
+
+test('watchlist shows the full trading-day lifetime until the exchange publishes an expiry', () => {
+  const html = renderHistory('watchlist', { ...detail,
+    watchlist: [{ ...detail.watchlist[0], lastSession: null }, detail.watchlist[1]],
+  });
+  assert.match(html, /After 10 trading sessions from 2026-11-30/);
+  assert.match(html, /Expires<\/dt><dd>2026-12-02/);
+});
 
 function renderHistory(view, data = detail, disabled = false) {
   return renderToStaticMarkup(createElement(PortfolioHistory, { view, detail: data, disabled, ...handlers }));
@@ -173,8 +303,57 @@ test('history renders only the selected view and only offers valid actions', () 
   assert.match(watch, /aria-label="Remove WATCH1 from watchlist">/);
   assert.doesNotMatch(watch, /aria-label="Remove WATCH2 from watchlist"|>Positions<\/h2>/);
   const activity = renderHistory('activity');
-  for (const section of ['Activity', 'Ledger']) assert.match(activity, new RegExp(`>${section}</h2>`));
-  assert.match(activity, /Opening balance/);
+  assert.match(activity, />Activity<\/h2>/);
+  assert.match(activity, /Loading activity…/);
+  assert.doesNotMatch(activity, /Opening balance|Trading is simulated|>Ledger<\/h2>/);
+});
+
+test('activity uses a separate authenticated read and an exclusive exchange-day cursor', async () => {
+  const calls = [];
+  const page = { days: [], timeZone: 'Asia/Kolkata', nextBefore: '2026-11-23' };
+  const { fetchPortfolioActivity } = transpile('portfolioActivityApi.ts', id => {
+    assert.equal(id, './api');
+    return { authFetch: async (url, init) => {
+      calls.push([url, init.method ?? 'GET', init.signal]);
+      return calls.length > 2 ? new Response(null, { status: 403 }) : Response.json(page);
+    } };
+  });
+  const { signal } = new AbortController();
+  const first = await fetchPortfolioActivity('paper/1', undefined, signal);
+  assert.deepEqual(first, page);
+  await fetchPortfolioActivity('paper/1', first.nextBefore, signal);
+  assert.deepEqual(calls, [
+    ['/api/portfolios/paper%2F1/activity', 'GET', signal],
+    ['/api/portfolios/paper%2F1/activity?before=2026-11-23', 'GET', signal],
+  ]);
+  await assert.rejects(fetchPortfolioActivity('other'), /not available to this user/);
+});
+
+test('daily activity keeps same-tick order, exchange times, unavailable data and collapsed raw history', () => {
+  const base = { at, ticker: 'ABC', quantity: 2, price: 22.5, previousStop: null, stop: null, fee: null, realizedPnl: null };
+  const page = { timeZone: 'Asia/Kolkata', nextBefore: null, days: [
+    { date: '2026-11-27', trades: [
+      { ...base, id: '1', kind: 'stop_move', previousStop: 21, stop: 23, reason: 'protect_profit' },
+      { ...base, id: '2', kind: 'exit', fee: 0.045, realizedPnl: -1.25, reason: 'stop_exit' },
+      { ...base, id: '3', kind: 'entry', reason: null },
+    ], details: [
+      { id: 'a', at, kind: 'opening', amount: 500, detail: 'Opening balance' },
+      { id: 'b', at, kind: 'watchlist_added', detail: 'WATCH1' },
+      { id: 'c', at, kind: 'created', detail: 'Claw portfolio created.' },
+    ] },
+    { date: '2026-11-25', trades: [], details: [] },
+  ] };
+  const html = renderToStaticMarkup(createElement(dailyLedger.PortfolioActivityDays, { page, currency: 'INR' }));
+  assert.match(html, /1 Entry<\/span><span>1 Exit<\/span><span>1 SL update/);
+  assert.match(html, /2026-11-27[\s\S]*18:30:00[\s\S]*ABC · SL update[\s\S]*ABC · Exit[\s\S]*ABC · Entry[\s\S]*2026-11-25/);
+  assert.match(html, /Old stop<\/dt><dd>₹21\.00[\s\S]*New stop<\/dt><dd>₹23\.00/);
+  assert.match(html, /protect profit/);
+  assert.match(html, /Fee<\/dt><dd>₹0\.045/);
+  assert.match(html, /is-loss">-₹1\.25/);
+  assert.match(html, /Reason: <\/span>—/);
+  assert.match(html, /<details><summary>Funding[\s\S]*₹500\.00[\s\S]*Opening balance[\s\S]*Approved watchlist additions[\s\S]*<\/details>/);
+  assert.doesNotMatch(html, /Claw|undefined|null/);
+  assert.match(html, /No trades or stop changes/);
 });
 
 test('archived history keeps its records but has no write actions', () => {
@@ -184,22 +363,6 @@ test('archived history keeps its records but has no write actions', () => {
   assert.match(html, /WATCH1/);
   assert.doesNotMatch(html, /aria-label="(?:Request close|Void |Remove |Cancel close command)|>Actions</);
   assert.match(html, /aria-label="Show PAPER1 details"/);
-});
-
-test('portfolio settings navigation links to available sections with accessible labels', () => {
-  const { PortfolioSettingsNavigation } = transpile('pages/PortfolioSettingsNavigation.tsx', id => {
-    assert.equal(id, 'react/jsx-runtime');
-    return jsxRuntime;
-  });
-  const swing = renderToStaticMarkup(createElement(PortfolioSettingsNavigation, { showSwingSections: true }));
-  assert.match(swing, /aria-label="Portfolio settings sections"/);
-  assert.match(swing, /href="#portfolio-basics-settings"/);
-  assert.match(swing, /href="#portfolio-calendar-settings"/);
-  assert.match(swing, /href="#portfolio-schedule-settings"/);
-  assert.match(swing, /href="#portfolio-telegram-settings"/);
-  assert.match(swing, /href="#portfolio-archive-settings"/);
-  const otherStrategy = renderToStaticMarkup(createElement(PortfolioSettingsNavigation, { showSwingSections: false }));
-  assert.doesNotMatch(otherStrategy, /portfolio-calendar-settings|portfolio-schedule-settings/);
 });
 
 test('expanded details distinguish an immutable entry thesis from a conditional challenger', () => {
@@ -312,6 +475,9 @@ test('compact tables keep P&L in the summary row and guard actions in collapsed 
   const watch = renderHistory('watchlist');
   assert.match(watch, /aria-controls="watch-detail-watch-active"/);
   assert.match(watch, /<tr id="watch-detail-watch-active" hidden=""[^>]*>[\s\S]*?Strong relative performance/);
+  assert.match(html, /<details class="portfolio-past"><summary>Closed and voided positions \(1\)[\s\S]+PAPER3/);
+  assert.match(watch, /<td data-label="Stop">₹40\.00<\/td>/);
+  assert.match(watch, /<details class="portfolio-past"><summary>Watchlist history \(1\)[\s\S]+WATCH2/);
 });
 
 test('position rows show return on entry value and current stop distance to the mark', () => {
@@ -346,6 +512,8 @@ test('agent derivatives show contracts and direction, use server P&L, and distin
     entryCost: 2000, unrealizedPnl: 500, initialStop: 0, currentStop: 0 };
   const html = renderHistory('positions', { ...detail, positions: [contract] });
   assert.match(html, /short · 2 option contracts × 50/);
+  assert.match(html, /Legacy simulation/);
+  assert.doesNotMatch(html, /Claw/);
   assert.match(html, /No Swing stop/);
   assert.match(html, /Entry collateral ₹2,000\.00/);
   assert.match(html, /aria-label="Record simulated close for INDEX SEP 6000 CALL"/);
@@ -355,7 +523,7 @@ test('agent derivatives show contracts and direction, use server P&L, and distin
   const metrics = renderToStaticMarkup(createElement(PortfolioMetrics,
     { portfolio: { ...portfolio, agentReservedCapital: 2000, hasUnboundedOpenRisk: true } }));
   assert.match(metrics, /Swing risk at stop/);
-  assert.match(metrics, /Agent collateral: ₹2,000\.00/);
+  assert.match(metrics, /Non-Swing collateral: ₹2,000\.00/);
   assert.match(metrics, /Open short losses can exceed collateral\./);
 });
 

@@ -19,7 +19,7 @@ public static class SwingRotationPolicy
 public sealed partial class PortfolioService
 {
     private IQueryable<PortfolioExchangeSession> VerifiedCloses(PaperPortfolio row, DateTimeOffset now) =>
-        Calendar(row).Where(s => s.VerifiedAt <= now && s.Close <= now);
+        Openings(row, now).Where(s => s.Close <= now);
 
     internal Task<int> CompletedSwingSessionsAsync(PaperPortfolio row, DateTimeOffset openedAt, DateTimeOffset now,
         CancellationToken ct) => VerifiedCloses(row, now).CountAsync(s => s.Close > openedAt, ct);

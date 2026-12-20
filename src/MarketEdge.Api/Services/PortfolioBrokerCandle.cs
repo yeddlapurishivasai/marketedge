@@ -9,24 +9,28 @@ public interface IKiteSwingCandleClient
         CancellationToken ct);
 }
 
-public sealed class BrokerCandles(BrokerSessions sessions, IKiteSwingCandleClient kite, SahiCandleClient sahi)
+public sealed class BrokerCandles(BrokerSessions sessions, IKiteSwingCandleClient kite, SahiCandleClient sahi,
+    CandleReads? reads = null)
 {
-    internal async Task<PortfolioObservedPrice?> ReadAsync(PortfolioActor owner, string ticker, DateTimeOffset end, CancellationToken ct)
+    internal async Task<PortfolioObservedPrice?> ReadAsync(PortfolioActor owner, string ticker, DateTimeOffset end,
+        CancellationToken ct, Guid? accountId = null)
     {
-        var (account, key, token) = await sessions.DataAsync(owner, ct);
+        var (account, key, token) = await sessions.DataAsync(owner, ct, accountId);
         try
         {
-            var price = account.Broker switch
+            Task<decimal?> Fetch(CancellationToken cancellation) => account.Broker switch
             {
-                "zerodha" => await kite.ReadCloseAsync(key, token, ticker, end, ct),
-                "sahi" => await sahi.ReadCloseAsync(token, ticker, end, ct),
+                "zerodha" => kite.ReadCloseAsync(key, token, ticker, end, cancellation),
+                "sahi" => sahi.ReadCloseAsync(token, ticker, end, cancellation),
                 _ => throw new PortfolioError(503, "broker-not-configured")
             };
-            await sessions.CheckAsync(account, ct);
+            var price = reads == null ? await Fetch(ct) :
+                await reads.ReadAsync(account.Broker, account.Id, account.Version, "india", ticker, end, Fetch, ct);
+            await sessions.CheckAsync(account, ct, accountId);
             return price.HasValue ? new(ticker, price.Value, end.ToUniversalTime(), account.Broker) : null;
         }
         catch (KiteCandleException e) when (e.Code == KiteCandleException.ReloginRequired)
-        { throw await sessions.RejectAsync(account, ct); }
+        { throw await sessions.RejectAsync(account, ct, accountId); }
         catch (KiteCandleException e) when (e.Code == KiteCandleException.QuotePermissionDenied)
         { throw new PortfolioError(403, "quote-permission-denied"); }
         catch (KiteCandleException) { throw new PortfolioError(503, "provider-unavailable"); }
@@ -51,17 +55,14 @@ public sealed partial class PortfolioService
 
         var held = await SwingPositions(portfolio).AsNoTracking()
             .AnyAsync(p => p.Status == "open" && p.Ticker == ticker, ct);
-        if (!held && !await (from item in db.Set<PortfolioWatchItem>()
-                             join plan in db.Set<PortfolioPlan>() on item.PortfolioId equals plan.PortfolioId
-                             where item.PortfolioId == id && plan.PortfolioId == id && plan.Active
-                                 && plan.TargetSession == session.Date && plan.ProfileVersion == portfolio.ProfileVersion
-                                 && item.FirstSession <= session.Date
-                                 && item.LastSession >= session.Date && item.Status == "active" && item.Ticker == ticker
+        if (!held && !await (from item in ActiveItems(portfolio, session.Date, now)
+                             join plan in SessionPlans(portfolio, session, now) on item.PortfolioId equals plan.PortfolioId
+                             where item.Ticker == ticker
                              select item.Id).AnyAsync(ct))
             throw Missing();
 
         // The broker connection belongs to the portfolio owner, not to the app making the tool call.
-        var quote = await candles.ReadAsync(new(portfolio.TenantId, portfolio.OwnerId), ticker, windowEnd, ct);
+        var quote = await candles.ReadAsync(new(portfolio.TenantId, portfolio.OwnerId), ticker, windowEnd, ct, agent.Worker?.AccountId);
         var finished = clock.GetUtcNow();
         var deadline = windowEnd == session.Close ? session.Close.AddMinutes(5) : session.Close;
         if (finished < now || finished >= deadline || windowEnd != PaperEvaluationWindow(session, finished))

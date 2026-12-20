@@ -13,7 +13,6 @@ export interface PortfolioSummary {
   archived: boolean;
   revision: number;
   instructions: string;
-  modelAlias: string;
   cash: number;
   contributedCapital: number;
   initialCapital: number;
@@ -54,9 +53,9 @@ export interface PortfolioWatchItem {
   rank: number;
   confidence: number;
   reason: string;
-  targetSession: string;
-  firstSession: string;
-  lastSession: string;
+  targetSession: string | null;
+  firstSession: string | null;
+  lastSession: string | null;
   status: string;
   trigger: number;
   maxEntry: number;
@@ -78,21 +77,6 @@ export interface SwingEntryThesis {
   priorityRationale: string;
 }
 
-export interface PortfolioLedgerEntry {
-  id: PortfolioId;
-  kind: string;
-  amount: number;
-  at: string;
-  note: string | null;
-}
-
-export interface PortfolioActivity {
-  id: PortfolioId;
-  kind: string;
-  at: string;
-  detail: string;
-}
-
 export interface PortfolioCommand {
   id: PortfolioId;
   positionId: PortfolioId;
@@ -102,16 +86,14 @@ export interface PortfolioCommand {
 
 export interface PortfolioDetail {
   portfolio: PortfolioSummary;
-  watchlistPlan: { targetSession: string; publishedAt: string } | null;
+  watchlistPlan: { targetSession: string | null; publishedAt: string } | null;
   positions: PortfolioPosition[];
   positionTheses?: Record<string, { entryThesis: SwingEntryThesis; replacement?: PortfolioWatchItem['replacement'] }>;
   watchlist: PortfolioWatchItem[];
-  activity: PortfolioActivity[];
-  ledger: PortfolioLedgerEntry[];
   commands: PortfolioCommand[];
 }
 
-type SettingsFields = Pick<PortfolioSummary, 'name' | 'instructions' | 'modelAlias'>;
+type SettingsFields = Pick<PortfolioSummary, 'name' | 'instructions'>;
 
 export type CreatePortfolioRequest = SettingsFields & { market: Market; capital: number; strategy?: PortfolioStrategy };
 export type PortfolioSettingsRequest = SettingsFields & Pick<PortfolioSummary, 'revision'> & {
@@ -157,7 +139,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     message = (await response.text()).trim();
   }
 
-  const fallback = response.status === 401 ? 'Sign in to access Claw Portfolios.'
+  const fallback = response.status === 401 ? 'Sign in to access paper portfolios.'
     : response.status === 403 ? 'You do not have permission for this portfolio request.'
     : response.status === 404 ? 'Portfolio or item not found.'
     : `Portfolio request failed (${response.status}).`;
@@ -170,6 +152,120 @@ function jsonBody(method: 'POST' | 'PUT', data: unknown): RequestInit {
 
 export async function fetchPortfolios(signal?: AbortSignal): Promise<PortfolioSummary[]> {
   return (await request(BASE, { signal })).json();
+}
+
+export interface AutomationSettings {
+  version: number;
+  accountId: string | null;
+  modelId: string | null;
+  budgetUsd: number;
+  autoStart: boolean;
+  nightlyEnabled: boolean;
+  nightlyTime: string;
+  destinationIds: string[];
+}
+export interface AutomationOutcome {
+  id: string;
+  at: string;
+  status: 'queued' | 'running' | 'completed' | 'stopped' | 'failed';
+  detail: string | null;
+  session: string;
+  budgetReserved: boolean;
+  attempt: number;
+}
+export interface MonitorRow {
+  id: string;
+  name: string;
+  strategy: string;
+  revision: number;
+  positions: number;
+  watchlist: number;
+  version: number;
+  autoStart: boolean;
+  canStart: boolean;
+  startedAt: string | null;
+  stoppedToday: boolean;
+  nextCheck: string | null;
+  daily: AutomationOutcome | null;
+  model: string | null;
+  nightlyEnabled: boolean;
+  nightlyTime: string | null;
+  review: AutomationOutcome | null;
+  reviewStage: string | null;
+  reviewStopped: boolean;
+}
+export interface PortfolioMonitor {
+  asOf: string;
+  workerOnline: boolean;
+  marketOpen: boolean;
+  portfolios: MonitorRow[];
+}
+
+export async function fetchPortfolioMonitor(market: Market, signal: AbortSignal): Promise<PortfolioMonitor> {
+  return (await request(`${BASE}/monitor?market=${encodeURIComponent(market)}`, { signal, cache: 'no-store' })).json();
+}
+
+export async function stopWatchlist(id: PortfolioId, jobId: string): Promise<void> {
+  await request(`${portfolioPath(id)}/watchlist/${segment(jobId)}/stop`, { method: 'POST' });
+}
+
+export interface ReviewWindow {
+  targetSession: string;
+  asOfSession: string;
+  publishedAt: string | null;
+  telegram: { total: number; sent: number; pending: number; lastSentAt: string | null } | null;
+}
+export interface ReviewReceipt {
+  id: string;
+  status: AutomationOutcome['status'] | 'already_reviewed';
+  at: string;
+  attempt: number;
+}
+export interface NightlyRun {
+  job: AutomationOutcome;
+  model: string | null;
+  stage: string | null;
+  telegram: ReviewWindow['telegram'];
+}
+export interface NightlyRunPage { runs: NightlyRun[]; nextBefore: string | null }
+
+export async function fetchNightlyRuns(id: PortfolioId, before: string | undefined, signal: AbortSignal): Promise<NightlyRunPage> {
+  const cursor = before ? `?before=${encodeURIComponent(before)}` : '';
+  return (await request(`${portfolioPath(id)}/watchlist/runs${cursor}`, { signal, cache: 'no-store' })).json();
+}
+
+export interface AutomationView {
+  settings: AutomationSettings;
+  marketOpen: boolean;
+  running: boolean;
+  stoppedToday: boolean;
+  nextCheck: string | null;
+  nextReview: string | null;
+  reviewAvailableAt: string | null;
+  reviewWindow: ReviewWindow | null;
+  canReview: boolean;
+  workerOnline: boolean;
+  blockers: string[];
+  daily: AutomationOutcome | null;
+  review: AutomationOutcome | null;
+}
+
+export async function getAutomation(id: PortfolioId, signal: AbortSignal): Promise<AutomationView> {
+  return (await request(`${portfolioPath(id)}/schedule`, { signal, cache: 'no-store' })).json();
+}
+
+export async function saveAutomation(id: PortfolioId, settings: AutomationSettings): Promise<AutomationView> {
+  return (await request(`${portfolioPath(id)}/schedule`, jsonBody('PUT', settings))).json();
+}
+
+export async function setDaily(id: PortfolioId, start: boolean, version: number): Promise<AutomationView> {
+  return (await request(`${portfolioPath(id)}/daily/${start ? 'start' : 'stop'}`, jsonBody('POST', { version }))).json();
+}
+
+export async function requestWatchlist(id: PortfolioId, version: number, options: {
+  settings?: AutomationSettings; targetSession?: string; forceAttempt?: number;
+} = {}): Promise<ReviewReceipt> {
+  return (await request(`${portfolioPath(id)}/watchlist/run`, jsonBody('POST', { version, ...options }))).json();
 }
 
 export async function createPortfolio(data: CreatePortfolioRequest): Promise<PortfolioSummary> {

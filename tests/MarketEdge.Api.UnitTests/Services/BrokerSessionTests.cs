@@ -54,6 +54,9 @@ public sealed class BrokerSessionTests
         await broker.ConnectAsync(a, new("AB1234", "first-token", expiry.AddHours(1)), default);
         await Assert.ThrowsAsync<PortfolioError>(() => broker.ConnectAsync(b, new("AB1234", "duplicate", expiry), default));
         await broker.ConnectAsync(b, new("CD2345", "second-token", expiry), default);
+        var selected = await broker.DataAsync(_alice, default, b.Id);
+        Assert.Equal("second-token", selected.Token);
+        await broker.CheckAsync(selected.Account, default, b.Id);
         Assert.Equal("first-token", (await broker.DataAsync(_alice, default)).Token);
         Assert.DoesNotContain("private-secret", a.ProtectedCredentials);
         Assert.DoesNotContain("first-token", a.ProtectedToken);
@@ -61,6 +64,7 @@ public sealed class BrokerSessionTests
         foreach (var owner in new[] { _alice with { TenantId = Guid.NewGuid() }, _alice with { PrincipalId = Guid.NewGuid() } })
         {
             Assert.Empty(await broker.ListAsync(owner, default));
+            await Assert.ThrowsAsync<PortfolioError>(() => broker.DataAsync(owner, default, b.Id));
             Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(() =>
                 broker.DisconnectAsync(owner, first.Id, true, default))).Status);
         }

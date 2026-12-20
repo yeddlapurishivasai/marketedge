@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MarketEdge.Api\MarketEdge.Api.csproj" AdditionalProperties="PortfolioWorker=true" />
+  </ItemGroup>
+  <Target Name="ExcludeApiContent" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(RelativePath)' == 'appsettings.json' Or '%(RelativePath)' == 'appsettings.Development.json' Or $([System.String]::Copy('%(RelativePath)').StartsWith('wwwroot'))" />
+    </ItemGroup>
+  </Target>
+</Project>

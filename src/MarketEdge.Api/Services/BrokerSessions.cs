@@ -147,11 +147,13 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
         await AdvanceAsync(a, ct);
     }
 
-    internal async Task<(BrokerAccount Account, string Key, string Token)> DataAsync(PortfolioActor owner, CancellationToken ct)
+    internal async Task<(BrokerAccount Account, string Key, string Token)> DataAsync(PortfolioActor owner, CancellationToken ct,
+        Guid? accountId = null)
     {
-        var a = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(b => b.IsDataDefault, ct);
+        var a = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(b =>
+            accountId.HasValue ? b.Id == accountId : b.IsDataDefault, ct);
         if (a is null || a.Status != "connected") throw new PortfolioError(409, "relogin-required");
-        if (Expired(a)) throw await RejectAsync(a, ct);
+        if (Expired(a)) throw await RejectAsync(a, ct, accountId);
         try
         {
             var session = JsonSerializer.Deserialize<SessionToken>(Protector(a, "session").Unprotect(a.ProtectedToken!))
@@ -162,20 +164,20 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
         { throw new PortfolioError(503, "broker-credential-unavailable"); }
     }
 
-    private IQueryable<BrokerAccount> Current(BrokerAccount a) => db.BrokerAccounts.Where(b =>
+    private IQueryable<BrokerAccount> Current(BrokerAccount a, Guid? accountId) => db.BrokerAccounts.Where(b =>
         b.Id == a.Id && b.TenantId == a.TenantId && b.OwnerId == a.OwnerId &&
-        b.IsDataDefault && b.Status == "connected" && b.Version == a.Version);
+        (accountId.HasValue ? b.Id == accountId : b.IsDataDefault) && b.Status == "connected" && b.Version == a.Version);
 
-    internal async Task CheckAsync(BrokerAccount a, CancellationToken ct)
+    internal async Task CheckAsync(BrokerAccount a, CancellationToken ct, Guid? accountId = null)
     {
-        if (Expired(a)) throw await RejectAsync(a, ct);
-        if (!await Current(a).AnyAsync(ct)) throw new PortfolioError(409, "broker-session-changed");
+        if (Expired(a)) throw await RejectAsync(a, ct, accountId);
+        if (!await Current(a, accountId).AnyAsync(ct)) throw new PortfolioError(409, "broker-session-changed");
     }
 
-    internal async Task<PortfolioError> RejectAsync(BrokerAccount a, CancellationToken ct)
+    internal async Task<PortfolioError> RejectAsync(BrokerAccount a, CancellationToken ct, Guid? accountId = null)
     {
         var version = Guid.NewGuid();
-        var affected = await Current(a).ExecuteUpdateAsync(set => set
+        var affected = await Current(a, accountId).ExecuteUpdateAsync(set => set
             .SetProperty(b => b.Status, "relogin-required").SetProperty(b => b.ProtectedToken, (string?)null)
             .SetProperty(b => b.Version, version), ct);
         return new PortfolioError(409, affected == 1 ? "relogin-required" : "broker-session-changed");

@@ -14,11 +14,6 @@ public sealed partial class PortfolioAgentController(PortfolioService service, S
     IConfiguration config, AuthOptions auth) : ControllerBase
 {
     [Authorize(Policy = PortfolioIdentity.Planning)]
-    [HttpGet("calendar")]
-    public Task<ClawSessionCalendar> Calendar(Guid id, [FromQuery] DateOnly from, [FromQuery] DateOnly through,
-        CancellationToken ct) => service.ReadPlanningCalendarAsync(Actor(), id, from, through, ct);
-
-    [Authorize(Policy = PortfolioIdentity.Planning)]
     [HttpPost("screen/reserve")]
     [RequestSizeLimit(1024)]
     public Task<WatchlistBudgetPermit> ReserveScreenBudget(Guid id, WatchlistBudgetRequest request,

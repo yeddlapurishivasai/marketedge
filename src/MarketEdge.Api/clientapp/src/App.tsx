@@ -20,7 +20,8 @@ import BreakoutsPage from './pages/BreakoutsPage';
 import RegimePage, { RegimeBanner } from './pages/RegimePage';
 import AiWorkspacePage from './pages/AiWorkspacePage';
 import BrokersPage from './pages/BrokersPage';
-import { PortfolioDetailPage, PortfoliosPage } from './pages/PortfoliosPage';
+import { PortfoliosPage } from './pages/PortfoliosPage';
+import { ModelsPage, TelegramPage } from './pages/PortfolioCatalog';
 import AuthMenu from './auth/AuthMenu';
 import './styles.css';
 
@@ -104,10 +105,11 @@ function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/portfolios" element={<Navigate to="/" replace />} />
-            <Route path="/portfolios/:portfolioId" element={<PortfolioDetailPage />} />
+            <Route path="/models" element={<ModelsPage />} />
+            <Route path="/telegram" element={<TelegramPage />} />
+            <Route path="/portfolios/:portfolioId" element={<PortfoliosPage />} />
             <Route path="/:market" element={<MarketMenu />} />
-            <Route path="/:market/portfolios" element={<PortfoliosPage />} />
-            <Route path="/:market/portfolios/:portfolioId" element={<PortfolioDetailPage />} />
+            <Route path="/:market/portfolios/:portfolioId?" element={<PortfoliosPage />} />
             <Route path="/:market/sectors" element={<SectorsPage />} />
             <Route path="/:market/sectors/:sectorId" element={<SectorDetail />} />
             <Route path="/:market/stocks" element={<StocksPage />} />
@@ -155,9 +157,9 @@ function Home() {
 }
 
 function MarketMenu() {
-  const { market } = useParams<{ market: string }>();
-  const m = market as Market;
+  const { market: m } = useParams<{ market: string }>();
   const navigate = useNavigate();
+  if (m !== 'india' && m !== 'us') return <Navigate to="/" replace />;
   const label = m === 'india' ? 'Indian Market' : 'US Market';
   const Icon = m === 'india' ? IndianRupee : DollarSign;
 
@@ -179,8 +181,18 @@ function MarketMenu() {
         </NavLink>}
         <NavLink to={`/${m}/portfolios`} className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
           <div className="menu-card-icon analysis"><Briefcase size={22} /></div>
-          <div className="menu-card-text"><h3>Claw Portfolios</h3><p>Simulated portfolios managed by Claw</p></div>
+          <div className="menu-card-text"><h3>Paper Portfolios</h3><p>Watchlists and simulated trading</p></div>
           <ChevronRight size={16} style={{ color: 'var(--text-muted)', marginLeft: 'auto' }} />
+        </NavLink>
+        <NavLink to="/models" className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
+          <div className="menu-card-icon analysis"><BrainCircuit size={22} /></div>
+          <div className="menu-card-text"><h3>Models</h3><p>Shared Azure Foundry deployments</p></div>
+          <ChevronRight size={16} style={{ marginLeft: 'auto' }} />
+        </NavLink>
+        <NavLink to="/telegram" className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
+          <div className="menu-card-icon stocks"><ArrowRightLeft size={22} /></div>
+          <div className="menu-card-text"><h3>Telegram</h3><p>Shared bot and group topics</p></div>
+          <ChevronRight size={16} style={{ marginLeft: 'auto' }} />
         </NavLink>
         <div className="menu-card" onClick={() => navigate(`/${m}/sectors`)}>
           <div className="menu-card-icon sectors"><LayoutGrid size={22} /></div>

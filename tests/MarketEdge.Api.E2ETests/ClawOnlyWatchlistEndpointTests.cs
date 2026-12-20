@@ -17,7 +17,26 @@ namespace MarketEdge.Api.E2ETests;
 public sealed class ClawOnlyWatchlistEndpointTests
 {
     [Fact]
-    public async Task OwnerCannotTriggerOrPublishAWatchlist()
+    public async Task ProductionRoutesExposeOwnerControlsWithoutLegacyWorkloads()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddControllers(options => options.Conventions.Add(new PaperPortfolioRoutes()))
+            .AddApplicationPart(typeof(PortfoliosController).Assembly);
+        await using var app = builder.Build();
+        app.MapControllers();
+        var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>()
+            .Select(e => e.RoutePattern.RawText!).ToArray();
+        Assert.DoesNotContain(routes, path => path.Contains("/calendar") || path.Contains("/agent/") || path.Contains("/grants/") ||
+            path.StartsWith("api/telegram/transport") || path.Contains("/{id:guid}/telegram/"));
+        foreach (var suffix in new[] { "daily/start", "daily/stop", "watchlist/run", "watchlist/runs", "watchlist/{jobId:guid}/stop", "activity" })
+            Assert.Contains($"api/portfolios/{{id:guid}}/{suffix}", routes);
+        Assert.Contains("api/portfolios/monitor", routes);
+        Assert.Contains("api/portfolios/catalog", routes);
+    }
+
+    [Fact]
+    public async Task OwnerCanRequestAReviewButCannotSubmitSelectionsToAgentRoutes()
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -49,7 +68,7 @@ public sealed class ClawOnlyWatchlistEndpointTests
         app.MapFallbackToFile("index.html").AllowAnonymous();
         await app.StartAsync();
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>().ToArray();
-        Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText == "api/portfolios/{id:guid}/watchlist/run");
+        Assert.Single(endpoints, e => e.RoutePattern.RawText == "api/portfolios/{id:guid}/watchlist/run");
         Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText is "api/portfolios/{id:guid}/agent/preview/submit"
             or "api/portfolios/{id:guid}/agent/preview/finalists/submit" or "api/portfolios/{id:guid}/agent/preview/reconcile");
         foreach (var suffix in new[] { "context", "plan", "screen/reserve", "watchlist/reconcile", "screen", "finalists", "finalists/submit",
@@ -60,8 +79,8 @@ public sealed class ClawOnlyWatchlistEndpointTests
         }
         using var client = app.GetTestClient();
         var path = $"/api/portfolios/{Guid.NewGuid()}";
-        using var retired = await client.PostAsync($"{path}/watchlist/run", null);
-        Assert.True(retired.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed);
+        using var invalid = await client.PostAsJsonAsync($"{path}/watchlist/run", new { tickers = new[] { "TCS" } });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var context = await client.GetAsync($"{path}/agent/context");
         using var publish = await client.PostAsync($"{path}/agent/plan", null);
         using var reconcile = await client.PostAsync($"{path}/agent/watchlist/reconcile", null);

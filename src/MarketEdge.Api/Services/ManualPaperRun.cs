@@ -40,13 +40,11 @@ public sealed partial class PortfolioService
             .OrderBy(p => p.Ticker).Select(p => p.Ticker).ToListAsync(ct);
         var (regime, verified) = await ResolveRegimeAsync(book, session, now, ct);
         var eligible = verified && regime is ("risk_on" or "selective_risk_on" or "caution" or "mixed");
+        var plans = SessionPlans(book, session, now);
         var candidates = eligible
-            ? await (from item in db.Set<PortfolioWatchItem>().AsNoTracking()
-                     where item.PortfolioId == id && item.Status == "active"
-                         && item.ReviewState != "suspend" && item.ReviewState != "review_unavailable"
-                         && item.FirstSession <= session.Date
-                         && item.LastSession >= session.Date && db.Set<PortfolioPlan>().Any(p => p.PortfolioId == id
-                             && p.Active && p.TargetSession == session.Date && p.ProfileVersion == book.ProfileVersion)
+            ? await (from item in ActiveItems(book, session.Date, now).AsNoTracking()
+                     where item.ReviewState != "suspend" && item.ReviewState != "review_unavailable"
+                         && plans.Any()
                      orderby item.Rank, item.Ticker select item.Ticker).ToListAsync(ct)
             : [];
         var allowYahoo = config?.GetValue<bool>("Portfolios:AllowYahooFills") == true;
@@ -89,13 +87,18 @@ public interface IManualYahooCandle
     Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct);
 }
 
-public sealed class ManualYahooCandle(HttpClient http) : IManualYahooCandle
+public sealed class ManualYahooCandle(HttpClient http, CandleReads? reads = null) : IManualYahooCandle
 {
-    public async Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
+    public Task<decimal?> ReadAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct) =>
+        reads == null ? FetchAsync(market, ticker, end, ct)
+            : reads.ReadAsync("yahoo", Guid.Empty, Guid.Empty, market, ticker, end, token => FetchAsync(market, ticker, end, token), ct);
+
+    private async Task<decimal?> FetchAsync(string market, string ticker, DateTimeOffset end, CancellationToken ct)
     {
-        if (market is not ("india" or "us") || ticker.Length is 0 or > 30 || !ticker.All(c =>
+        var benchmark = (market, ticker) is ("india", "^NSEI") or ("us", "^GSPC");
+        if (market is not ("india" or "us") || ticker.Length is 0 or > 30 || !benchmark && !ticker.All(c =>
             char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || ".-&".Contains(c))) throw new PortfolioError(400, "Invalid symbol.");
-        var symbol = market == "india" ? ticker + ".NS" : ticker.Replace('.', '-');
+        var symbol = benchmark ? ticker : market == "india" ? ticker + ".NS" : ticker.Replace('.', '-');
         var start = end.AddMinutes(-5).ToUnixTimeSeconds();
         var url = FormattableString.Invariant($"https://query1.finance.yahoo.com/v8/finance/chart/{Uri.EscapeDataString(symbol)}?period1={start}&period2={end.ToUnixTimeSeconds()}&interval=5m&includePrePost=false");
         try

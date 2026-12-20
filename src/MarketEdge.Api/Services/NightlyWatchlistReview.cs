@@ -10,7 +10,7 @@ public sealed partial class PortfolioService
         decimal? Low, decimal? Close, long? Volume);
     private sealed record PendingReview(Guid WatchItemId, string Ticker, int Rank, int? ReviewPriority,
         decimal Trigger, decimal MaxEntry, decimal Stop, int MaxQuantity, DateOnly FirstSession,
-        DateOnly LastSession, string ReviewState, PortfolioEntryThesis? EntryThesis, bool EvidenceAvailable,
+        DateOnly? LastSession, string ReviewState, PortfolioEntryThesis? EntryThesis, bool EvidenceAvailable,
         DateOnly? CompletedBarSession, decimal? CompletedClose, object?[][] DailyCandles, object? Candidate);
     private sealed record NightlyInput(PlanningInput Planning, PendingReview[] Pending, string Snapshot);
 
@@ -21,7 +21,7 @@ public sealed partial class PortfolioService
 
     private void RequireNightlyActor(PaperPortfolio row, PortfolioActor actor)
     {
-        if (!ExplicitRun(actor, row) || actor.WatchlistRunId == Guid.Empty
+        if (!ExplicitRun(actor, row) || actor.WatchlistRunId is null || actor.WatchlistRunId == Guid.Empty
             || actor.ScheduleJobId is not null || actor.NativeScheduleVersion is not null)
             throw Missing();
     }
@@ -41,11 +41,10 @@ public sealed partial class PortfolioService
     {
         RequireNightlyActor(row, actor);
         var input = await PlanningInputAsync(row, source, now, ct, null, budgeted: true, caller: actor);
-        if (input.Evidence.IsIntraday || input.Previous.Close > now)
+        if (input.Evidence.IsIntraday || input.Previous.Close > now
+            || actor.Worker is { } claim && input.Next.Date != claim.Session)
             throw Conflict("Watchlist review requires completed-session evidence.");
-        var items = await db.Set<PortfolioWatchItem>().AsNoTracking()
-            .Where(i => i.PortfolioId == row.Id && i.Status == "active"
-                && i.FirstSession <= input.Next.Date && i.LastSession >= input.Next.Date)
+        var items = await ActiveItems(row, input.Next.Date, now).AsNoTracking()
             .OrderBy(i => i.Ticker).ToArrayAsync(ct);
         if (items.Length > MaxWatchlist)
             throw Conflict("The pending watchlist exceeds the complete review limit. Review all items; do not truncate.");
@@ -90,9 +89,9 @@ public sealed partial class PortfolioService
     private Task<List<ReviewBar>> ReviewBarsAsync<T>(PaperPortfolio row, IQueryable<T> bars, string[] tickers,
         DateOnly asOf, DateTimeOffset now, CancellationToken ct) where T : Bar1DBase =>
         (from b in bars.AsNoTracking()
-         join s in Calendar(row) on b.BarDate equals s.Date
+         join s in Openings(row, now) on b.BarDate equals s.Date
          where tickers.Contains(b.Ticker) && b.BarDate <= asOf && b.BarDate >= asOf.AddDays(-120)
-             && s.Close <= now && s.VerifiedAt <= now
+             && s.Close <= now
          select new ReviewBar(b.Ticker, b.BarDate, b.Open, b.High, b.Low, b.Close, b.Volume)).ToListAsync(ct);
 
     public async Task<object> NightlyReviewScreenAsync(PortfolioActor actor, Guid id,
@@ -120,9 +119,10 @@ public sealed partial class PortfolioService
             if (await db.Set<PortfolioActivity>().AnyAsync(a => a.Id == actor.WatchlistRunId, ct)
                 || await db.Set<WatchlistReviewRun>().AnyAsync(r => r.Id == actor.WatchlistRunId, ct))
                 throw Conflict("This nightly invocation was already admitted. No paid retry.");
+            var limit = actor.Worker is null ? 150_000 : await ReserveWorkerBudgetAsync(actor, row, ct);
             db.Add(new PortfolioActivity(actor.WatchlistRunId!.Value, id, actor.PrincipalId,
                 "watchlist_review_started", review.Snapshot, now));
-            return new(id, review.Snapshot, request.TargetSession, true, 150_000);
+            return new(id, review.Snapshot, request.TargetSession, true, limit);
         }, ct, interactiveWatchlist: true);
 
     private async Task RequireNightlyReservationAsync(PortfolioActor actor, PaperPortfolio row, NightlyInput review,
@@ -150,7 +150,8 @@ public sealed partial class PortfolioService
         {
             SchemaVersion = "marketedge.swing-shadow.v1", SnapshotId = review.Snapshot, PortfolioId = id, row.Market,
             TargetSession = input.Next.Date, AsOfSession = input.Previous.Date,
-            Session = new { input.Next.Date, input.Next.Open, input.Next.Close }, PrerequisitesReady = true,
+            Session = input.Next.VerifiedAt == default ? null : new { input.Next.Date, input.Next.Open, input.Next.Close },
+            PrerequisitesReady = true,
             summary.Cash, PlanningEquity = summary.Equity,
             PlanningRegime = (await ResolveRegimeAsync(row, input.Next, now, ct)).Label,
             MaxSelected = MaxWatchlist, MaxPromptBytes, CostPerSharePerSide = 0m,
@@ -229,7 +230,7 @@ public sealed partial class PortfolioService
                 throw Invalid("Only global priority one may nominate a replacement.");
 
             var plan = await db.Set<PortfolioPlan>().SingleOrDefaultAsync(p => p.PortfolioId == id && p.Active, ct);
-            if (plan is null || plan.TargetSession != input.Next.Date || plan.AsOfSession != input.Previous.Date
+            if (actor.Worker is { Attempt: > 0 } || plan is null || plan.TargetSession != input.Next.Date || plan.AsOfSession != input.Previous.Date
                 || plan.ProfileVersion != row.ProfileVersion)
             {
                 if (plan != null) plan.Active = false;
@@ -290,7 +291,16 @@ public sealed partial class PortfolioService
             db.Add(new WatchlistReviewRun(actor.WatchlistRunId!.Value, id, actor.PrincipalId, plan.Id,
                 input.Next.Date, review.Snapshot, hash, now, JsonSerializer.Serialize(selection.Reviews, PlanningJson),
                 JsonSerializer.Serialize(result, PlanningJson)));
-            Event(row, actor, "watchlist_review_completed", ReviewSummary(result), now);
+            var awaitingOpen = input.Next.VerifiedAt == default;
+            Event(row, actor, "watchlist_review_completed", ReviewSummary(result, awaitingOpen), now);
+            if (actor.Worker is not null)
+            {
+                await db.SaveChangesAsync(ct);
+                await AuthorizeAsync(row, actor, "plan", ct);
+                await EnqueueWorkerReviewAsync(row, result, actor.WatchlistRunId.Value, awaitingOpen, now, ct);
+                await AuthorizeAsync(row, actor, "plan", ct);
+                await CompleteWorkerJobAsync(actor.Worker, clock.GetUtcNow(), ct);
+            }
             return result;
         }, ct, interactiveWatchlist: true);
 
@@ -319,8 +329,8 @@ public sealed partial class PortfolioService
         return result;
     }
 
-    internal static string ReviewSummary(WatchlistReviewResult result) =>
-        $"Nightly review for {result.TargetSession:yyyy-MM-dd}: reviewed {result.ReviewedCount}; "
+    internal static string ReviewSummary(WatchlistReviewResult result, bool awaitingOpen = false) =>
+        $"Nightly review for {(awaitingOpen ? "next trading day" : result.TargetSession.ToString("yyyy-MM-dd"))}: reviewed {result.ReviewedCount}; "
         + $"retained {result.Retained.Count}; waiting for retest {result.Waiting.Count}; suspended {result.Suspended.Count}; "
         + $"retired {result.Retired.Count}; review unavailable {result.Unavailable.Count}; added {result.Added.Count}.";
 }
