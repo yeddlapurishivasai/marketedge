@@ -50,8 +50,6 @@ internal sealed class ScalpFeed(IServiceScopeFactory scopes, IHttpClientFactory 
         VerifyOwner(owner);
         if (market is not ("india" or "us") || market == "us" && accountId.HasValue)
             throw new PortfolioError(400, "Choose India with a data account or US without a broker.");
-        if (market == "us" && !config.GetValue<bool>("Portfolios:AllowYahooFills"))
-            throw new PortfolioError(409, "Yahoo QQQ data is disabled.");
         var hours = FeedHours.For(market, session, config);
         var previous = FeedHours.Previous(market, session, config);
         var now = clock.GetUtcNow();
@@ -60,7 +58,7 @@ internal sealed class ScalpFeed(IServiceScopeFactory scopes, IHttpClientFactory 
         {
             using var http = clients.CreateClient(nameof(ScalpFeed));
             http.MaxResponseContentBufferSize = 512 * 1024;
-            if (market == "us") return await YahooMinutes.FetchAsync(http, previous, hours, end, ct);
+            if (market == "us") return await QqqHistory(http, previous, hours, end, ct);
 
             await using var scope = scopes.CreateAsyncScope();
             var account = await FeedAccount.OpenAsync(scope.ServiceProvider, owner, accountId, ct);
@@ -86,6 +84,48 @@ internal sealed class ScalpFeed(IServiceScopeFactory scopes, IHttpClientFactory 
         {
             ct.ThrowIfCancellationRequested();
             throw new PortfolioError(503, "Minute history could not be verified.");
+        }
+    }
+
+    internal static bool QqqEnabled(IConfiguration? settings) =>
+        AlpacaMinutes.Enabled(settings) || settings?.GetValue<bool>("Portfolios:AllowYahooFills") == true;
+
+    private async Task<MarketHistory> QqqHistory(HttpClient http, FeedHours previous, FeedHours current,
+        DateTimeOffset end, CancellationToken ct)
+    {
+        string? primaryIssue = null;
+        if (AlpacaMinutes.Enabled(config))
+        {
+            try
+            {
+                return await AlpacaMinutes.FetchAsync(http, config, cache, previous, current, end, ct);
+            }
+            catch (Exception ex) when (ex is PortfolioError || InvalidData(ex))
+            {
+                ct.ThrowIfCancellationRequested();
+                primaryIssue = ex switch
+                {
+                    PortfolioError error => error.Message,
+                    OperationCanceledException => "Alpaca timed out",
+                    HttpRequestException => "Alpaca unavailable",
+                    _ => "Alpaca QQQ minutes invalid"
+                };
+            }
+        }
+        if (!config.GetValue<bool>("Portfolios:AllowYahooFills"))
+            throw primaryIssue == null ? new PortfolioError(409, "No QQQ minute provider enabled.")
+                : new PortfolioError(503, $"{primaryIssue}. Yahoo fallback disabled.");
+
+        try
+        {
+            var history = await YahooMinutes.FetchAsync(http, previous, current, end, ct);
+            return primaryIssue == null ? history : history with { Source = $"Yahoo fallback ({primaryIssue})" };
+        }
+        catch (Exception ex) when (ex is PortfolioError || InvalidData(ex))
+        {
+            ct.ThrowIfCancellationRequested();
+            var reason = ex is PortfolioError error ? error.Message : "Yahoo QQQ minutes could not be verified.";
+            throw new PortfolioError(503, primaryIssue == null ? reason : $"{primaryIssue}. {reason}");
         }
     }
 

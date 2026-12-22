@@ -17,11 +17,19 @@ public sealed partial class PortfoliosController
 
     [HttpPost("{id:guid}/scalping/start")]
     public Task<ScalpDashboard> StartScalping(Guid id, AutomationCommand command, CancellationToken ct) =>
-        service.ScalpControlAsync(ScheduleOwner(), id, command.Version, true, ct);
+        service.ScalpControlAsync(ScheduleOwner(), id, command.Version, ScalpControl.Start, ct);
 
     [HttpPost("{id:guid}/scalping/pause")]
     public Task<ScalpDashboard> PauseScalping(Guid id, AutomationCommand command, CancellationToken ct) =>
-        service.ScalpControlAsync(ScheduleOwner(), id, command.Version, false, ct);
+        service.ScalpControlAsync(ScheduleOwner(), id, command.Version, ScalpControl.Pause, ct);
+
+    [HttpPost("{id:guid}/scalping/stop")]
+    public Task<ScalpDashboard> StopScalping(Guid id, AutomationCommand command, CancellationToken ct) =>
+        service.ScalpControlAsync(ScheduleOwner(), id, command.Version, ScalpControl.Stop, ct);
+
+    [HttpPost("{id:guid}/scalping/restart")]
+    public Task<ScalpDashboard> RestartScalping(Guid id, AutomationCommand command, CancellationToken ct) =>
+        service.ScalpControlAsync(ScheduleOwner(), id, command.Version, ScalpControl.Restart, ct);
 
     [HttpGet("{id:guid}/scalping/runs/{runId:guid}")]
     public Task<ScalpRunView> ScalpRun(Guid id, Guid runId, CancellationToken ct) =>

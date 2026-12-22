@@ -9,7 +9,7 @@ from itertools import groupby
 from pathlib import Path
 
 from astra import Reviewer, prompt, require
-from strategy import EMA_BUFFER, MINIMUM_TARGET, Trade, frames, replay, seed_emas
+from strategy import EMA_BUFFER, TargetRule, Trade, frames, replay, seed_emas
 
 IST = timezone(timedelta(hours=5, minutes=30))
 OPEN = time(9, 15)
@@ -82,7 +82,7 @@ def summary(name, days, rows):
                 ambiguous_bars=sum(t["ambiguous"] for t in rows))
 
 
-def compare(data, reviewer=None, *, ema_buffer=EMA_BUFFER, minimum_target=MINIMUM_TARGET):
+def compare(data, reviewer=None, *, ema_buffer=EMA_BUFFER, target_rule=TargetRule.FIRST_RETURN_50):
     daily, decisions, ledger, totals = [], [], [], []
     for name in (("mechanical", "astra") if reviewer else ("mechanical",)):
         rows = []
@@ -99,7 +99,7 @@ def compare(data, reviewer=None, *, ema_buffer=EMA_BUFFER, minimum_target=MINIMU
                                       setup=info["setup"], prior_points=info["closed_points"], **result))
                 return result["decision"] == "APPROVE"
 
-            trades = replay(bars, five, accept, ema_buffer=ema_buffer, minimum_target=minimum_target)
+            trades = replay(bars, five, accept, ema_buffer=ema_buffer, target_rule=target_rule)
             daily[i][name+"_trades"] = len(trades)
             daily[i][name+"_points"] = sum((t.points for t in trades), D(0))
             rows.extend(dict(portfolio=name, day=day, trade=j, **asdict(t))
@@ -123,7 +123,14 @@ def main():
     cli.add_argument("--end", type=date.fromisoformat, required=True)
     cli.add_argument("--mode", choices=("baseline", "audit", "astra"), default="baseline")
     cli.add_argument("--exact-ema", action="store_true", help="Require literal EMA touches for the original research archives")
-    cli.add_argument("--legacy-2r", action="store_true", help="Use the original NSE-R1 target without a 60-point minimum")
+    targets = cli.add_mutually_exclusive_group()
+    targets.add_argument("--legacy-2r", action="store_const", dest="target_rule", const=TargetRule.TWO_R,
+                         help="Use the original NSE-R1 2R target")
+    targets.add_argument("--legacy-floor", action="store_const", dest="target_rule", const=TargetRule.TWO_R_WITH_FLOOR,
+                         help="Use the NSE-R2 2R target with a 60-point minimum")
+    targets.add_argument("--legacy-fixed", action="store_const", dest="target_rule", const=TargetRule.FIXED_50,
+                         help="Use NSE-R4 repeated touches and the fixed 50-point target")
+    cli.set_defaults(target_rule=TargetRule.FIRST_RETURN_50)
     cli.add_argument("--cache", type=Path, help="External per-run receipt folder for audit or astra")
     cli.add_argument("--max-calls", type=int, help="Required cumulative cap for astra (1-100)")
     cli.add_argument("--output", type=Path, help="New external directory for optional CSV reports")
@@ -143,7 +150,7 @@ def main():
     data = sessions(args.candles, args.start, args.end)
     reviewer = Reviewer(args.cache, args.max_calls or 0) if args.cache else None
     totals, daily, ledger, decisions = compare(data, reviewer, ema_buffer=D(0) if args.exact_ema else EMA_BUFFER,
-                                             minimum_target=D(0) if args.legacy_2r else MINIMUM_TARGET)
+                                             target_rule=args.target_rule)
     for row in totals:
         print(row)
     if reviewer:

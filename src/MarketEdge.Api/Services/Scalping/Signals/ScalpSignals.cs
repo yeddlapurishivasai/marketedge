@@ -1,9 +1,19 @@
 namespace MarketEdge.Api.Services.Scalping;
 
+public enum ScalpTargetRule { TwoR, TwoRWithFloor, Fixed50 }
+public enum ScalpPullbackRule { LegacyTouch, FirstReturn10 }
+
 public sealed record ScalpSignal(string Source, string Setup, int Direction, decimal Mean, decimal Stop, string Snapshot)
 {
-    public decimal TargetFrom(decimal entry, decimal minimumPoints) =>
-        entry + Direction * Math.Max(2 * Math.Abs(entry - Stop), minimumPoints);
+    internal string Detail => Source == "mean" ? Setup : $"{Source}: {Setup}";
+
+    public decimal TargetFrom(decimal entry, ScalpTargetRule rule) => entry + Direction * (rule switch
+    {
+        ScalpTargetRule.Fixed50 => ScalpSignals.NiftyTargetPoints,
+        ScalpTargetRule.TwoRWithFloor => Math.Max(2 * Math.Abs(entry - Stop), ScalpSignals.LegacyNiftyFloor),
+        ScalpTargetRule.TwoR => 2 * Math.Abs(entry - Stop),
+        _ => throw new ArgumentOutOfRangeException(nameof(rule))
+    });
 }
 public sealed record ClosedScalp(string Source, string Side, DateTimeOffset EntryTime, DateTimeOffset ExitTime,
     decimal Points, string Reason);
@@ -12,7 +22,10 @@ public static partial class ScalpSignals
 {
     internal const int FirstMinute = 15, LastBreakMinute = 255;
     internal const decimal NiftyEmaBuffer = 3m;
-    internal const decimal NiftyMinimumTarget = 60m;
+    internal const decimal NiftyDisplacement = 10m;
+    internal const decimal NiftyTargetPoints = 50m;
+    internal const decimal LegacyNiftyFloor = 60m;
+    internal const decimal QqqDailyLossRate = 0.004m;
     private const int LastEmaMinute = 225;
     private sealed record Frame(MinuteBar Bar, decimal Mean, decimal Ema9, decimal Ema21, decimal Ema40);
 
@@ -23,9 +36,15 @@ public static partial class ScalpSignals
         _ => throw new ArgumentOutOfRangeException(nameof(market))
     };
 
+    internal static decimal DailyLoss(string market, decimal sessionOpen, decimal? qqqLossRate) =>
+        market == "us" && qqqLossRate is { } rate
+            ? Math.Round(sessionOpen * rate, 2, MidpointRounding.AwayFromZero)
+            : Distance(market, sessionOpen, 50);
+
     public static ScalpSignal? Detect(string market, IReadOnlyList<decimal> priorCloses,
         IReadOnlyList<MinuteBar> bars, IReadOnlyList<ClosedScalp>? closed = null, decimal emaBuffer = NiftyEmaBuffer,
-        decimal minimumTarget = NiftyMinimumTarget)
+        ScalpTargetRule targetRule = ScalpTargetRule.Fixed50, decimal? qqqLossRate = QqqDailyLossRate,
+        ScalpPullbackRule pullbackRule = ScalpPullbackRule.FirstReturn10)
     {
         int n = bars.Count;
         if (n is < FirstMinute or > LastBreakMinute || priorCloses.Count < 40 ||
@@ -44,6 +63,13 @@ public static partial class ScalpSignals
         if (priorCloses.Any(c => c <= 0)) return null;
 
         decimal Scale(decimal points) => Distance(market, bars[0].Open, points);
+        decimal tolerance = market == "india" ? emaBuffer : 0m;
+        decimal? displacement = pullbackRule switch
+        {
+            ScalpPullbackRule.LegacyTouch => null,
+            ScalpPullbackRule.FirstReturn10 => Scale(NiftyDisplacement),
+            _ => throw new ArgumentOutOfRangeException(nameof(pullbackRule))
+        };
         var five = Frames(priorCloses, bars);
         var current = five[^1];
         int direction = Math.Sign(current.Bar.Close - current.Mean);
@@ -66,10 +92,12 @@ public static partial class ScalpSignals
         else
         {
             if (n % 5 != 0 || n > LastEmaMinute) return null;
-            string setup = Pullback(five[^2], current, direction, market == "india" ? emaBuffer : 0m);
-            if (setup.Length == 0) return null;
+            var (source, setup) = displacement is decimal distance
+                ? FirstReturn(five, direction, tolerance, distance)
+                : ("ema", LegacyPullback(five[^2], current, direction, tolerance));
+            if (string.IsNullOrEmpty(setup)) return null;
             hits.Clear();
-            candidate = new("ema", setup, direction, current.Mean, current.Mean - direction * buffer, "");
+            candidate = new(source, setup, direction, current.Mean, current.Mean - direction * buffer, "");
         }
         // Like research signals(), classification is independent of the portfolio.
         // Only the blinded review snapshot needs already-closed trades.
@@ -78,7 +106,8 @@ public static partial class ScalpSignals
         var prior = closed.Where(t => t.EntryTime >= open && t.ExitTime >= t.EntryTime && t.ExitTime <= asOf)
             .OrderBy(t => t.ExitTime).ToArray();
         return candidate with { Snapshot = Snapshot(candidate, market, open, bars, five, prior, hits, candles, noise,
-            market == "india" ? minimumTarget : 0m) };
+            market == "india" ? targetRule : ScalpTargetRule.TwoR, DailyLoss(market, bars[0].Open, qqqLossRate),
+            displacement, tolerance) };
     }
 
     private static Frame[] Frames(IReadOnlyList<decimal> closes, IReadOnlyList<MinuteBar> bars)
@@ -113,7 +142,61 @@ public static partial class ScalpSignals
         return frames;
     }
 
-    private static string Pullback(Frame previous, Frame current, int d, decimal emaBuffer)
+    private static string TouchLabel(string name, decimal gap) => gap <= 0 ? name :
+        FormattableString.Invariant($"{name} (near {decimal.Round(gap, 2):0.00} pts)");
+
+    private static (string Source, string Setup) FirstReturn(Frame[] five, int d, decimal tolerance, decimal distance)
+    {
+        bool Aligned(Frame f) => d * (f.Ema9 - f.Ema21) > 0 && d * (f.Ema21 - f.Ema40) > 0;
+        decimal Gap(Frame f, decimal level) => d == 1 ? f.Bar.Low - level : level - f.Bar.High;
+        var current = five[^1];
+        if (!Aligned(current)) return ("", "");
+
+        // Reconstruct from completed bars, including contacts that lost to a breakout or were blocked.
+        bool fast = false, deep = false, mean = false;
+        for (int i = 0; i < five.Length - 1; i++)
+        {
+            var f = five[i];
+            if (!Aligned(f))
+            {
+                fast = deep = mean = false;
+                continue;
+            }
+            if (Gap(f, f.Ema9) <= tolerance) fast = false;
+            else if (d * (f.Bar.Close - f.Ema9) >= distance) fast = deep = true;
+            if (Gap(f, f.Ema21) <= tolerance) fast = deep = false;
+            if (Gap(f, f.Mean) <= 0) mean = false;
+            else if (d * (f.Bar.Close - f.Mean) >= distance) mean = true;
+        }
+
+        var previous = five[^2];
+        var bar = current.Bar;
+        decimal prior = previous.Bar.Close;
+        decimal priorBias = d * (prior - previous.Mean);
+        decimal gap21 = Gap(current, current.Ema21);
+        if (deep && gap21 <= tolerance && priorBias > 0 && d * (prior - previous.Ema21) > 0 &&
+            d * (bar.Close - current.Ema21) > 0)
+            return ("ema", TouchLabel("EMA21", gap21));
+
+        decimal range = bar.High - bar.Low;
+        bool recross = priorBias <= -distance;
+        if (Gap(current, current.Mean) <= 0 && (recross || mean && priorBias > 0) &&
+            range > 0 && 4 * d * (bar.Close - bar.Open) >= range &&
+            3 * (d == 1 ? bar.High - bar.Close : bar.Close - bar.Low) <= range)
+        {
+            string label = d == 1 ? "Session average bounce" : "Session average rejection";
+            if (recross) label += d == 1 ? " (reclaim)" : " (failed reclaim)";
+            return ("mean", label);
+        }
+
+        decimal gap9 = Gap(current, current.Ema9);
+        if (fast && gap21 > tolerance && gap9 <= tolerance && priorBias > 0 &&
+            d * (prior - previous.Ema9) > 0 && d * (bar.Close - current.Ema9) > 0)
+            return ("ema", TouchLabel("EMA9", gap9));
+        return ("", "");
+    }
+
+    private static string LegacyPullback(Frame previous, Frame current, int d, decimal emaBuffer)
     {
         decimal prior = previous.Bar.Close;
         if (d * (current.Ema9 - current.Ema21) <= 0 || d * (current.Ema21 - current.Ema40) <= 0 ||
@@ -124,9 +207,7 @@ public static partial class ScalpSignals
         {
             if (d * (prior - old) <= 0 || d * (current.Bar.Close - now) <= 0) return;
             var gap = d == 1 ? current.Bar.Low - now : now - current.Bar.High;
-            if (gap <= 0) levels.Add(name);
-            else if (gap <= tolerance)
-                levels.Add(FormattableString.Invariant($"{name} (near {decimal.Round(gap, 2):0.00} pts)"));
+            if (gap <= tolerance) levels.Add(TouchLabel(name, gap));
         }
         Check("EMA9", previous.Ema9, current.Ema9, emaBuffer);
         Check("EMA21", previous.Ema21, current.Ema21, emaBuffer);

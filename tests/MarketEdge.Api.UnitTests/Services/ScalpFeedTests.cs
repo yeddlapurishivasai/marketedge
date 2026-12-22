@@ -26,16 +26,18 @@ public sealed class ScalpFeedTests
         public override DateTimeOffset GetUtcNow() => Time;
     }
 
-    private sealed class Http(Func<HttpRequestMessage, string> reply) : HttpMessageHandler
+    private sealed class Http(Func<HttpRequestMessage, string> reply, Func<HttpRequestMessage, HttpStatusCode>? status) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Assert.Equal(HttpMethod.Get, request.Method);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply(request)) });
+            return Task.FromResult(new HttpResponseMessage(status?.Invoke(request) ?? HttpStatusCode.OK)
+                { Content = new StringContent(reply(request)) });
         }
     }
 
-    private static ServiceProvider Setup(Func<HttpRequestMessage, string> reply, Sockets? sockets = null)
+    private static ServiceProvider Setup(Func<HttpRequestMessage, string> reply, Sockets? sockets = null,
+        Func<HttpRequestMessage, HttpStatusCode>? status = null)
     {
         var services = new ServiceCollection();
         var database = Guid.NewGuid().ToString();
@@ -46,7 +48,7 @@ public sealed class ScalpFeedTests
         services.AddScoped<BrokerSessions>();
         services.AddScalpFeeds();
         services.AddSingleton<IFeedSocketFactory>(sockets ?? new Sockets());
-        services.AddHttpClient(nameof(ScalpFeed)).ConfigurePrimaryHttpMessageHandler(() => new Http(reply));
+        services.AddHttpClient(nameof(ScalpFeed)).ConfigurePrimaryHttpMessageHandler(() => new Http(reply, status));
         return services.BuildServiceProvider();
     }
 
@@ -204,6 +206,194 @@ public sealed class ScalpFeedTests
         Assert.Equal(1, requests);
     }
 
+    private static string QqqHistory(DateTimeOffset previous, DateTimeOffset current, int close, long[] timestamp)
+    {
+        static object Period(DateTimeOffset t, int minutes) =>
+            new { start = t.ToUnixTimeSeconds(), end = t.AddMinutes(minutes).ToUnixTimeSeconds() };
+        var meta = new
+        {
+            symbol = "QQQ", dataGranularity = "1m", instrumentType = "ETF", currency = "USD",
+            exchangeTimezoneName = "America/New_York", exchangeName = "NGM",
+            tradingPeriods = new[] { new[] { Period(previous, 390) }, new[] { Period(current, close) } }
+        };
+        var values = Enumerable.Repeat(500, timestamp.Length).ToArray();
+        var indicators = new { quote = new[] { new { open = values, high = values, low = values, close = values } } };
+        return JsonSerializer.Serialize(new { chart = new { result = new[] { new { meta, timestamp, indicators } }, error = (string?)null } });
+    }
+
+    private static IConfiguration EnableAlpaca(ServiceProvider services, DateTimeOffset now)
+    {
+        ((Clock)services.GetRequiredService<TimeProvider>()).Time = now;
+        var config = services.GetRequiredService<IConfiguration>();
+        config["Portfolios:Scalping:Alpaca:Enabled"] = "true";
+        config["APCA_API_KEY_ID"] = "fixture-id";
+        config["APCA_API_SECRET_KEY"] = "fixture-secret";
+        return config;
+    }
+
+    private static string AlpacaBars(DateTimeOffset start, int count, string? next = null, string symbol = "QQQ") =>
+        JsonSerializer.Serialize(new
+        {
+            symbol, next_page_token = next,
+            bars = Enumerable.Range(0, count).Select(i => new
+            {
+                t = start.AddMinutes(i).UtcDateTime, o = 610, h = 615, l = 605, c = 610 + i / 100m
+            })
+        });
+
+    [Fact]
+    public async Task AlpacaIsPrimaryAndPagesAFullWarmupWithoutRequestingTheFormingCandle()
+    {
+        var day = new DateOnly(2026, 3, 9);
+        var previous = FeedHours.Previous("us", day);
+        var current = FeedHours.For("us", day);
+        int calls = 0;
+        using var services = Setup(request =>
+        {
+            var uri = request.RequestUri!;
+            Assert.Equal("https://data.alpaca.markets/v2/stocks/QQQ/bars", uri.GetLeftPart(UriPartial.Path));
+            Assert.Equal("fixture-id", request.Headers.GetValues("APCA-API-KEY-ID").Single());
+            Assert.Equal("fixture-secret", request.Headers.GetValues("APCA-API-SECRET-KEY").Single());
+            Assert.DoesNotContain("fixture", uri.Query);
+            Assert.Contains("timeframe=1Min&feed=iex", uri.Query);
+            calls++;
+            if (calls <= 2)
+            {
+                Assert.Contains("start=2026-03-06T14:30:00Z", uri.Query);
+                Assert.Contains("end=2026-03-06T20:59:59Z", uri.Query);
+                if (calls == 1) return AlpacaBars(previous.Open, 200, "part+/2=");
+                Assert.Contains("page_token=part%2B%2F2%3D", uri.Query);
+                return AlpacaBars(previous.Open.AddMinutes(200), 190);
+            }
+            Assert.Contains("start=2026-03-09T13:30:00Z", uri.Query);
+            Assert.Contains("end=2026-03-09T13:31:59Z", uri.Query);
+            return AlpacaBars(current.Open, 2);
+        });
+        var config = EnableAlpaca(services, current.Open.AddMinutes(2).AddSeconds(55));
+        var feed = services.GetRequiredService<IScalpFeed>();
+        var history = await feed.HistoryAsync(Owner, "us", null, day, current.Close, default);
+        Assert.Equal("Alpaca (iex)", history.Source);
+        Assert.Equal(78, history.PriorCloses.Length);
+        Assert.Equal(611.89m, history.PriorCloses[^1]);
+        Assert.Equal(2, history.Minutes.Length);
+        Assert.Equal(current.Open.AddMinutes(1), history.Minutes[^1].Start);
+        config["Portfolios:AllowYahooFills"] = "false";
+        var again = await feed.HistoryAsync(Owner, "us", null, day, current.Close, default);
+        Assert.Equal(history.Minutes, again.Minutes);
+        Assert.Equal(4, calls);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("forbidden")]
+    [InlineData("incomplete")]
+    [InlineData("duplicate")]
+    [InlineData("wrong-symbol")]
+    [InlineData("invalid-price")]
+    [InlineData("invalid-json")]
+    public async Task YahooFallbackRevalidatesBothWindowsAndNeverReceivesAlpacaHeaders(string problem)
+    {
+        var day = new DateOnly(2026, 11, 27);
+        var current = FeedHours.For("us", day);
+        var previous = FeedHours.Previous("us", day);
+        int alpaca = 0, yahoo = 0;
+        using var services = Setup(request =>
+        {
+            if (request.RequestUri!.Host == "data.alpaca.markets")
+            {
+                alpaca++;
+                Assert.Contains("feed=sip", request.RequestUri.Query);
+                if (problem == "forbidden") return "private-provider-message";
+                if (alpaca == 1) return AlpacaBars(previous.Open, 390);
+                Assert.Contains("end=2026-11-27T17:59:59Z", request.RequestUri.Query);
+                return problem switch
+                {
+                    "incomplete" => AlpacaBars(current.Open, 209),
+                    "duplicate" => AlpacaBars(current.Open, 210).Replace("14:31:00Z", "14:30:00Z"),
+                    "wrong-symbol" => AlpacaBars(current.Open, 210, symbol: "SPY"),
+                    "invalid-price" => AlpacaBars(current.Open, 210).Replace("\"l\":605", "\"l\":620"),
+                    "invalid-json" => "{private-provider-message",
+                    _ => throw new InvalidOperationException()
+                };
+            }
+            yahoo++;
+            Assert.Equal("query1.finance.yahoo.com", request.RequestUri.Host);
+            Assert.False(request.Headers.Contains("APCA-API-KEY-ID"));
+            Assert.False(request.Headers.Contains("APCA-API-SECRET-KEY"));
+            var times = Enumerable.Range(0, 390).Select(i => previous.Open.AddMinutes(i).ToUnixTimeSeconds())
+                .Concat(Enumerable.Range(0, 210).Select(i => current.Open.AddMinutes(i).ToUnixTimeSeconds()));
+            return QqqHistory(previous.Open, current.Open, 210, [.. times]);
+        }, status: request => problem == "forbidden" && request.RequestUri!.Host == "data.alpaca.markets"
+            ? HttpStatusCode.Forbidden : HttpStatusCode.OK);
+        var config = EnableAlpaca(services, current.Close);
+        config["Portfolios:Scalping:Alpaca:Feed"] = "sip";
+        if (problem == "missing") config["APCA_API_SECRET_KEY"] = null;
+        var history = await services.GetRequiredService<IScalpFeed>().HistoryAsync(Owner, "us", null, day, current.Close, default);
+        Assert.StartsWith("Yahoo fallback", history.Source);
+        Assert.DoesNotContain("private-provider-message", history.Source);
+        Assert.DoesNotContain("fixture", history.Source);
+        Assert.Equal(problem == "missing" ? 0 : problem == "forbidden" ? 1 : 2, alpaca);
+        Assert.Equal(1, yahoo);
+        Assert.Equal(210, history.Minutes.Length);
+        Assert.All(history.PriorCloses, close => Assert.Equal(500m, close));
+    }
+
+    [Fact]
+    public async Task QqqExhaustedFeedsFailClosedAndCancellationDoesNotStartFallback()
+    {
+        using var canceled = new CancellationTokenSource();
+        var calls = 0;
+        using var services = Setup(_ =>
+        {
+            if (++calls == 4)
+            {
+                canceled.Cancel();
+                canceled.Token.ThrowIfCancellationRequested();
+            }
+            throw new HttpRequestException("private-provider-message");
+        });
+        var hours = FeedHours.For("us", Day);
+        var config = EnableAlpaca(services, hours.Close);
+        var feed = services.GetRequiredService<IScalpFeed>();
+        Task<MarketHistory> Read() => feed.HistoryAsync(Owner, "us", null, Day, hours.Close, canceled.Token);
+        config["Portfolios:AllowYahooFills"] = "false";
+        var disabled = await Assert.ThrowsAsync<PortfolioError>(Read);
+        Assert.Contains("fallback disabled", disabled.Message);
+        Assert.Equal(1, calls);
+        config["Portfolios:AllowYahooFills"] = "true";
+        var unavailable = await Assert.ThrowsAsync<PortfolioError>(Read);
+        Assert.Contains("Alpaca", unavailable.Message);
+        Assert.Contains("Yahoo", unavailable.Message);
+        Assert.DoesNotContain("private-provider-message", unavailable.Message);
+        Assert.Equal(3, calls);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(Read);
+        Assert.Equal(4, calls);
+    }
+
+    [Theory]
+    [InlineData(390)]
+    [InlineData(181)]
+    public async Task QqqIgnoresYahooSnapshotsOutsideCompletedMinutesButStillRequiresTheWarmup(int completed)
+    {
+        var current = FeedHours.For("us", Day);
+        var previous = FeedHours.Previous("us", Day);
+        var end = current.Open.AddMinutes(completed);
+        var timestamps = Enumerable.Range(0, 391).Select(i => previous.Open.AddMinutes(i).ToUnixTimeSeconds())
+            .Concat(Enumerable.Range(0, completed + 1).Select(i => current.Open.AddMinutes(i).ToUnixTimeSeconds()))
+            .Append(current.Close.AddDays(3).ToUnixTimeSeconds()).ToList();
+        using var services = Setup(_ => QqqHistory(previous.Open, current.Open, 390, [.. timestamps]));
+        ((Clock)services.GetRequiredService<TimeProvider>()).Time = current.Close.AddDays(3);
+        var feed = services.GetRequiredService<IScalpFeed>();
+        Task<MarketHistory> Read() => feed.HistoryAsync(Owner, "us", null, Day, end, default);
+
+        var history = await Read();
+        Assert.Equal(78, history.PriorCloses.Length);
+        Assert.Equal(completed, history.Minutes.Length);
+        Assert.Equal(end.AddMinutes(-1), history.Minutes[^1].Start);
+        timestamps.Remove(previous.Close.AddMinutes(-1).ToUnixTimeSeconds());
+        await Assert.ThrowsAsync<PortfolioError>(() => Read());
+    }
+
     [Fact]
     public async Task UsRequiresPermissionNotAnIndiaAccountAndVerifiesShortSessionAndMinuteCoverage()
     {
@@ -219,19 +409,10 @@ public sealed class ScalpFeedTests
             Assert.Null(request.Headers.Authorization);
             Assert.EndsWith("/chart/QQQ", request.RequestUri!.AbsolutePath);
             Assert.Contains("includePrePost=false", request.RequestUri.Query);
-            static object Period(DateTimeOffset t, int minutes) =>
-                new { start = t.ToUnixTimeSeconds(), end = t.AddMinutes(minutes).ToUnixTimeSeconds() };
-            var meta = new
-            {
-                symbol = "QQQ", dataGranularity = "1m", instrumentType = "ETF", currency = "USD",
-                exchangeTimezoneName = "America/New_York", exchangeName = "NGM",
-                tradingPeriods = new[] { new[] { Period(previous, 390) }, new[] { Period(current, close) } }
-            };
             var timestamp = Enumerable.Range(0, 390).Select(i => previous.AddMinutes(i).ToUnixTimeSeconds())
-                .Concat(Enumerable.Range(0, count).Select(i => current.AddMinutes(duplicate && i == 2 ? 1 : i).ToUnixTimeSeconds())).ToArray();
-            var values = Enumerable.Repeat(500, timestamp.Length).ToArray();
-            var indicators = new { quote = new[] { new { open = values, high = values, low = values, close = values } } };
-            return JsonSerializer.Serialize(new { chart = new { result = new[] { new { meta, timestamp, indicators } }, error = (string?)null } });
+                .Concat(Enumerable.Range(0, count).Select(i => current.AddMinutes(duplicate && i == 2 ? 1 : i).ToUnixTimeSeconds()))
+                .Append(current.AddMinutes(210).ToUnixTimeSeconds()).ToArray();
+            return QqqHistory(previous, current, close, timestamp);
         });
         var feed = services.GetRequiredService<IScalpFeed>();
         Task<MarketHistory> Read(Guid? id = null) => feed.HistoryAsync(Owner, "us", id, new(2026, 11, 27), Now, default);
@@ -338,6 +519,39 @@ public sealed class ScalpFeedTests
         Assert.Equal(25026, stream.Current.Price);
         await deadline.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await stream.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task KiteReconnectsAfterSilenceAndReturnsTheFirstFreshTickAfterTheGap()
+    {
+        static byte[] Index(DateTimeOffset at)
+        {
+            var bytes = new byte[36];
+            bytes[1] = 1;
+            bytes[3] = 32;
+            BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(4), 256265);
+            BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(8), 2502600);
+            BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(32), (int)at.ToUnixTimeSeconds());
+            return bytes;
+        }
+        var later = Now.AddSeconds(5);
+        var first = new Socket([Index(Now)]);
+        var second = new Socket([Index(later)]);
+        using var services = Setup(_ => """
+            instrument_token,tradingsymbol,name,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange
+            256265,NIFTY 50,NIFTY 50,,0,0,0,EQ,INDICES,NSE
+            41,NIFTY26D1825050CE,NIFTY,2026-12-18,25050,0.05,65,CE,NFO-OPT,NFO
+            """, new Sockets(first, second));
+        var account = await ConnectAsync(services, "zerodha", true);
+        var feed = services.GetRequiredService<IScalpFeed>();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var stream = feed.StreamAsync(Owner, account, Day, () => null, deadline.Token).GetAsyncEnumerator();
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal(Now, stream.Current.ReceivedAt);
+        ((Clock)services.GetRequiredService<TimeProvider>()).Time = later;
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal(later, stream.Current.ReceivedAt);
+        Assert.Equal(first.Sent[0], second.Sent[0]);
     }
 
     [Fact]

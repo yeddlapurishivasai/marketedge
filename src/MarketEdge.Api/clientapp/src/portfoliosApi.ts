@@ -219,6 +219,7 @@ export interface ScalpSettings {
 export interface ScalpDashboard {
   settings: ScalpSettings | null;
   running: boolean;
+  stopRequestedAt: string | null;
   online: boolean;
   blocker: string | null;
   defaultAccount: string | null;
@@ -230,7 +231,8 @@ export interface ScalpRunSummary {
   id: string;
   date: string;
   createdAt: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'attention' | 'locked';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'attention' | 'locked' | 'stopping' | 'stopped' | 'restarting';
+  restartBlocker?: string | null;
   model: string;
   source: string;
   error: string | null;
@@ -316,8 +318,9 @@ export async function saveScalping(id: PortfolioId, settings: ScalpSettings): Pr
   return (await request(`${portfolioPath(id)}/scalping`, jsonBody('PUT', settings))).json();
 }
 
-export async function setScalping(id: PortfolioId, start: boolean, version: number): Promise<ScalpDashboard> {
-  const action = start ? 'start' : 'pause';
+export type ScalpControl = 'start' | 'pause' | 'stop' | 'restart';
+
+export async function setScalping(id: PortfolioId, action: ScalpControl, version: number): Promise<ScalpDashboard> {
   return (await request(`${portfolioPath(id)}/scalping/${action}`, jsonBody('POST', { version }))).json();
 }
 

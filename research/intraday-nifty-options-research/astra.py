@@ -15,6 +15,10 @@ PROFILE = PLUGIN / "agents" / "nifty-signoff.agent.md"
 AGENT = "nifty-paper-review:nifty-signoff"
 FLOOR_PROFILE = PLUGIN / "agents" / "nifty-signoff-r2.agent.md"
 FLOOR_AGENT = "nifty-paper-review:nifty-signoff-r2"
+FIXED_PROFILE = PLUGIN / "agents" / "nifty-signoff-r4.agent.md"
+FIXED_AGENT = "nifty-paper-review:nifty-signoff-r4"
+FIRST_RETURN_PROFILE = PLUGIN / "agents" / "nifty-signoff-r5.agent.md"
+FIRST_RETURN_AGENT = "nifty-paper-review:nifty-signoff-r5"
 FIELDS = {"policy", "decision", "side", "confidence", "market_condition",
           "entry_quality", "stop_quality", "reason"}
 
@@ -108,8 +112,14 @@ class Reviewer:
 
     def review(self, day: str, data: dict) -> dict:
         text = prompt(data)
-        policy, agent, profile = (("NSE-R2", FLOOR_AGENT, FLOOR_PROFILE) if "minimum_target_points" in data
-                                  else ("NSE-R1", AGENT, PROFILE))
+        if "pullback_displacement_points" in data:
+            policy, agent, profile = "NSE-R5", FIRST_RETURN_AGENT, FIRST_RETURN_PROFILE
+        elif "fixed_target_points" in data:
+            policy, agent, profile = "NSE-R4", FIXED_AGENT, FIXED_PROFILE
+        elif "minimum_target_points" in data:
+            policy, agent, profile = "NSE-R2", FLOOR_AGENT, FLOOR_PROFILE
+        else:
+            policy, agent, profile = "NSE-R1", AGENT, PROFILE
         key = data["asof_ist"].replace(":", "")
         folder = self.cache / day / "forecasts"
         request = folder / f"{key}.request.json"

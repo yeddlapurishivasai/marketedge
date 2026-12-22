@@ -91,6 +91,9 @@ internal sealed class PaperOption
             $"{contract.Symbol} {lots} x {contract.LotSize} {basis} {price:0.00}, debit INR {leg.Debit:0.00}"));
     }
 
+    internal OptionDepth? ExitQuote(DateTimeOffset at, IEnumerable<OptionDepth> depth) =>
+        depth.FirstOrDefault(q => q.Contract == Contract && Valid(q, at) && q.BidUnits >= Units);
+
     public bool Settle(DateTimeOffset at, IEnumerable<OptionDepth> depth, OptionMinute? minute = null, bool gap = false)
     {
         if (ExitPrice != null || ExitAt != null && at != ExitAt) return false;
@@ -105,7 +108,7 @@ internal sealed class PaperOption
         }
         else
         {
-            Sell = depth.FirstOrDefault(q => q.Contract == Contract && Valid(q, at) && q.BidUnits >= Units);
+            Sell = ExitQuote(at, depth);
             if (Sell == null) return false;
         }
         ExitFees = Charges.Estimate(Contract.Provider, Session, ExitPrice!.Value * Units, true);

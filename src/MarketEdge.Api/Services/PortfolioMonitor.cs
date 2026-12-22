@@ -109,15 +109,17 @@ public sealed partial class PortfolioService
             var scalp = current.GetValueOrDefault(r.Id);
             var today = open != null && a?.Session == open.Date;
             var started = today ? a?.StartedAt : null;
+            var scalpStatus = scalp?.Status == "stopped" && started != null ? "restarting" : scalp?.Status;
             return new PortfolioMonitorRow(r.Id, r.Name, r.Strategy, r.Revision, scalp?.OpenTrade == true ? 1 : r.Positions, r.Watchlist, a?.Version ?? 0,
-                a?.AutoStart == true, open != null && a != null && (market == "india" ? a.AccountId.HasValue : yahoo),
+                a?.AutoStart == true, open != null && a != null && (market == "india" ? a.AccountId.HasValue :
+                    r.Strategy == ScalpSession.Strategy ? ScalpFeed.QqqEnabled(config) : yahoo),
                 started, today && started == null, r.Strategy == ScalpSession.Strategy
                     ? scalp?.Status == "running" ? now.AddTicks(TimeSpan.TicksPerMinute - now.Ticks % TimeSpan.TicksPerMinute) : null
                     : started == null ? null : CurrentWindow(open!, now).AddMinutes(5),
                 r.Daily, r.Model, a?.NightlyEnabled == true, a?.NightlyTime.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
                 r.Review is { } j ? new(j.Id, j.Status, j.At, j.Detail, j.Session, j.BudgetMicroUsd != null, j.Attempt) : null,
                 r.Review is { } review ? ReviewStage(review.Status, review.BudgetMicroUsd.HasValue, review.InputTokens) : null,
-                r.Review?.Status == "stopped" && r.Review.Session == target, scalp?.Status, scalp?.Points);
+                r.Review?.Status == "stopped" && r.Review.Session == target, scalpStatus, scalp?.Points);
         }).ToArray());
     }
 }

@@ -3,7 +3,8 @@ CREATE TABLE [portfolio].[ScalpSettings] (
     [Lots] INT NOT NULL CONSTRAINT [CK_ScalpSettings_Lots] CHECK ([Lots] > 0),
     [ModelVersion] INT NOT NULL,
     [Heartbeat] DATETIMEOFFSET NULL,
-    [Problem] NVARCHAR(500) NULL
+    [Problem] NVARCHAR(500) NULL,
+    [StopRequestedAt] DATETIMEOFFSET NULL
 );
 GO
 CREATE TABLE [portfolio].[ScalpRuns] (
@@ -15,7 +16,8 @@ CREATE TABLE [portfolio].[ScalpRuns] (
     [CreatedAt] DATETIMEOFFSET NOT NULL,
     [Status] VARCHAR(16) NOT NULL CONSTRAINT [CK_ScalpRuns_Status] CHECK (
         [Status]='queued' OR [Status]='running' OR [Status]='paused' OR [Status]='locked' OR
-        [Status]='completed' OR [Status]='failed' OR [Status]='attention'),
+        [Status]='completed' OR [Status]='failed' OR [Status]='attention' OR
+        [Status]='stopping' OR [Status]='stopped'),
     [Active] BIT NOT NULL,
     [LeaseId] UNIQUEIDENTIFIER NULL,
     [LeaseUntil] DATETIMEOFFSET NULL,

@@ -28,6 +28,8 @@
     <Content Remove="$(SpaRoot)**" />
     <EmbeddedResource Include="..\..\research\intraday-nifty-options-research\astra-review\agents\nifty-signoff.agent.md" LogicalName="Scalping.NSE-R1" />
     <EmbeddedResource Include="..\..\research\intraday-nifty-options-research\astra-review\agents\nifty-signoff-r2.agent.md" LogicalName="Scalping.NSE-R2" />
+    <EmbeddedResource Include="..\..\research\intraday-nifty-options-research\astra-review\agents\nifty-signoff-r4.agent.md" LogicalName="Scalping.NSE-R4" />
+    <EmbeddedResource Include="..\..\research\intraday-nifty-options-research\astra-review\agents\nifty-signoff-r5.agent.md" LogicalName="Scalping.NSE-R5" />
     <Content Include="Ai\*.skill.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(SpaRoot)**" Exclude="$(SpaRoot)node_modules\**" />
   </ItemGroup>

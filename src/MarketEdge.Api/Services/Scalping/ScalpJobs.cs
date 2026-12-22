@@ -29,6 +29,9 @@ public sealed partial class PortfolioService
                            {
                                p.TenantId, p.OwnerId, p.Id, p.Market, a.Session, a.StartedAt, a.AutoStart,
                                Active = runs.Any(r => r.PortfolioId == p.Id),
+                               Restart = s.StopRequestedAt == null && a.StartedAt != null &&
+                                   db.Set<ScalpRun>().Any(r => r.PortfolioId == p.Id && !r.Simulation &&
+                                       r.Session == a.Session && !r.Active && r.Status == "stopped"),
                                Latest = db.Set<ScalpRun>().Where(r => r.PortfolioId == p.Id && !r.Simulation)
                                    .Max(r => (DateOnly?)r.Session)
                            }).ToArrayAsync(ct);
@@ -38,7 +41,8 @@ public sealed partial class PortfolioService
             if (!b.Active)
             {
                 var day = ExchangeDay(b.Market, now);
-                if (simulation || b.Latest == day || !(b.Session == day ? b.StartedAt.HasValue : b.AutoStart)) continue;
+                if (simulation || !(b.Session == day ? b.StartedAt.HasValue : b.AutoStart)) continue;
+                if (b.Latest == day && !(b.Session == day && b.Restart)) continue;
                 var hours = RegularHours(b.Market, day);
                 if (now < hours.Open || now >= hours.Close.AddMinutes(-20)) continue;
                 try
@@ -67,15 +71,36 @@ public sealed partial class PortfolioService
             var runs = db.Set<ScalpRun>().Where(r => r.PortfolioId == book.Id && r.Simulation == work.Simulation);
             var run = await runs.SingleOrDefaultAsync(r => r.Active, ct);
             if (run?.LeaseUntil > now) return null;
+            if (run is { OpenTrade: false } && !work.Simulation &&
+                DailyStop(book.Market, run.Session, s.StopRequestedAt) is { } requested)
+            {
+                await StopFlatSession(book, run, requested, now, ct);
+                return null;
+            }
             if (run == null)
             {
                 var day = ExchangeDay(book.Market, now);
-                if (work.Simulation || !(a.Session == day ? a.StartedAt.HasValue : a.AutoStart)
-                    || await runs.AnyAsync(r => r.Session == day, ct)) return null;
+                if (work.Simulation || !(a.Session == day ? a.StartedAt.HasValue : a.AutoStart)) return null;
+                var existing = await runs.SingleOrDefaultAsync(r => r.Session == day, ct);
+                if (existing != null && (existing.Status != "stopped" || a.Session != day || s.StopRequestedAt != null))
+                    return null;
                 var hours = FeedHours.For(book.Market, day, config);
                 if (now < hours.Open || now >= hours.Close.AddMinutes(-20)) return null;
                 await ValidateScalpFeed(book, a.AccountId, now, ct);
                 var model = await ScalpModel(book.TenantId, a.ModelId, s.ModelVersion, ct);
+                if (existing != null)
+                {
+                    var state = await ValidateRestart(book, existing, a, s, now, ct);
+                    var previous = state.Events.Count;
+                    var restart = new Observation(now, Restart: true);
+                    state.Step(restart);
+                    state.Cursor++;
+                    existing.LeaseId = Guid.NewGuid();
+                    existing.SettingsVersion = a.Version;
+                    s.Problem = null;
+                    await StoreCheckpoint(book, existing, state, [restart], previous, now, false, ct);
+                    return existing;
+                }
                 if (a.Session != day)
                 {
                     a.Session = day;
@@ -89,7 +114,8 @@ public sealed partial class PortfolioService
             run.Version++;
             run.LeaseId = Guid.NewGuid();
             run.LeaseUntil = now.AddMinutes(2);
-            run.Status = "running";
+            run.Status = !work.Simulation && DailyStop(book.Market, run.Session, s.StopRequestedAt) != null
+                ? "stopping" : "running";
             if (!work.Simulation) s.Problem = null;
             return run;
         }, ct);
@@ -134,23 +160,53 @@ public sealed partial class PortfolioService
         return JsonSerializer.Deserialize<Observation[]>(zip) ?? throw Conflict("Invalid session recording.");
     }
 
+    private async Task<DateTimeOffset?> ReadStop(ScalpRun run, string market, CancellationToken ct)
+    {
+        var at = await db.Set<ScalpConfiguration>().AsNoTracking().Where(s => s.PortfolioId == run.PortfolioId)
+            .Select(s => s.StopRequestedAt).SingleAsync(ct);
+        return DailyStop(market, run.Session, at);
+    }
+
+    private static void RecordStop(ScalpSession state, List<Observation> batch, DateTimeOffset requested, DateTimeOffset now)
+    {
+        var stop = new Observation(now, StopRequestedAt: requested);
+        batch.Add(stop);
+        state.Step(stop);
+        state.Cursor++;
+    }
+
+    // A flat run needs no market data, even if the worker lost its feed or a late entry was fenced out.
+    private async Task StopFlatSession(PaperPortfolio book, ScalpRun run, DateTimeOffset requested,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var state = ScalpSession.Read(run.State);
+        if (state.Position != null) throw Conflict("Cannot stop without exit evidence.");
+        var previous = state.Events.Count;
+        var batch = new List<Observation>();
+        RecordStop(state, batch, requested, now);
+        Bump(book);
+        book.LastRunAt = now;
+        await StoreCheckpoint(book, run, state, batch, previous, now, false, ct);
+    }
+
     private async Task Checkpoint(ScalpWork work, ScalpRun run, ScalpSession state, List<Observation> batch,
         int previous, CancellationToken ct)
     {
-        var newEvents = state.Events.Skip(previous).ToArray();
-        var entry = newEvents.Any(e => e.Kind == "entry");
-        var payload = batch.Count > 0 && !run.Simulation ? Pack(batch) : null;
+        var entry = state.Events.Skip(previous).Any(e => e.Kind == "entry");
         await MutateAsync(work.Owner, work.PortfolioId, null, async (book, now) =>
         {
-            var a = await CheckLease(run, book, now, entry || state.Pending != null, ct);
-            if (payload != null) db.Add(new ScalpTape(run.Id, state.TapeIndex++, payload));
+            var requested = !work.Simulation && !state.Finished && state.StopRequestedAt == null
+                ? await ReadStop(run, book.Market, ct) : null;
+            var a = await CheckLease(run, book, now, entry || state.Pending != null && requested == null, ct);
             if (!run.Simulation)
             {
+                if (requested.HasValue) RecordStop(state, batch, requested.Value, now);
+                else if (a.StartedAt == null) state.CancelEntry(now, "Paused by owner.");
+                var newEvents = state.Events.Skip(previous).ToArray();
                 if (entry && book.Market == "india" && newEvents.Any(e => e.Kind == "entry" &&
                     now - e.At > TimeSpan.FromSeconds(3)))
                     throw Conflict("Entry observation expired before commit.");
                 run.SettingsVersion = a.Version;
-                if (a.StartedAt == null) state.CancelEntry(now, "Paused by owner.");
                 var cashEvents = newEvents.Where(e => e.Kind is "entry" or "exit" or "reconciled").ToArray();
                 if (book.Market == "india" && cashEvents.Length > 0)
                 {
@@ -169,23 +225,32 @@ public sealed partial class PortfolioService
                     book.LastRunAt = now;
                 }
             }
-            await QueueScalpEvents(book, run, state, previous, now, ct);
-            run.OpenTrade = state.Position != null;
-            run.Points = state.Points;
-            run.Realized = state.Net;
-            run.Unsettled = state.Unsettled;
-            run.Active = !state.Finished;
-            run.Status = state.Finished ? "completed" : state.Interrupted ? "attention" :
-                state.DayLocked || state.Entries >= 5 && !run.OpenTrade ? "locked" :
-                !run.Simulation && a.StartedAt == null ? "paused" : "running";
-            run.Error = state.Interrupted ? state.LastAlert : null;
-            run.LastObservation = batch.LastOrDefault()?.At ?? run.LastObservation;
-            run.LeaseUntil = now.AddMinutes(2);
-            run.State = state.Save();
-            run.Version++;
+            await StoreCheckpoint(book, run, state, batch, previous, now, !run.Simulation && a.StartedAt == null, ct);
             return true;
         }, ct);
         batch.Clear();
+    }
+
+    private async Task StoreCheckpoint(PaperPortfolio book, ScalpRun run, ScalpSession state, List<Observation> batch,
+        int previous, DateTimeOffset now, bool paused, CancellationToken ct)
+    {
+        if (batch.Count > 0 && !run.Simulation) db.Add(new ScalpTape(run.Id, state.TapeIndex++, Pack(batch)));
+        await QueueScalpEvents(book, run, state, previous, now, ct);
+        run.OpenTrade = state.Position != null;
+        run.Points = state.Points;
+        run.Realized = state.Net;
+        run.Unsettled = state.Unsettled;
+        run.Active = !state.Complete;
+        if (!run.Simulation && state.StopRequestedAt != null)
+            run.Status = state.Finished ? "stopped" : "stopping";
+        else
+            run.Status = state.Complete ? "completed" : state.Interrupted ? "attention" :
+                state.DayLocked || state.Entries >= 5 && !run.OpenTrade ? "locked" : paused ? "paused" : "running";
+        run.Error = state.Interrupted && run.Status != "stopped" ? state.LastAlert : null;
+        run.LastObservation = batch.LastOrDefault()?.At ?? run.LastObservation;
+        run.LeaseUntil = now.AddMinutes(2);
+        run.State = state.Save();
+        run.Version++;
     }
 
     public async Task RunScalpAsync(ScalpWork work, IScalpFeed feed, IDataProtectionProvider keys,
@@ -218,12 +283,24 @@ public sealed partial class PortfolioService
                 var saved = await db.Set<ScalpRun>().SingleOrDefaultAsync(r => r.Id == run.Id &&
                     r.PortfolioId == book.Id && r.LeaseId == run.LeaseId && r.Active, ct);
                 if (saved == null) return false;
+                if (!work.Simulation && !saved.OpenTrade && await ReadStop(saved, book.Market, ct) is { } requested)
+                {
+                    await StopFlatSession(book, saved, requested, now, ct);
+                    return true;
+                }
                 var snapshot = ScalpSession.Read(saved.State);
                 var from = snapshot.Events.Count;
                 var at = work.Simulation ? saved.LastObservation ?? RegularHours(book.Market, saved.Session).Open : now;
-                snapshot.CancelEntry(at, reason);
+                var failure = new Observation(at, Alert: reason,
+                    SpotInterrupted: !work.Simulation && book.Market == "india" && snapshot.Open != default);
+                snapshot.Step(failure);
                 snapshot.Interrupted = true;
-                snapshot.Alert(at, reason);
+                if (!work.Simulation && snapshot.Open != default && snapshot.Events.Count > from)
+                {
+                    db.Add(new ScalpTape(saved.Id, snapshot.TapeIndex++, Pack([failure])));
+                    snapshot.Cursor++;
+                    saved.LastObservation = at;
+                }
                 await QueueScalpEvents(book, saved, snapshot, from, now, ct);
                 saved.Error = reason;
                 saved.Active = !work.Simulation && (saved.OpenTrade || saved.Session == ExchangeDay(book.Market, now)

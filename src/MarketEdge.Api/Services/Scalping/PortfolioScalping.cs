@@ -38,7 +38,7 @@ public sealed partial class PortfolioService
         if (row.Market == "us")
         {
             if (account.HasValue) throw Invalid("QQQ uses no broker.");
-            if (config?.GetValue<bool>("Portfolios:AllowYahooFills") != true) throw Conflict("Enable Yahoo paper prices for QQQ.");
+            if (!ScalpFeed.QqqEnabled(config)) throw Conflict("Enable Alpaca market data or Yahoo paper prices for QQQ.");
         }
         else if (!await db.BrokerAccounts.AnyAsync(b => b.Id == account && b.TenantId == row.TenantId &&
             b.OwnerId == row.OwnerId && b.Market == "india" && b.Status == "connected" && b.ExpiresAt > now, ct))
@@ -79,7 +79,31 @@ public sealed partial class PortfolioService
         return await ScalpingAsync(owner, id, ct);
     }
 
-    public async Task<ScalpDashboard> ScalpControlAsync(PortfolioActor owner, Guid id, int version, bool start, CancellationToken ct)
+    private static DateTimeOffset? DailyStop(string market, DateOnly day, DateTimeOffset? requested) =>
+        requested is { } at && ExchangeDay(market, at) == day ? at : null;
+
+    private static string? RestartBlocker(ScalpRun run, ScalpSession state, DateTimeOffset now)
+    {
+        if (run.Simulation || run.Active || run.Status != "stopped" || run.OpenTrade || run.Unsettled != 0)
+            return "Only a fully stopped daily session with no outstanding positions can restart.";
+        if (run.Spent >= run.DailyBudget) return "Today's review budget has been used.";
+        return state.RestartBlocker(now);
+    }
+
+    private async Task<ScalpSession> ValidateRestart(PaperPortfolio book, ScalpRun run, PortfolioAutomation automation,
+        ScalpConfiguration settings, DateTimeOffset now, CancellationToken ct)
+    {
+        var state = ScalpSession.Read(run.State);
+        if (RestartBlocker(run, state, now) is { } reason) throw Conflict(reason);
+        if (run.AccountId != automation.AccountId || run.ModelId != automation.ModelId ||
+            run.ModelVersion != settings.ModelVersion || run.Lots != settings.Lots || run.DailyBudget != automation.BudgetMicroUsd)
+            throw Conflict("Restore today's original account, model, lots and review budget before restarting.");
+        if (state.Open != default && book.Market == "india" && state.Cash != await CashAsync(book, ct))
+            throw Conflict("Paper cash changed after the stop. Cannot resume today's ledger.");
+        return state;
+    }
+
+    public async Task<ScalpDashboard> ScalpControlAsync(PortfolioActor owner, Guid id, int version, ScalpControl action, CancellationToken ct)
     {
         await MutateAsync(owner, id, null, async (row, now) =>
         {
@@ -88,20 +112,51 @@ public sealed partial class PortfolioService
             var settings = await db.Set<ScalpConfiguration>().FindAsync([id], ct) ?? throw Missing();
             if (a.Version != version || row.TenantId != a.TenantId) throw Conflict("Scalping settings changed. Refresh first.");
             var day = ExchangeDay(row.Market, now);
-            if (start)
+            var stop = DailyStop(row.Market, day, settings.StopRequestedAt);
+            var run = await db.Set<ScalpRun>().AsNoTracking().SingleOrDefaultAsync(r =>
+                r.PortfolioId == id && !r.Simulation && r.Session == day, ct);
+            var cancelRestart = action == ScalpControl.Stop && run?.Status == "stopped" &&
+                a.Session == day && a.StartedAt != null;
+            if (action == ScalpControl.Restart)
+            {
+                if (stop == null || a.Session != day || a.StartedAt != null)
+                    throw Conflict("No stopped session to restart today.");
+                // A stop before the worker's first claim has no run to resume.
+                if (run != null) await ValidateRestart(row, run, a, settings, now, ct);
+            }
+            else if (stop != null || run is { Active: false } && !cancelRestart)
+                throw Conflict("Today's session is stopping or closed. Only an eligible owner stop can be restarted.");
+            if (action is ScalpControl.Start or ScalpControl.Restart)
             {
                 await ValidateScalpFeed(row, a.AccountId, now, ct);
                 await ScalpModel(row.TenantId, a.ModelId, settings.ModelVersion, ct);
                 var hours = FeedHours.For(row.Market, day, config);
-                if (now < hours.Open || now >= hours.Close.AddMinutes(-20) ||
-                    await db.Set<ScalpRun>().AnyAsync(r => r.PortfolioId == id && !r.Simulation && r.Session == day && !r.Active, ct))
+                if (now < hours.Open || now >= hours.Close.AddMinutes(-20))
                     throw Conflict("Outside the trading session or the session is already closed.");
+                if (action == ScalpControl.Restart)
+                {
+                    settings.StopRequestedAt = null;
+                    settings.Problem = null;
+                }
+            }
+            if (action == ScalpControl.Stop)
+            {
+                if (run?.Active != true && (a.Session != day || a.StartedAt == null))
+                    throw Conflict("No daily session to stop.");
+                settings.StopRequestedAt = now;
             }
             a.Session = day;
-            a.StartedAt = start ? now : null;
+            a.StartedAt = action is ScalpControl.Start or ScalpControl.Restart ? now : null;
             a.Version++;
-            Event(row, owner, start ? "scalp_start" : "scalp_pause",
-                start ? "Requested a start after feed verification." : "Paused entries. Exit monitoring continues.", now);
+            var (kind, detail) = action switch
+            {
+                ScalpControl.Start => ("scalp_start", "Requested a start after feed verification."),
+                ScalpControl.Pause => ("scalp_pause", "Paused entries. Exit monitoring continues."),
+                ScalpControl.Stop => ("scalp_stop", "Requested closure of any open paper position and an end to today's monitoring."),
+                ScalpControl.Restart => ("scalp_restart", "Requested a restart with today's trades, limits and review spending intact."),
+                _ => throw Invalid("Unknown scalping action.")
+            };
+            Event(row, owner, kind, detail, now);
             Bump(row);
             return true;
         }, ct);
@@ -122,12 +177,14 @@ public sealed partial class PortfolioService
             .Select(b => b.Label).SingleOrDefaultAsync(ct);
         var settings = s != null && a?.ModelId is Guid model ? new ScalpSettings(a.Version, a.AccountId, s.Lots, model,
             s.ModelVersion, a.BudgetMicroUsd / 1_000_000m, a.AutoStart, topics) : null;
-        var runs = await ScalpViews(id, false, null, ct);
-        var today = runs.FirstOrDefault(r => r.Run.Date == ExchangeDay(row.Market, now));
-        var running = a?.Session == ExchangeDay(row.Market, now) && a.StartedAt.HasValue &&
-            today?.Run.Status is not ("completed" or "failed" or "locked");
+        var day = ExchangeDay(row.Market, now);
+        var stop = DailyStop(row.Market, day, s?.StopRequestedAt);
+        var started = stop == null && a?.Session == day && a.StartedAt.HasValue;
+        var runs = await ScalpViews(id, false, null, ct, stop != null ? day : null, started ? day : null);
+        var today = runs.FirstOrDefault(r => r.Run.Date == day);
+        var running = started && today?.Run.Status is not ("completed" or "failed" or "locked" or "stopping" or "stopped" or "restarting");
         return new(settings, running, s?.Heartbeat >= now.AddMinutes(-2), s?.Problem ?? today?.Run.Error,
-            account, today ?? runs.FirstOrDefault(), runs.Select(r => r.Run).ToArray());
+            account, today ?? runs.FirstOrDefault(), runs.Select(r => r.Run).ToArray(), stop);
     }
 
     public async Task<ScalpRunSummary[]> SimulationsAsync(PortfolioActor owner, Guid id, CancellationToken ct)
@@ -142,7 +199,8 @@ public sealed partial class PortfolioService
         return (await ScalpViews(id, simulation, runId, ct)).SingleOrDefault() ?? throw Missing();
     }
 
-    private async Task<ScalpRunView[]> ScalpViews(Guid id, bool simulation, Guid? runId, CancellationToken ct)
+    private async Task<ScalpRunView[]> ScalpViews(Guid id, bool simulation, Guid? runId, CancellationToken ct,
+        DateOnly? stoppingDay = null, DateOnly? restartingDay = null)
     {
         var query = db.Set<ScalpRun>().AsNoTracking().Where(r => r.PortfolioId == id && r.Simulation == simulation);
         if (runId.HasValue) query = query.Where(r => r.Id == runId);
@@ -160,9 +218,12 @@ public sealed partial class PortfolioService
             var delivery = parts.Where(x => x.RunId == r.Id).ToArray();
             var sent = delivery.Count(x => x.Status == "sent");
             var pending = delivery.Count(x => x.Status is "pending" or "sending");
-            var summary = new ScalpRunSummary(r.Id, r.Session, r.CreatedAt, r.Status, r.ModelName, r.Source, r.Error,
+            var status = r.Active && r.Session == stoppingDay ? "stopping" :
+                r.Status == "stopped" && r.Session == restartingDay ? "restarting" : r.Status;
+            var summary = new ScalpRunSummary(r.Id, r.Session, r.CreatedAt, status, r.ModelName, r.Source, r.Error,
                 state.Bars.Count, r.Points, state.Gross, state.Net, state.Entries, state.Priced,
-                r.Unsettled, r.Spent / 1_000_000m, r.Bindings != "[]" || delivery.Length > 0, sent, pending, delivery.Length - sent - pending);
+                r.Unsettled, r.Spent / 1_000_000m, r.Bindings != "[]" || delivery.Length > 0, sent, pending, delivery.Length - sent - pending,
+                status == "stopped" ? RestartBlocker(r, state, clock.GetUtcNow()) : null);
             var topics = delivery.GroupBy(x => new { x.DestinationId, x.Topic, x.ThreadId }).Select(g =>
                 new ScalpDelivery(g.Key.Topic, g.Key.ThreadId, g.Count(x => x.Status == "sent"),
                     g.Count(x => x.Status is "pending" or "sending"),
