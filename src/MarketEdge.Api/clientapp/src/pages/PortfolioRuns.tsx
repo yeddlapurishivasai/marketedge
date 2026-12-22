@@ -14,7 +14,7 @@ const stamp = new Intl.DateTimeFormat('en-IN', {
 const at = (value: string) => `${stamp.format(new Date(value))} IST`;
 const reviewing = (row: MonitorRow) => row.review?.status === 'running' || row.review?.status === 'queued';
 const scalping = (row: MonitorRow) => row.strategy === 'intraday_options_scalping';
-const active = (row: MonitorRow) => scalping(row) ? row.scalpingStatus === 'running' || row.positions > 0 : !!row.startedAt || reviewing(row);
+const active = (row: MonitorRow) => scalping(row) ? row.scalpingStatus === 'running' || row.scalpingStatus === 'restarting' || row.positions > 0 : !!row.startedAt || reviewing(row);
 const attention = (row: MonitorRow) => scalping(row) ? !row.version || ['attention', 'failed', 'offline'].includes(row.scalpingStatus ?? '')
   : row.strategy === 'long_swing' && (!row.version ||
     row.daily?.status === 'failed' || row.review?.status === 'failed' || (row.nightlyEnabled && !row.model));

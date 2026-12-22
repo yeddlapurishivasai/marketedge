@@ -6,8 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from astra import FLOOR_AGENT, MODEL, Reviewer, parse
-from strategy import Frame, Signal, frames, pullback, replay, settle, signals, snapshot
+from astra import FIRST_RETURN_AGENT, FIXED_AGENT, MODEL, Reviewer, parse
+from strategy import Frame, Signal, TargetRule, first_return, frames, pullback, replay, settle, signals, snapshot
 
 
 def bar(o=1000, h=1001, l=999, c=1000):
@@ -15,6 +15,34 @@ def bar(o=1000, h=1001, l=999, c=1000):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_first_contact_consumes_the_level_even_after_a_veto(self):
+        blocks = [bar(), bar(1010, 1014, 1006, '1012.5'), bar(1020, 1021, 1006, 1020),
+                  bar(1020, 1021, 1008, 1020), bar(1035, 1041, 1033, 1040), bar(1040, 1041, 1020, 1040)]
+        bars = [b for b in blocks for _ in range(5)] + [bar()] * 345
+        five = frames(bars, (D(1000),) * 3)
+        with patch("strategy.chart_patterns", return_value=[]):
+            hits = list(signals(bars[:30], five))
+            self.assertEqual([(s.minute, s.setup) for s in hits], [(15, "EMA9"), (30, "EMA9")])
+            self.assertGreater(len(list(signals(bars[:30], five, first_returns=False))), len(hits))
+            reviews = []
+
+            def veto(info):
+                reviews.append(info["asof_ist"])
+                return False
+
+            self.assertEqual(replay(bars, five, veto), [])
+            self.assertEqual(reviews[:2], ["09:30", "09:45"])
+        bars[10:15] = [bar(1020, 1021, 1002, 1020)] * 5
+        five = frames(bars[:20], (D(1000),) * 3)
+        self.assertEqual(first_return(five[:3], 1), ("ema", "EMA21"))
+        self.assertIsNone(first_return(five, 1))
+
+    def test_average_recross_needs_a_strong_directional_close(self):
+        bars = [bar()] * 5 + [bar(1000, 1100, 999, 1001)] * 5
+        for opening, expected in [(1011, ("mean", "Session average bounce (reclaim)")), (1029, None)]:
+            five = frames(bars + [bar(opening, 1032, 1011, 1030)] * 5, (D(1000),) * 3)
+            self.assertEqual(first_return(five, 1), expected)
+
     def test_near_ema_on_both_sides_keeps_the_close_and_proxy_rules(self):
         for d in (1, -1):
             def oriented(level):
@@ -59,7 +87,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(trade.ambiguous)
             self.assertEqual(trade.reason, "stop")
 
-    def test_target_floor_preserves_stops_and_larger_targets(self):
+    def test_fifty_point_target_is_independent_of_stop_distance_and_legacy_targets(self):
         for d in (1, -1):
             signal = Signal(15, "breakout", "test", d, D(1000 - 5*d), D(1000 - 25*d))
             bars = [bar()] * 375
@@ -68,12 +96,14 @@ class WorkflowTests(unittest.TestCase):
                 bars[i] = bar(price, price, price, price)
             trade = settle(signal, D(1000), bars, D(0))
             self.assertEqual((trade.stop, trade.target, trade.points, trade.exit_ist),
-                             (signal.stop, 1000 + 60*d, 60, "09:32"))
-            self.assertEqual(settle(signal, D(1000), bars, D(0), minimum_target=D(0)).points, 50)
+                             (signal.stop, 1000 + 50*d, 50, "09:31"))
+            self.assertEqual(settle(signal, D(1000), bars, D(0), target_rule=TargetRule.TWO_R_WITH_FLOOR).points, 60)
             bars[15] = bar(1000, 1025, 975, 1000)
             self.assertEqual(settle(signal, D(1000), bars, D(0)).points, -25)
             wide = Signal(15, "ema", "EMA9", d, D(1000 - 38*d), D(1000 - 40*d))
-            self.assertEqual(settle(wide, D(1000), bars, D(0)).target, 1000 + 80*d)
+            trade = settle(wide, D(1000), bars, D(0))
+            self.assertEqual((trade.stop, trade.target), (wide.stop, 1000 + 50*d))
+            self.assertEqual(settle(wide, D(1000), bars, D(0), target_rule=TargetRule.TWO_R).target, 1000 + 80*d)
 
     def test_target_needs_a_close_but_daily_profit_does_not(self):
         signal = Signal(15, "ema", "EMA9", 1, D(992), D(990))
@@ -110,14 +140,16 @@ class WorkflowTests(unittest.TestCase):
         past = [bar()] * 15
         info = snapshot(Signal(15, "ema", "EMA9", 1, D(992), D(990)),
                         past, frames(past, (D(1000),) * 3), [])
-        self.assertEqual((info["target_2r_reference"], info["target_reference"]), (25020, 25060))
-        reply = json.dumps(dict(policy="NSE-R2", side="CALL", decision="REJECT", confidence=70,
+        self.assertEqual((info["fixed_target_points"], info["target_reference"]), (50, 25050))
+        self.assertNotIn("target_2r_reference", info)
+        self.assertEqual((info["pullback_displacement_points"], info["ema_tolerance_points"]), (10, 3))
+        reply = json.dumps(dict(policy="NSE-R5", side="CALL", decision="REJECT", confidence=70,
                                 market_condition="RANGING", entry_quality="WEAK", stop_quality="TIGHT",
                                 reason="No directional follow-through."))
         with self.assertRaises(ValueError):
-            parse(reply, "PUT", "NSE-R2")
+            parse(reply, "PUT", "NSE-R5")
         with self.assertRaises(ValueError):
-            parse(reply, "CALL", "NSE-R1")
+            parse(reply, "CALL", "NSE-R4")
         bill = dict(model=MODEL, requests=1, tool_context=0, inputTokens=10, outputTokens=5,
                     input_plus_output=15, nano_aiu=100)
         with TemporaryDirectory() as tmp, patch("astra.invoke", return_value=(reply, 1.0, bill)) as send:
@@ -132,7 +164,14 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "budget"):
                 Reviewer(cache, 1).review("2026-11-03", info)
             send.assert_called_once()
-            self.assertEqual(send.call_args.args[-1], FLOOR_AGENT)
+            self.assertEqual(send.call_args.args[-1], FIRST_RETURN_AGENT)
+            legacy = snapshot(Signal(15, "ema", "EMA9", 1, D(992), D(990)),
+                              past, frames(past, (D(1000),) * 3), [], target_rule=TargetRule.FIXED_50)
+            with self.assertRaisesRegex(ValueError, "Changed input"):
+                Reviewer(cache).review(day, legacy)
+            send.return_value = (reply.replace("NSE-R5", "NSE-R4"), 1.0, bill)
+            self.assertEqual(Reviewer(cache, 2).review("2026-11-03", legacy)["decision"], "REJECT")
+            self.assertEqual(send.call_args.args[-1], FIXED_AGENT)
 
 
 if __name__ == "__main__":

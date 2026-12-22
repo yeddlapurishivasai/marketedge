@@ -47,11 +47,7 @@ public sealed partial class PortfolioService
         {
             var e = state.Events[i];
             if (e.Message == null) continue;
-            var kind = run.Simulation ? $"SIMULATION - NOT A LIVE CALL | {run.Id:N}" : "PAPER";
-            var instrument = row.Market == "india" ? "NIFTY 50 IST" : "QQQ ET | 1m bar simulation";
-            var at = TimeZoneInfo.ConvertTime(e.At, ExchangeZone(row.Market));
-            var label = state.BarOnly && row.Market == "india" ? " | candle approximation" : "";
-            var message = FormattableString.Invariant($"**{kind}**\n{instrument} {at:yyyy-MM-dd HH:mm:ss}{label}\n{e.Message}");
+            var message = ScalpTelegram.Format(e, row.Market, state.BarOnly, run.Simulation ? run.Id : null);
             state.Events[i] = e with { Message = message };
             if (frozen is { Length: 0 }) continue;
             var eventId = Guid.NewGuid();

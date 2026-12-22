@@ -104,49 +104,138 @@ permissions and costs have been reviewed.
    Enter a daily USD ceiling and choose whether to auto-start. The worker
    reserves the worst-case charge before each model request. An unresolved
    request stays charged against the cap and is not automatically retried.
+   This is a budget reservation, not proof of billing. A failed review
+   cannot approve a trade. The timeline records the HTTP status when
+   available, or a transport/timeout category, without provider response
+   bodies, credentials or request URLs.
 2. **India** requires positive paper capital, whole lots (default one), and an
    explicit connected [read account](broker-login.md). A NIFTY 50 signal buys
    the nearest listed ATM CE or PE, including expiry day, rounding exact strike
    ties upward. The same instrument, lot size and quantity are used at exit.
    Quotes older than three seconds are ineligible. Sahi index freshness is
    receipt-based; initial reconnect snapshots do not count.
-3. **US** uses Yahoo regular-session QQQ one-minute bars only. No cash, option
-   prices, US broker or dollar returns. Bar touches become observable only on
+3. **US** uses completed regular-session QQQ one-minute bars. When configured,
+   Alpaca is primary and Yahoo is an optional fallback. No cash, option
+   prices, US trading connection or dollar returns. Bar touches become observable only on
    completion. A first full minute after approval is modeled at its open when
    that bar arrives. This is experimental, not evidence of executable fills.
 4. Select optional verified [Telegram topics](telegram-paper-portfolios.md).
-   Start or pause on the daily page. Pause blocks entries; **open positions
-   continue to receive exit checks**. The worker uses the exchange clock,
-   warm-up history and actual feed, not a browser timer. Monitor **Activity**
-   for reviews, skips, delivery, cash, coverage and interrupted sessions.
+   Use the daily page to control the session. The worker uses the exchange
+   clock and market feed, not a browser timer. Monitor **Activity** for
+   reviews, skips, delivery, cash, coverage and interrupted sessions.
 
-The two setups are the research's aligned EMA pullback and confirmed chart
-break. Both require a valid approval within 30 seconds of signal close. No
+**QQQ market data.** Alpaca is a server-configured, read-only market data
+source, not an India Broker Login account. See [deployment settings](../deploy/DEPLOYMENT.md#qqq-minute-data).
+The default Alpaca IEX feed covers one exchange, not the consolidated SIP
+tape, so prices and signals can differ between feeds. The worker checks the
+prior regular session and each completed minute from the open. It switches
+to Yahoo only when permitted and the Alpaca request cannot be verified.
+It does not patch a missing bar using another provider inside that response.
+Previously processed candles stay unchanged. The daily timeline records
+the first source and changes, including fallback reasons, without a Telegram
+message on every switch.
+
+Live QQQ polling starts two seconds after the minute closes. During the
+existing 30-second entry window the worker retries transient verification
+failures before reporting a feed problem. A late bar can still be processed
+for history and exits but cannot authorize a backdated trade.
+
+**Pause entries** blocks new entries but keeps monitoring, protective exits
+and square-off active. You can resume while the session is eligible.
+
+**Stop session** requires confirmation and applies only to today's daily
+paper run, even if paused or locked. It cancels pending entries and prevents
+automatic restarts that day. It does not disable auto-start on subsequent trading
+days or send real broker orders. A review already sent may still cost money.
+
+- **Stopping** means the command is saved, not that a position has closed.
+  The worker finishes a flat run without waiting for a quote. Otherwise
+  protective exits remain active until the worker records the exit.
+- NIFTY uses a fresh spot tick and, for a funded paper option, a fresh bid
+  with enough depth for the original contract. QQQ uses a verified minute
+  close after the request, not a prior or unfinished candle. Missing data
+  or an offline worker can delay the exit. Check the status and warnings.
+- **Stopped** means monitoring has ended. Check the exit, any unresolved
+  settlement and the session summary.
+
+**Restart session** is an explicit same-day action after a confirmed owner
+stop. It resumes the original paper run, not a new trading day. While
+**Restarting**, the worker must reclaim that run; **Stop session** can cancel
+the request. The worker loads missed candles for indicators only. No missed
+entries are reviewed or traded. New QQQ minutes use the configured Alpaca
+feed with Yahoo fallback when allowed. Existing candles and the original
+strategy, opening price, P&L, fills, limits and review spending stay intact.
+
+Restart requires the original account, model, lots, review budget and paper
+cash balance. It cannot reopen an active, stopping, completed or failed run,
+override an unresolved exit, feed safety lock, daily risk or five-entry limit,
+or start at or after square-off. Each restart is recorded in the timeline.
+Recorded playback continues across intermediate stops without reissuing
+previous daily notifications or changing the paper ledger.
+
+**NIFTY feed recovery.** No entry is eligible before the first fresh spot
+quote. The startup warning allows 15 seconds for initial subscriptions;
+the three-second quote freshness rule does not change. After startup, a
+spot gap cancels pending entries. The socket retries transient disconnects
+and timeouts up to three times on the same account. The first fresh quote
+resumes exit checks. If a position was open during a gap, new entries stay
+locked for the rest of the session, even after a normal stop or exit. Check
+the alert and recovery timestamps against broker history. Recovery does not
+prove that no protective level was crossed while observations were missing.
+
+The setups are an aligned EMA first return, a session-average bounce or
+rejection, and a confirmed chart break. Each requires a valid approval within
+30 seconds of signal close. No
 model participates in exits. NIFTY looks for setups from 09:30 IST through
-13:00 (EMA) or 13:30 (breaks); QQQ from 09:45 ET through 13:15 or 13:45.
+13:00 (EMA and average) or 13:30 (breaks); QQQ from 09:45 ET through 13:15 or 13:45.
 Only one underlying position may be open. Five entries maximum per session.
 Trade stops and daily loss/profit thresholds are on touch; the individual target requires a
-five-minute close for EMA or one-minute close for breaks. Square-off is
+five-minute close for EMA and average or a one-minute close for breaks. Square-off is
 20 minutes before close. NIFTY uses a two-point stop offset, 25-point breakout
-risk ceiling, and -50/+100 daily points including open P&L. QQQ scales these
-risk distances by the opening price divided by 25,000, rounded to cents.
+risk ceiling, and -50/+100 daily points including open P&L. QQQ scales the
+stop offset and breakout risk ceiling by the opening price divided by 25,000.
 
-New NIFTY paper trades and candle simulations target the greater of **60
-NIFTY points or twice the original entry-to-stop distance**. Add that distance
-for a CALL and subtract it for a PUT. A 25-point risk targets 60 points;
-a 40-point risk still targets 80. This is not a premium target or a guaranteed
-profit. Daily limits and square-off can exit earlier. QQQ remains at 2R.
-The NSE-R2 reviewer uses the same target as the worker. Earlier recordings
-retain their original 2R rule; new reviews require matching NSE-R2 receipts
-or a separately authorized simulation budget.
+New QQQ paper sessions and candle simulations use **-0.40% / +0.40% of
+the session open** as daily limits, rounded to the nearest 0.01 QQQ point.
+At 664.88 this is -2.66 / +2.66 points. This doubles the daily loss allowance
+without changing the profit limit, individual stops or 2R targets. A trade
+stop can still end a trade earlier. The reviewer sees the remaining daily
+room. Saved sessions and replays of older daily recordings retain their
+original -0.20% loss limit; new reviews need matching inputs.
 
-For new NIFTY sessions and candle simulations, a five-minute CALL low may be
-up to **3 index points above** EMA 9 or EMA 21; a PUT high may be up to **3
-points below**. The timeline labels near-touches with the gap. Alignment,
-the previous candle test, the close back on the correct side and model
-approval still apply. The session average and QQQ still require a touch.
-Recorded sessions retain their original tolerance. New setups may require
-fresh review authorization because no matching decision exists.
+New NIFTY paper trades and candle simulations target **50 NIFTY points per
+trade** from the actual fill. Add 50 for CALL and subtract 50 for PUT,
+regardless of stop distance. The EMA stop remains two points beyond the
+session average, without a 30-point cap. Breakout stops are unchanged.
+This is not a premium target or a daily profit lock. A qualifying candle
+can close beyond the target. A +50 trade leaves entries open unless another
+limit applies; the daily limits remain -50/+100 on touch. QQQ stays at 2R.
+
+New daily runs and historical candle simulations use **NSE-R5 / QQQ-R2**:
+
+- A completed five-minute candle must be entirely outside the EMA9 touch
+  band and close at least **10 NIFTY points** away in the trend direction.
+  QQQ uses `10 x session open / 25,000`, rounded to cents (0.27 at 665).
+  NIFTY accepts EMA near-touches up to 3 points inclusive; QQQ requires contact.
+- Count only the first return to each level. A touch consumes the opportunity
+  even if the signal is blocked, fails confirmation or is rejected. Reaching
+  EMA21 supersedes EMA9; it never replaces an open position. A fresh departure
+  is needed to reset the levels. Losing the EMA9/21/40 trend order resets readiness.
+- The session average is the unweighted running mean of completed five-minute
+  `(high + low + close) / 3`, not volume-weighted VWAP. It uses its own clean
+  departure and requires exact contact. A reclaim or failed reclaim can also
+  qualify from a prior close at least the displacement on the opposite side.
+  Either requires a directional body at least 25% of the range and a close
+  in the top third for CALL or bottom third for PUT. Ordinary EMA returns
+  do not require that candle shape. No early EMA21 trade against the average.
+- Priority at a shared close: confirmed break, EMA21, average, EMA9. EMA and
+  average stops remain beyond the session average. A five-minute exit close
+  cannot also trigger a new EMA or average entry.
+
+Checkpoints and recorded daily replays retain their original detector, tolerance,
+review policy and exits (including NSE-R1, NSE-R2, NSE-R4 and QQQ-R1).
+Completed simulations retain their events. A different review policy requires
+matching receipts or a separately authorized simulation budget.
 
 India shows separate results: directional **index points** and **INR option
 P&L**. Buy at the ask, sell at the bid, using sufficient depth for every unit.
@@ -172,6 +261,16 @@ regular session. A recorded day reuses its original inputs and warm-up.
 India then reads only the signed-in owner's **Use for data** default. Recorded
 playback and QQQ do not need this login. Provider availability, especially
 Yahoo's minute history, limits usable dates. Missing history is not a flat day.
+For QQQ, non-recorded simulations use the same Alpaca-first policy as the
+daily feed. Recorded replay makes no fresh provider requests. The worker
+checks both regular sessions and ignores extra Yahoo
+snapshots outside the requested minutes. A full day has 390 candles starting
+at 09:30 through 15:59 ET, not a 16:00 candle. Early closes use the verified
+shorter window. Missing or duplicate minutes within either session still
+block the replay.
+When history loading fails, the run stays in the list with its error. You
+can start a new simulation without deleting the failed run. A queued or
+running simulation still blocks another submission for the same portfolio.
 
 The timeline shows the setup and reference levels before the decision, whether
 the review was fresh or recorded, and any resulting skip, entry or exit.
@@ -185,6 +284,10 @@ Older completed simulations can show recomputed setups from their recorded
 candles and EMA warm-up. These do not change historical decisions, trades,
 messages or charges. Different candle feeds or warm-up histories can change
 the signals; changing only the model cannot.
+Recorded spot interruptions are replayed alongside prices. For earlier
+recordings with a gap and restart only in the event timeline, the worker
+restores those alerts to the simulation copy, without modifying the paper
+session or filling in missing ticks.
 
 A candle approximation cannot reconstruct tick order, approval-time prices
 or option depth. Intrabar ties take the stop first and are flagged. For an

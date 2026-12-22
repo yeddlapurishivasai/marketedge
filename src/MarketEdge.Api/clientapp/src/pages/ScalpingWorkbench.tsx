@@ -1,10 +1,10 @@
 import { useCallback, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Pause, Play, Radio } from 'lucide-react';
+import { Pause, Play, Radio, Square } from 'lucide-react';
 import type { Market } from '../api';
 import { fetchPortfolioCatalog } from '../portfolioCatalogApi';
 import { displayNumber, moneyFormatter, portfolioLink } from '../portfolioDisplay';
-import { fetchScalping, saveScalping, setScalping, type MonitorRow, type PortfolioSummary, type ScalpSettings } from '../portfoliosApi';
+import { fetchScalping, saveScalping, setScalping, type MonitorRow, type PortfolioSummary, type ScalpControl, type ScalpSettings } from '../portfoliosApi';
 import { exchangeDate, exchangeTime, exchangeZone, isProcessing } from '../scalpingDisplay';
 import { PortfolioDailyLedger } from './PortfolioDailyLedger';
 import { RunHistory, ScalpRun } from './ScalpRun';
@@ -35,23 +35,31 @@ export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, r
   const settings = data?.settings;
   const today = data?.today;
   const current = !!today && !!dashboard.asOf && today.run.date === exchangeDate(market, dashboard.asOf);
-  const closed = current && ['completed', 'failed', 'locked'].includes(today.run.status);
+  const stopped = current ? today.run.status === 'stopped' : !!data?.stopRequestedAt;
+  const restarting = current && today.run.status === 'restarting';
+  const restartBlocker = current ? today.run.restartBlocker : null;
+  const stopping = current && (today.run.status === 'stopping' || (!!data?.stopRequestedAt && isProcessing(today.run.status)));
+  const closed = current && (!isProcessing(today.run.status) || today.run.status === 'locked');
+  const canStop = data?.running || (current && isProcessing(today.run.status));
   const bar = today?.bars.at(-1);
   const age = bar && dashboard.asOf && Math.floor((dashboard.asOf.getTime() - Date.parse(bar.start) - 60_000) / 1000);
   const exposed = !!row?.positions || (data?.history.some(r => r.unsettled > 0) ?? false) || !!today?.run.unsettled;
   const inSession = data?.running || data?.history.some(run => isProcessing(run.status));
 
-  async function write(next?: ScalpSettings) {
-    if (working.current || locked || !data || (!next && !settings)) return;
+  async function write(next: ScalpSettings | ScalpControl) {
+    if (working.current || locked || !data || (typeof next === 'string' && !settings)) return;
+    if (next === 'stop' && !window.confirm(`Stop ${portfolio.name}? This cancels pending entries, closes any open paper position at the next verified price and ends monitoring. Auto-start settings stay unchanged.`)) return;
+    if (next === 'restart' && !window.confirm(`Restart ${portfolio.name} from now? Today's trades, P&L, limits and review spending carry over. Missed signals will not be traded. New reviews and Telegram notifications may resume.`)) return;
     working.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const result = next ? await saveScalping(id, next) : await setScalping(id, !data.running, settings!.version);
+      const result = typeof next === 'string' ? await setScalping(id, next, settings!.version) : await saveScalping(id, next);
       dashboard.update(result);
-      if (next) setDraft(n => n + 1);
-      setNotice(next ? 'Daily settings saved.' : data.running ? 'New entries paused. Exit monitoring continues.' : 'Daily session started.');
+      if (typeof next !== 'string') setDraft(n => n + 1);
+      setNotice(next === 'stop' || next === 'restart' ? '' : next === 'pause' ? 'New entries paused. Exit monitoring continues.'
+        : next === 'start' ? 'Daily session started.' : 'Daily settings saved.');
       refresh();
     } catch (e) {
       setError(scalpError(e));
@@ -65,14 +73,14 @@ export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, r
   return <div className="scalp-stack">
     <div className="scalp-row">
       <h3><Radio size={17} />{india ? tab === 'simulation' ? 'NIFTY 50 · replay' : 'NIFTY 50 · streaming spot' : 'QQQ · experimental'}</h3>
-      <span>{india ? 'Paper ATM premiums · IST' : 'Delayed one-minute bars · points only · ET'}</span>
+      <span>{india ? 'Paper ATM premiums · IST' : 'Completed one-minute bars · points only · ET'}</span>
     </div>
     {dashboard.error && <div className="error-box" role="alert">{dashboard.error}{' '}
       {data && 'Showing last known state. '}
       <button type="button" className="btn btn-outline btn-sm" onClick={dashboard.refresh}>Retry read</button></div>}
     {!data && !dashboard.error && <p role="status">Loading scalping portfolio…</p>}
     {error && <div className="error-box" role="alert">{error}</div>}
-    {notice && <p role="status" className="portfolio-notice">{notice}</p>}
+    {notice && (tab !== 'positions' || (!stopping && !stopped)) && <p role="status" className="portfolio-notice">{notice}</p>}
     {needsCatalog && catalog.error && <div className="error-box" role="alert">{catalog.error}{' '}
       <button type="button" className="btn btn-outline btn-sm" onClick={catalog.refresh}>Refresh catalog</button></div>}
     {needsCatalog && !catalog.data && !catalog.error && <p role="status">Loading models and verified topics…</p>}
@@ -80,23 +88,37 @@ export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, r
       <section className="scalp-panel">
         <div className="scalp-row">
           <span className={`run-state ${!data.online || dashboard.error ? 'is-failed' : data.running ? 'is-running' : ''}`} role="status">
-            {archived ? 'Archived' : dashboard.error ? 'Status unavailable' : !settings ? 'Not configured' : !data.online ? 'Scalping worker offline'
-              : data.running ? 'Monitoring' : row?.scalpingStatus ?? 'Not running'}
+            {archived ? 'Archived' : dashboard.error ? 'Status unavailable' : !settings ? 'Not configured'
+              : !data.online ? 'Scalping worker offline' : stopped ? 'Stopped' : stopping ? 'Stopping…' : restarting ? 'Restarting…'
+                : data.running ? 'Monitoring' : row?.scalpingStatus ?? 'Not running'}
           </span>
-          {!archived && (settings ? <button type="button" className={`run-command${data.running ? ' is-stop' : ''}`}
-            onClick={() => void write()} disabled={locked || (!data.running && (!data.online || !!data.blocker || closed))}>
-            {data.running ? <><Pause size={14} />Pause entries</> : <><Play size={14} />Start today</>}
-          </button> : <Link to={portfolioLink(market, id, 'settings')}>Set up daily session</Link>)}
+          {!archived && !stopping && (settings ? <div className="scalp-facts">
+            {stopped && <button type="button" className="run-command" disabled={locked || !data.online || !!restartBlocker}
+              onClick={() => void write('restart')}>
+              <Play size={14} />Restart session
+            </button>}
+            {!stopped && !restarting && !closed && <button type="button" className="run-command"
+              onClick={() => void write(data.running ? 'pause' : 'start')} disabled={locked || (!data.running && (!data.online || !!data.blocker))}>
+              {data.running ? <><Pause size={14} />Pause entries</> : <><Play size={14} />Start today</>}
+            </button>}
+            {canStop && <button type="button" className="run-command is-stop" disabled={locked} onClick={() => void write('stop')}>
+              <Square size={12} fill="currentColor" />Stop session
+            </button>}
+          </div> : <Link to={portfolioLink(market, id, 'settings')}>Set up daily session</Link>)}
         </div>
+        {stopping && <p role="status" className="scalp-warning">Stop requested. Entries are blocked. Waiting for the worker to confirm
+          any open position is closed using {india ? 'fresh spot and, if funded, a valid option bid' : 'a completed QQQ minute'}.</p>}
+        {stopped && <p role="status">{restartBlocker ?? 'Monitoring ended. Restart from now with the same daily limits, trade history and review budget. Missed signals are skipped.'}</p>}
+        {restarting && <p role="status">Waiting for the worker to resume today’s session. Missed candles update indicators only.</p>}
         {data.blocker && <p className="scalp-warning" role="status">{data.blocker}</p>}
-        {current && today.run.status === 'locked' && <p>Daily limit reached. No further entries today.</p>}
+        {current && !stopping && today.run.status === 'locked' && <p>Entries locked for today. See the timeline for the reason.</p>}
         {settings && <>
           <p>{settings.autoStart ? 'Auto-start at market open' : 'Manual start'} · {row?.model ?? `Model v${settings.modelVersion}`}
-            {' '}· Today’s review spend: USD {current ? displayNumber(today.run.spentUsd) : '—'} / {displayNumber(settings.budgetUsd)}</p>
+            {' '}· Review budget used: USD {current ? displayNumber(today.run.spentUsd) : '—'} / {displayNumber(settings.budgetUsd)}</p>
           <p>{row?.nextCheck ? `Next check ${exchangeTime(market, row.nextCheck)} ${exchangeZone[market]}` : 'No next check reported'}
             {current && age != null && age >= 0 && ` · Last candle closed ${age < 60 ? `${age}s` : `${Math.floor(age / 60)} min`} ago`}
-            {' '}· {row?.positions ?? '—'} open</p>
-          {data.running && <small>Pausing blocks new entries, not protective exits or square-off.</small>}
+            {' '}· {stopped ? 0 : row?.positions ?? '—'} open</p>
+          {canStop && !stopping && !restarting && <small>Pause blocks new entries only. Stop closes any open paper position and ends monitoring.</small>}
         </>}
       </section>
       {today ? <>

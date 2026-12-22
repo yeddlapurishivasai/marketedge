@@ -21,14 +21,15 @@ public static partial class ScalpSignals
 
     private static string Snapshot(ScalpSignal candidate, string market, DateTimeOffset open,
         IReadOnlyList<MinuteBar> bars, Frame[] five, ClosedScalp[] prior, List<ChartBreak> hits,
-        List<string> candles, decimal noise, decimal minimumTarget)
+        List<string> candles, decimal noise, ScalpTargetRule targetRule, decimal dailyLoss,
+        decimal? displacement, decimal tolerance)
     {
         int n = bars.Count, k = five.Length * 5;
         decimal shift = bars[0].Open - 25_000;
         decimal reference = bars[^1].Close;
         decimal risk = candidate.Direction * (reference - candidate.Stop);
         decimal net = prior.Sum(t => t.Points);
-        decimal lossRoom = Distance(market, bars[0].Open, 50) + net;
+        decimal lossRoom = dailyLoss + net;
         decimal profitRoom = Distance(market, bars[0].Open, 100) - net;
         decimal effective = Math.Min(risk, lossRoom);
 
@@ -46,7 +47,7 @@ public static partial class ScalpSignals
         });
         var previous = prior.Select(t => new
         {
-            source = t.Source is "ema" or "breakout" ? t.Source : "other",
+            source = t.Source is "ema" or "mean" or "breakout" ? t.Source : "other",
             side = t.Side is "CALL" or "PUT" ? t.Side : "other",
             entry_time = Time(t.EntryTime),
             exit_bar_end = Time(t.ExitTime),
@@ -62,6 +63,7 @@ public static partial class ScalpSignals
             broke = Stamp(p.Minute)
         });
 
+        var fixedTarget = targetRule == ScalpTargetRule.Fixed50;
         var payload = new Dictionary<string, object>
         {
             ["opening_range_high"] = Price(five.Take(3).Max(row => row.Bar.High), 2),
@@ -82,7 +84,8 @@ public static partial class ScalpSignals
             ["candle_patterns"] = candles,
             ["entry_reference"] = Price(reference),
             ["stop"] = Price(candidate.Stop),
-            ["target_2r_reference"] = Price(candidate.TargetFrom(reference, 0m)),
+            [fixedTarget ? "target_reference" : "target_2r_reference"] =
+                Price(candidate.TargetFrom(reference, fixedTarget ? targetRule : ScalpTargetRule.TwoR)),
             ["risk_at_close"] = Rounded(risk),
             ["median_prior_14_ranges"] = Rounded(noise),
             ["effective_stop_distance"] = Rounded(effective),
@@ -91,10 +94,16 @@ public static partial class ScalpSignals
             ["daily_loss_room"] = Rounded(lossRoom),
             ["daily_profit_room"] = Rounded(profitRoom)
         };
-        if (minimumTarget > 0)
+        if (fixedTarget) payload["fixed_target_points"] = Rounded(NiftyTargetPoints);
+        if (targetRule == ScalpTargetRule.TwoRWithFloor)
         {
-            payload["minimum_target_points"] = Rounded(minimumTarget);
-            payload["target_reference"] = Price(candidate.TargetFrom(reference, minimumTarget));
+            payload["minimum_target_points"] = Rounded(LegacyNiftyFloor);
+            payload["target_reference"] = Price(candidate.TargetFrom(reference, targetRule));
+        }
+        if (displacement.HasValue)
+        {
+            payload["pullback_displacement_points"] = Rounded(displacement.Value);
+            payload["ema_tolerance_points"] = Rounded(tolerance);
         }
         return JsonSerializer.Serialize(payload, SnapshotJson);
     }

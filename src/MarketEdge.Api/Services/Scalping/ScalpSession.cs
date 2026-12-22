@@ -4,7 +4,11 @@ using System.Text.Json.Serialization;
 namespace MarketEdge.Api.Services.Scalping;
 
 internal sealed record Observation(DateTimeOffset At, MinuteBar? Bar = null, SpotTick? Tick = null,
-    bool Scan = true, string? Alert = null);
+    bool Scan = true, string? Alert = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SpotInterrupted = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? StopRequestedAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MinuteSource = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Restart = false);
 internal sealed record Approval(ScalpSignal Signal, DateTimeOffset SignalAt, DateTimeOffset AnswerAt);
 internal sealed record CandidateReview(ScalpSignal Signal, DateTimeOffset Observed);
 internal sealed record ScalpPosition(string Source, string Setup, int Direction, DateTimeOffset EntryTime,
@@ -16,6 +20,7 @@ internal sealed record ScalpPosition(string Source, string Setup, int Direction,
 internal sealed class ScalpSession
 {
     public const string Strategy = "intraday_options_scalping";
+    internal const string StaleSpot = "NIFTY stream stale; entries paused until fresh quotes.";
     public string Market { get; init; } = "";
     public DateOnly Day { get; init; }
     public DateTimeOffset Open { get; init; }
@@ -23,12 +28,27 @@ internal sealed class ScalpSession
     public decimal[] Seed { get; init; } = [];
     // A missing value in earlier checkpoints means exact touches, not today's tolerance.
     public decimal EmaBuffer { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ScalpPullbackRule PullbackRule { get; init; }
+    // QQQ recordings without a pinned rate used the original scaled 50-point limit.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? QqqLossRate { get; init; }
+    // Before TargetRule, only NSE-R2 checkpoints had a positive MinimumTarget.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public decimal MinimumTarget { get; init; }
+    private readonly ScalpTargetRule? targetRule;
+    public ScalpTargetRule TargetRule
+    {
+        get => targetRule ?? (MinimumTarget > 0 ? ScalpTargetRule.TwoRWithFloor : ScalpTargetRule.TwoR);
+        init => targetRule = value;
+    }
     public int Lots { get; init; }
     public decimal? OpeningCash { get; init; }
     public decimal? Cash { get; set; }
     public bool BarOnly { get; init; }
     public List<MinuteBar> Bars { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MinuteSource { get; set; }
     public List<ScalpEvent> Events { get; init; } = [];
     public List<ClosedScalp> Closed { get; init; } = [];
     public List<PaperOption> Options { get; init; } = [];
@@ -41,7 +61,17 @@ internal sealed class ScalpSession
     public int Cursor { get; set; }
     public bool DayLocked { get; set; }
     public bool Finished { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? StopRequestedAt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? RestartedAt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LockedBeforeStop { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int RemainingReplayRestarts { get; set; }
+    [JsonIgnore] public bool Complete => Finished && RemainingReplayRestarts == 0;
     public bool Interrupted { get; set; }
+    public bool SpotGapWhileOpen { get; set; }
     public string? LastAlert { get; set; }
     public decimal Points { get; set; }
     public decimal? BreakOpen { get; set; }
@@ -54,7 +84,7 @@ internal sealed class ScalpSession
     [JsonIgnore] public PaperOption? Held => Position?.Funded == true ? Options[^1] : null;
     [JsonIgnore] public int Priced => Options.Count(o => o.ExitPrice.HasValue);
     [JsonIgnore] public int Unsettled => Options.Count - Priced - (Held == null ? 0 : 1);
-    [JsonIgnore] public decimal Loss => Distance(50);
+    [JsonIgnore] public decimal Loss => Bars.Count == 0 ? 0 : ScalpSignals.DailyLoss(Market, Bars[0].Open, QqqLossRate);
     [JsonIgnore] public decimal Profit => Distance(100);
     [JsonIgnore] public decimal? Gross => Priced > 0 ? Options.Sum(o => o.Gross) : null;
     [JsonIgnore] public decimal? Net => Gross.HasValue && !Options.Any(o => o.ExitPrice != null && !o.Net.HasValue)
@@ -85,10 +115,11 @@ internal sealed class ScalpSession
     {
         Reviewing = null;
         var valid = answered >= at && answered <= at.AddSeconds(30) && answered < SquareOff;
-        detail = $"{signal.Source}: {signal.Setup} | {(answered - at).TotalSeconds:0.###}s | {detail}";
-        Events.Add(new(answered, "review", valid ? detail : "Review expired. " + detail,
+        detail = $"{signal.Detail} | {(answered - at).TotalSeconds:0.###}s | {detail}";
+        var decision = failure ?? (!valid ? "expired" : approved ? "approved" : "rejected");
+        Events.Add(new(answered, "review", valid || failure != null ? detail : "Review expired. " + detail,
             signal.Direction == 1 ? "CALL" : "PUT", Stop: signal.Stop,
-            Decision: failure ?? (!valid ? "expired" : approved ? "approved" : "rejected"), Reused: reused));
+            Message: decision == "failed" ? detail : null, Decision: decision, Reused: reused));
         if (approved && failure == null && valid && !DayLocked && Position == null && Entries < 5)
         {
             Pending = new(signal, at, answered);
@@ -96,13 +127,62 @@ internal sealed class ScalpSession
         }
     }
 
+    internal string? RestartBlocker(DateTimeOffset now)
+    {
+        if (!Finished || StopRequestedAt == null || Position != null || Reviewing != null || Pending != null)
+            return "Wait for the owner stop to finish and all positions to close.";
+        if (Unsettled != 0) return "Reconcile outstanding option exits before restarting.";
+        if (Close != default && (now < Open || now >= SquareOff)) return "Today's trading window has closed.";
+        // Older stops set DayLocked even when no risk limit was hit. Check the underlying locks.
+        if (LockedBeforeStop || SpotGapWhileOpen || Closed.Any(t => t.Reason is "daily_loss" or "daily_profit"))
+            return "A daily risk or feed safety lock prevents restarting.";
+        if (Bars.Count == 0) return Entries == 0 ? null : "Missing trading history.";
+        return PortfolioBlock(Points, Entries, false, false);
+    }
+
     public ScalpSignal? Step(Observation input, OptionMinute? premium = null, string? priceIssue = null)
     {
-        if (Finished) return null;
         var now = input.At;
+        if (input.Restart)
+        {
+            if (RestartBlocker(now) is { } reason) throw new PortfolioError(409, reason);
+            if (RemainingReplayRestarts > 0) RemainingReplayRestarts--;
+            Finished = DayLocked = Interrupted = false;
+            StopRequestedAt = null;
+            RestartedAt = now;
+            LastAlert = null;
+            LastTickAt = TickMinute = null;
+            FirstSpot = BreakOpen = null;
+            LastDepth = ClosingDepth = [];
+            Events.Add(new(now, "restart", "Session restarted by owner. Missed candles update indicators only."));
+            return null;
+        }
+        if (Finished) return null;
+        if (input.StopRequestedAt is { } requested)
+        {
+            if (StopRequestedAt != null) return null;
+            StopRequestedAt = requested;
+            LockedBeforeStop = DayLocked;
+            DayLocked = true;
+            CancelEntry(now, "Session stopped by owner.");
+            Events.Add(new(now, "stop_requested", Position == null
+                ? "Owner requested a stop. No position open."
+                : "Owner requested a stop. Waiting for a verified exit price."));
+            if (Position == null) Finish(now);
+            return null;
+        }
         if (input.Alert != null)
         {
             CancelEntry(now, input.Alert);
+            if (input.SpotInterrupted || input.Alert == StaleSpot)
+            {
+                Interrupted = true;
+                if (Position != null)
+                {
+                    SpotGapWhileOpen = true;
+                    DayLocked = true;
+                }
+            }
             Alert(now, input.Alert);
             return null;
         }
@@ -111,6 +191,15 @@ internal sealed class ScalpSession
         {
             if (BarOnly || tick.Price <= 0 || !PaperOption.Fresh(now, tick.ReceivedAt, tick.ExchangeAt)
                 || tick.ReceivedAt < LastTickAt) return null;
+            if (Interrupted)
+            {
+                Interrupted = false;
+                LastAlert = null;
+                var message = SpotGapWhileOpen
+                    ? "NIFTY feed restored. A gap occurred with an open trade. Verify the gap; entries remain locked today."
+                    : "NIFTY feed restored. Fresh spot quotes are available.";
+                Events.Add(new(now, "recovery", message, Message: message));
+            }
             LastTickAt = tick.ReceivedAt;
             var minute = Open.AddMinutes(Math.Floor((tick.ReceivedAt - Open).TotalMinutes));
             if (minute != TickMinute)
@@ -144,8 +233,12 @@ internal sealed class ScalpSession
             {
                 Touch(live, now, tick.Price, tick.Price, tick.Price, tick.Depth);
                 if (Position != null && now >= SquareOff) Exit(live, now, tick.Price, "square_off", tick.Depth);
+                if (Position != null && StopRequestedAt is { } stop && tick.ReceivedAt >= stop &&
+                    (tick.ExchangeAt == null || tick.ExchangeAt >= stop) &&
+                    (Held is not { } option || option.ExitQuote(now, tick.Depth) != null))
+                    Exit(live, now, tick.Price, "manual_stop", tick.Depth, "tick");
             }
-            if (now >= SquareOff && Position == null) Finish(now);
+            if ((StopRequestedAt != null || now >= SquareOff) && Position == null) Finish(now);
             return null;
         }
         if (input.Bar is not { } bar) return null;
@@ -154,6 +247,11 @@ internal sealed class ScalpSession
             bar.High < Math.Max(bar.Open, bar.Close) || bar.Low > Math.Min(bar.Open, bar.Close))
             throw new PortfolioError(409, "Missing, invalid or incomplete minute. Check feed coverage.");
         Bars.Add(bar);
+        if (input.MinuteSource is { } source && MinuteSource != source)
+        {
+            MinuteSource = source;
+            Events.Add(new(end, "feed", $"QQQ minute data: {source}", ObservedAt: now));
+        }
         if (Pending is { } waiting)
         {
             if (!BarOnly) CancelEntry(now, "No timely spot update.");
@@ -177,21 +275,30 @@ internal sealed class ScalpSession
                 Exit(held, end, bar.Close, "target", TickMinute >= end ? ClosingDepth : LastDepth, premium: premium);
             if (Position != null && end >= SquareOff)
                 Exit(held, end, bar.Close, "square_off", TickMinute >= end ? ClosingDepth : LastDepth, premium: premium);
+            if (Position != null && BarOnly && end > StopRequestedAt)
+                Exit(held, end, bar.Close, "manual_stop", [], premium: premium);
+        }
+        if (StopRequestedAt != null)
+        {
+            if (Position == null) Finish(now);
+            return null;
         }
         if (end >= SquareOff) Finish(end);
-        if (Finished || Bars.Count is < ScalpSignals.FirstMinute or > ScalpSignals.LastBreakMinute) return null;
+        if (Finished || end <= RestartedAt || Bars.Count is < ScalpSignals.FirstMinute or > ScalpSignals.LastBreakMinute)
+            return null;
         if (ScanCount is null or 0 && (Seed.Length < 40 || Seed.Any(price => price <= 0) ||
             PortfolioService.RegularHours(Market, Day).Open != Open))
             throw new PortfolioError(409, "Cannot verify the session open or EMA history. Signal scan stopped.");
         ScanCount = (ScanCount ?? 0) + 1;
         var blocked = PortfolioBlock(Points, Entries, Position != null, DayLocked)
+            ?? (Interrupted ? "Spot monitoring interrupted." : null)
             ?? (Pending != null || Reviewing != null ? "Another entry is pending."
                 : now > end.AddSeconds(30) ? "Signal window elapsed."
                 : !input.Scan ? "Entries paused or feed not ready." : null);
-        var signal = ScalpSignals.Detect(Market, Seed, Bars, blocked == null ? Closed : null, EmaBuffer, MinimumTarget);
+        var signal = ScalpSignals.Detect(Market, Seed, Bars, blocked == null ? Closed : null, EmaBuffer, TargetRule,
+            QqqLossRate, PullbackRule);
         if (signal == null) return null;
-        if (signal.Source == "ema" && Closed.LastOrDefault()?.ExitTime == end)
-            blocked ??= "EMA close already used for an exit.";
+        if (Closed.LastOrDefault()?.ExitTime == end) blocked ??= ExitCloseBlock(signal);
         Events.Add(SetupEvent(bar, signal, now, blocked));
         if (blocked != null) return null;
         Reviewing = new(signal, now);
@@ -202,22 +309,34 @@ internal sealed class ScalpSession
     {
         if (points <= -Loss) return "Daily loss limit reached.";
         if (points >= Profit) return "Daily profit limit reached.";
-        if (locked) return "Session locked.";
+        if (locked) return SpotGapWhileOpen ? "Spot monitoring gap during an open trade." : "Session locked.";
         if (open) return "Position already open.";
         return entries >= 5 ? "Five-entry limit reached." : null;
     }
 
+    private static string? ExitCloseBlock(ScalpSignal signal) => signal.Source switch
+    {
+        "ema" => "EMA close already used for an exit.",
+        "mean" => "Session average close already used for an exit.",
+        _ => null
+    };
+
     private ScalpEvent SetupEvent(MinuteBar bar, ScalpSignal signal, DateTimeOffset observed, string? blocked) =>
-        new(bar.Start.AddMinutes(1), "setup", $"{signal.Source}: {signal.Setup}", signal.Direction == 1 ? "CALL" : "PUT",
-            bar.Close, signal.Stop, signal.TargetFrom(bar.Close, MinimumTarget), ObservedAt: observed, NotReviewed: blocked);
+        new(bar.Start.AddMinutes(1), "setup", signal.Detail, signal.Direction == 1 ? "CALL" : "PUT",
+            bar.Close, signal.Stop, signal.TargetFrom(bar.Close, TargetRule), ObservedAt: observed, NotReviewed: blocked);
 
     // Old simulation checkpoints stored only setups sent for review. Rebuild the
     // missing observations for display, never changing the recorded decisions or ledger.
     public (ScalpEvent[] Events, int? Scans, bool Reconstructed) Timeline(bool includeHistoricalSignals)
     {
+        // Queued runs and failures before history loads have no close from which to calculate square-off.
+        if (!includeHistoricalSignals || !Finished || StopRequestedAt != null || RestartedAt != null ||
+            Close == default || Seed.Length < 40)
+            return ([.. Events], ScanCount, false);
+
         int last = Math.Min(ScalpSignals.LastBreakMinute, Math.Min(Bars.Count, (int)(SquareOff - Open).TotalMinutes - 1));
         int scans = last - ScalpSignals.FirstMinute + 1;
-        if (!includeHistoricalSignals || !Finished || scans <= 0 || ScanCount == scans || Seed.Length < 40)
+        if (scans <= 0 || ScanCount == scans)
             return ([.. Events], ScanCount, false);
 
         var recorded = Events.Where(e => e.Kind == "setup").Select(e => e.At).ToHashSet();
@@ -228,12 +347,13 @@ internal sealed class ScalpSession
             var bar = Bars[i];
             prefix.Add(bar);
             var end = bar.Start.AddMinutes(1);
-            if (recorded.Contains(end) || ScalpSignals.Detect(Market, Seed, prefix, emaBuffer: EmaBuffer) is not { } signal) continue;
+            if (recorded.Contains(end) || ScalpSignals.Detect(Market, Seed, prefix, emaBuffer: EmaBuffer,
+                targetRule: TargetRule, qqqLossRate: QqqLossRate, pullbackRule: PullbackRule) is not { } signal) continue;
             var prior = Closed.Where(t => t.ExitTime <= end).ToArray();
             var open = Closed.Any(t => t.EntryTime <= end && end < t.ExitTime);
             var blocked = PortfolioBlock(prior.Sum(t => t.Points), prior.Length, open, false)
-                ?? (signal.Source == "ema" && prior.LastOrDefault()?.ExitTime == end
-                    ? "EMA close already used for an exit." : "No review recorded in the original run.");
+                ?? (prior.LastOrDefault()?.ExitTime == end ? ExitCloseBlock(signal) : null)
+                ?? "No review recorded in the original run.";
             timeline.Add(SetupEvent(bar, signal, end, blocked));
         }
         return (timeline.OrderBy(e => e.ObservedAt ?? e.At).ToArray(), scans, true);
@@ -262,9 +382,10 @@ internal sealed class ScalpSession
         Pending = null;
         BreakOpen = null;
         var side = signal.Direction == 1 ? "CALL" : "PUT";
-        var target = signal.TargetFrom(price, MinimumTarget);
+        var target = signal.TargetFrom(price, TargetRule);
         PaperOption? option = null;
-        var detail = $"{signal.Source}: {signal.Setup}";
+        string? unpriced = null;
+        var detail = signal.Detail;
         if (Cash is { } available)
         {
             var purchase = BarOnly
@@ -277,10 +398,10 @@ internal sealed class ScalpSession
                 Options.Add(option);
                 Cash -= option.Debit;
             }
+            else unpriced = purchase.Detail;
         }
         Position = new(signal.Source, signal.Setup, signal.Direction, at, price, signal.Stop, target, option != null);
-        var message = FormattableString.Invariant(
-            $"ENTRY {side} {price:0.##} | SL {signal.Stop:0.##} | Target {target:0.##}\n{detail}");
+        var message = ScalpTelegram.Entry(Market, Position, option, unpriced);
         Events.Add(new(at, "entry", detail, side, price, signal.Stop, target, Message: message, Cash: Cash,
             ObservedAt: observed, Premium: option?.Evidence(false)));
     }
@@ -300,7 +421,7 @@ internal sealed class ScalpSession
         var level = win ? profit : stop;
         var gap = d * (open - level) * (win ? 1 : -1) > 0;
         var ambiguous = hitStop && hitProfit && d * (open - stop) > 0 && d * (open - profit) < 0;
-        DayLocked = win || daily;
+        DayLocked |= win || daily;
         Exit(p, at, gap ? open : level, win ? "daily_profit" : daily ? "daily_loss" : "stop",
             depth, ambiguous ? "ambiguous; stop first" : gap ? "gap" : "touch", premium);
     }
@@ -311,7 +432,8 @@ internal sealed class ScalpSession
         var result = p.Direction * (price - p.Entry);
         Points += result;
         DayLocked |= Points <= -Loss || Points >= Profit;
-        Closed.Add(new(p.Source, p.Side, p.EntryTime, at, result, reason));
+        var trade = new ClosedScalp(p.Source, p.Side, p.EntryTime, at, result, reason);
+        Closed.Add(trade);
         var detail = $"{reason} ({mode})";
         var option = Held;
         if (option is { } leg)
@@ -321,8 +443,7 @@ internal sealed class ScalpSession
         }
         else if (Cash != null) detail += ". Points only; option P&L unavailable.";
         Position = null;
-        var message = FormattableString.Invariant(
-            $"EXIT {p.Side} {price:0.##} | {result:+0.##;-0.##;0} pts | day {Points:0.##} pts\n{detail}");
+        var message = ScalpTelegram.Exit(this, p, option, price, trade, mode);
         Events.Add(new(at, "exit", detail, p.Side, price, p.Stop, p.Target, result,
             option?.Gross, option?.Net, message, Cash, Premium: option?.Evidence(true)));
         if (option is { ExitPrice: null }) Alert(at, "Missing option exit price. Reconciliation required.");
@@ -335,8 +456,12 @@ internal sealed class ScalpSession
         Finished = true;
         var setups = Events.Count(e => e.Kind == "setup");
         var blocked = Events.Count(e => e.Kind == "setup" && e.NotReviewed != null);
-        var reviews = Events.Count(e => e.Decision is "approved" or "rejected");
-        var text = FormattableString.Invariant($"Session summary: {ScanCount ?? 0} scans, {setups} technical setups, {blocked} ineligible, {reviews} model decisions, {Entries} entries, {Points:0.##} pts.");
+        int Count(string decision) => Events.Count(e => e.Decision == decision);
+        var reviews = FormattableString.Invariant(
+            $"Reviews: {Count("approved")} approved, {Count("rejected")} rejected, {Count("failed")} failed, {Count("expired")} expired, {Count("blocked")} blocked.");
+        var text = FormattableString.Invariant($"Session summary: {ScanCount ?? 0} scans, {setups} technical setups, {blocked} ineligible. {reviews} Entries: {Entries}. {Points:0.##} pts.");
+        if (StopRequestedAt != null) text += " Stopped by owner.";
+        if (SpotGapWhileOpen) text += " Spot monitoring gap during an open trade; verify the interval.";
         if (Cash != null)
         {
             text += FormattableString.Invariant(
@@ -345,6 +470,7 @@ internal sealed class ScalpSession
             if (Gross != null) text += FormattableString.Invariant($" Gross INR {Gross:0.00}.");
             if (Net != null) text += FormattableString.Invariant($" Estimated net INR {Net:0.00}.");
         }
-        Events.Add(new(at, "summary", text, Points: Points, Message: text, Cash: Cash));
+        Events.Add(new(at, "summary", text, Points: Points,
+            Message: ScalpTelegram.Summary(this, setups, blocked, reviews), Cash: Cash));
     }
 }

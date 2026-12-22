@@ -30,6 +30,31 @@ review or trade to recover it. A failure does not undo recorded activity.
 **Intraday Options Scalping** sends paper entries, exits, critical alerts and
 the session summary to its current verified topics. Review vetoes stay in
 the workbench. A portfolio may start with no topics and subscribe later.
+Failed model requests get a **REVIEW FAILED** message with safe diagnostics,
+not a rejection or a trade call. The summary separates approvals, rejections,
+failures, expirations and budget/context blocks. **FEED RESTORED** means
+fresh quotes have resumed, not that a gap during an open position was safe.
+Check that interval; the worker keeps new entries locked for the day and
+flags the gap in the summary.
+
+NIFTY paper entries highlight **BUY** with the actual strike, CE (CALL) or PE (PUT), expiry,
+quantity and broker symbol. **SELL** repeats that entry contract even when
+the nearest strike has changed. Both messages show the NIFTY entry, SL and
+target with index points above or below entry, separate from option
+premiums and INR P&L. A points-only trade has no option order; an
+unpriced exit shows the original contract and pending reconciliation, not a
+made-up fill. QQQ reports points only.
+
+New NIFTY and QQQ entries show one pullback level (EMA9 or EMA21) or a
+separate **Session average bounce** / **Session average rejection**. A reclaim
+or failed reclaim is identified in parentheses. The average is unweighted.
+Older recordings can still show combined EMA and VWAP labels.
+
+**Stop session** sends the usual paper exit when a position closes, followed
+by the session summary. An owner-initiated exit says **Stopped by owner**.
+A protective exit that happens first keeps its actual reason. Stopping while
+flat produces only the summary, not a sell message.
+
 Simulation defaults to preview only on every run. **Send simulation messages
 to daily topics** really sends to the displayed daily topics, with a
 **SIMULATION - NOT A LIVE CALL** heading, date and run ID. No new topic is

@@ -44,7 +44,7 @@ export function SimulationForm({ id, market, dashboard, catalog, disabled, today
       {defaultAccount ? <strong>{defaultAccount} · Connected</strong>
         : <Link to="/india/brokers">Choose or connect a default data account</Link>}.
       {' '}When the original contract is available, option prices are estimated from its historical minutes. Missing prices stay unavailable.</p>
-      : <p>Recorded data or available Yahoo QQQ minutes · experimental, delayed bar fills. No option returns.</p>}
+      : <p>Recorded data first, otherwise QQQ minutes from Alpaca when configured or Yahoo when enabled. Simulated fills use completed bars, not option prices.</p>}
     {!settings && <p role="status"><Link to={portfolioLink(market, id, 'settings')}>Save daily settings</Link> before running a simulation.</p>}
     {stale && <p role="alert">Daily settings changed. <button type="button" className="btn btn-outline btn-sm" onClick={reset}>
       Reset to saved settings</button></p>}

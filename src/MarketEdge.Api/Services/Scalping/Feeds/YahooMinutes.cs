@@ -37,6 +37,10 @@ internal static class YahooMinutes
         for (var i = 0; i < count; ++i)
         {
             var start = DateTimeOffset.FromUnixTimeSeconds(times[i].GetInt64());
+            // Yahoo can append a closing quote or a newer snapshot even with period2 set.
+            // Only completed minute starts in the two verified regular sessions are candles.
+            if (start < previous.Open || start >= end || (start >= previous.Close && start < current.Open))
+                continue;
             if (start < current.Open && today.Count != 0) throw new PortfolioError(409, "Out-of-order QQQ minutes.");
             var bars = start < current.Open ? prior : today;
             bars.Add(new(start, Price(fields[0][i]), Price(fields[1][i]), Price(fields[2][i]), Price(fields[3][i])));

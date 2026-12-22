@@ -152,11 +152,13 @@
 .scalp-timeline summary { width: fit-content; font-size: .8rem; }
 .scalp-timeline pre {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   background: var(--surface-hover);
   margin-top: 6px;
   padding: 10px;
   border-radius: var(--radius);
-  font-size: .78rem;
+  font: inherit;
+  line-height: 1.5;
 }
 .scalp-facts { font-size: .8rem; }
 .scalp-tag {

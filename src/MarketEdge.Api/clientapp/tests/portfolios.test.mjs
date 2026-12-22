@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import { createElement, Fragment, useEffect, useMemo, useState } from 'react';
+import { createElement, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as jsxRuntime from 'react/jsx-runtime';
 import ts from 'typescript';
@@ -574,8 +574,10 @@ test('scalping controls and simulations are distinct, versioned, scoped to the p
   const simulation = { requestId: 'one', date: '2026-12-01', version: 4, modelId: 'astra', modelVersion: 3, budgetUsd: null, sendTelegram: false };
   await api.fetchScalping(id, signal);
   await api.saveScalping(id, saved);
-  await api.setScalping(id, true, 5);
-  await api.setScalping(id, false, 6);
+  await api.setScalping(id, 'start', 5);
+  await api.setScalping(id, 'pause', 6);
+  await api.setScalping(id, 'stop', 7);
+  await api.setScalping(id, 'restart', 8);
   await api.fetchScalpRun(id, 'run/one', false, signal);
   const topics = [{ id: 'd', version: 8, botVersion: 2 }];
   await api.startSimulation(id, { ...simulation, topics });
@@ -588,6 +590,8 @@ test('scalping controls and simulations are distinct, versioned, scoped to the p
     [`${path}/scalping`, 'PUT', saved],
     [`${path}/scalping/start`, 'POST', { version: 5 }],
     [`${path}/scalping/pause`, 'POST', { version: 6 }],
+    [`${path}/scalping/stop`, 'POST', { version: 7 }],
+    [`${path}/scalping/restart`, 'POST', { version: 8 }],
     [`${path}/scalping/runs/run%2Fone`, 'GET', 'no-store'],
     [`${path}/simulations`, 'POST', simulation],
     [`${path}/simulations`, 'POST', optedIn],
@@ -695,6 +699,37 @@ function scalpModule(file, overrides = {}) {
   })[id]);
 }
 
+test('daily restart is distinct from resume and only enabled after an eligible stop', () => {
+  function render(status, requested = false, restartBlocker = null) {
+    const today = { ...scalpView, run: { ...scalpView.run, status, restartBlocker } };
+    const data = { today, history: [today.run], settings: saved, online: true, running: status === 'running' && !requested,
+      stopRequestedAt: requested ? '2026-12-01T15:00:00Z' : null };
+    const { ScalpingWorkbench } = scalpModule('ScalpingWorkbench', {
+      react: { useCallback, useEffect, useMemo, useRef, useState },
+      'lucide-react': { Radio: 'i', Play: 'i', Pause: 'i', Square: 'i' },
+      '../portfolioCatalogApi': { fetchPortfolioCatalog() {} },
+      './ScalpRun': { ScalpRun: () => null },
+      './useScalpRead': { useScalpRead: () => ({ data, asOf: new Date('2026-12-01T15:01:00Z') }) },
+    });
+    return renderToStaticMarkup(createElement(ScalpingWorkbench, {
+      id: portfolio.id, market: 'us', portfolio, tab: 'positions', disabled: false, refreshVersion: 0,
+    }));
+  }
+  assert.match(render('running'), /Pause entries.*Stop session/s);
+  assert.match(render('paused'), /Start today.*Stop session/s);
+  assert.match(render('locked'), /Stop session/);
+  assert.match(render('running', true), /Stop requested/);
+  assert.match(render('stopped', true), /Restart session.*Missed signals are skipped/s);
+  assert.doesNotMatch(render('stopped', true), /disabled=""|Start today|Pause entries|Stop session/);
+  assert.match(render('stopped', true, 'Daily loss limit reached.'), /disabled="".*Restart session.*Daily loss limit reached/s);
+  assert.match(render('restarting'), /Restarting.*Stop session/s);
+  assert.doesNotMatch(render('restarting'), /Start today|Pause entries|Restart session/);
+  for (const status of ['running', 'stopping'])
+    assert.doesNotMatch(render(status, true), /Start today|Pause entries|Stop session|Restart session/);
+  assert.equal(scalping.isProcessing('stopping'), true);
+  assert.equal(scalping.isProcessing('stopped'), false);
+});
+
 test('a modeled open is not revealed until the minute confirming it arrives', () => {
   const at = '2026-12-18T14:46:00Z';
   const observedAt = '2026-12-18T14:47:02Z';
@@ -729,11 +764,14 @@ test('scrubbing hides future messages, statistics, cash, delivery and terminal s
   assert.match(partial, /Gross INR · partial<\/dt><dd>₹22\.00[\s\S]*Est\. net INR · partial<\/dt><dd>₹17\.00/);
   const premium = { symbol: 'TEST', expiry: '2026-12-22', strike: 25750, right: 'CE', units: 65, entry: 112.5 };
   const priced = { ...scalpView, events: scalpView.events.map(e =>
-    e.kind === 'entry' ? { ...e, premium: { ...premium, basis: '1m open' } }
+    e.kind === 'entry' ? { ...e, premium: { ...premium, basis: '1m open' },
+      message: '**BUY NIFTY 25750 CE (CALL)**\nExpiry: 22 Dec 2026' }
       : e.kind === 'exit' ? { ...e, premium: { ...premium, basis: '1m close', exit: 91.25 } } : e) };
   const prices = render('india', null, priced);
   assert.match(prices, /25750 CE · 2026-12-22[\s\S]*65 units[\s\S]*Option entry ₹112\.50[\s\S]*Option exit ₹91\.25/);
   assert.match(prices, /Candle estimate · 1m close/);
+  assert.match(prices, /<pre><strong>BUY NIFTY 25750 CE \(CALL\)<\/strong>\nExpiry: 22 Dec 2026<\/pre>/);
+  assert.doesNotMatch(prices, /\*\*BUY/);
   assert.doesNotMatch(render('india', 2, priced), /Option exit|91\.25/);
   const empty = { ...scalpView, run: { ...scalpView.run, entries: 0 }, events: [] };
   assert.match(render('us', null, empty), /Session completed with no trades/);
@@ -745,6 +783,11 @@ test('scrubbing hides future messages, statistics, cash, delivery and terminal s
     events: [...waiting.events, { ...scalpView.events[0], decision: 'rejected', reused: true, detail: 'REJECT' }] };
   assert.match(render('india', null, rejected), /1 rejected[\s\S]*Recorded review/);
   assert.doesNotMatch(render('india', null, rejected), /No qualifying setup/);
+  const failed = { ...rejected, events: [...rejected.events, { ...scalpView.events[0], decision: 'failed',
+    reused: false, detail: 'Review failed (HTTP 429 TooManyRequests); no paid retry.' }] };
+  assert.match(render('india', null, failed), /1 rejected[\s\S]*1 failed review[\s\S]*HTTP 429 TooManyRequests/);
+  assert.match(render('india', null, { ...failed, run: empty.run }), /Completed with warnings/);
+  assert.doesNotMatch(render('india', 0, failed), /1 failed review|HTTP 429/);
   const locked = { ...waiting, scanCount: 241, events: [...rejected.events,
     { ...waiting.events[0], at: scalpView.events[2].at, notReviewed: 'Daily loss limit reached.' }] };
   const lockedHtml = render('india', null, locked);

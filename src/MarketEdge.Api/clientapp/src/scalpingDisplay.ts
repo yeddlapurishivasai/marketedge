@@ -54,7 +54,7 @@ export function dailyTopics(catalog: PortfolioCatalog, settings: ScalpSettings |
 }
 
 // A day lock (or pause) blocks entries, not the remaining observations or exits.
-export const isProcessing = (status: string) => status !== 'completed' && status !== 'failed';
+export const isProcessing = (status: string) => !['completed', 'failed', 'stopped'].includes(status);
 
 export interface PlaybackFrame { at: number; barCount: number; eventCount: number }
 

@@ -123,6 +123,12 @@ Swing-only. Some SQL versions normalize existing checks and regenerate them;
 compare definitions. Reject dropped foreign keys, missing indexes, table
 rebuilds, unrelated changes or data loss. Repeat the comparison after upgrade.
 
+The daily **Stop session** control requires the nullable
+`portfolio.ScalpSettings.StopRequestedAt` column and `stopping` / `stopped`
+in `CK_ScalpRuns_Status`. Publish the scalping DACPAC before installing
+the updated worker and API. The API records the exchange-day request using
+existing settings permissions; only the worker settles exits and ends runs.
+
 Keep the existing paper grants and restrict new permissions to these
 `portfolio` objects. DR's API identity already has schema `SELECT`.
 
@@ -141,12 +147,41 @@ and discovery queries, then deploy API/UI. Retain the existing
 protected key ring. No live order
 keys or broker write access. Set `Portfolios__ScalpingEnabled=true` on the
 portfolio worker in addition to `Portfolios__Enabled=true`. Enable
-`Portfolios__AllowYahooFills` on both hosts for US portfolios. Allow outbound
-HTTPS for the configured broker history/master, Yahoo and Foundry, and WSS to
+`Portfolios__AllowYahooFills` on both hosts if using Yahoo for US portfolios.
+See [QQQ minute data](#qqq-minute-data) for Alpaca. Allow outbound
+HTTPS for the configured broker history/master, enabled market data sources and Foundry, and WSS to
 `direct.sahi.com` or `ws.kite.trade`. Do not log WebSocket query strings.
 Protect the SQL recordings like the market feed and verify recording and
 model data-use rights before enabling. Check the separate scalping heartbeat
 in the workbench, not just `/health`.
+
+#### QQQ minute data
+
+The portfolio worker reads the [Alpaca QQQ bars API](https://docs.alpaca.markets/us/reference/stockbarsingle-1)
+over HTTPS at `data.alpaca.markets`. No trading endpoint is used. Verify that
+the subscription permits the intended users and use of market data before enabling it.
+
+1. **Portfolio worker only:** configure `APCA_API_KEY_ID` and
+   `APCA_API_SECRET_KEY` using secure App Service settings or Key Vault
+   references. Use a dedicated data credential. Never put credentials in
+   the SPA, source control, logs, or the API host.
+2. **Portfolio worker only:** `Portfolios__Scalping__Alpaca__Feed` defaults
+   to `iex`. Set it to `sip` only with the required real-time entitlement.
+   The worker never substitutes delayed SIP bars for a current minute.
+3. **API and portfolio worker:** set `Portfolios__Scalping__Alpaca__Enabled=true`
+   to use Alpaca first. Keep `Portfolios__AllowYahooFills=true` on both for
+   Yahoo fallback. The latter flag also affects other portfolios. If Alpaca
+   is off, existing Yahoo-only operation is unchanged. If neither source is
+   permitted, QQQ cannot start.
+4. Check the run source and daily timeline. If Alpaca authentication, access,
+   rate limits, connectivity or minute validation fail, permitted Yahoo
+   fallback validates both sessions separately. If neither succeeds, no
+   prices are synthesized. Recorded replay uses the saved observations.
+
+Configure outside an active trading session; App Service setting changes
+restart the host. No SQL change or India account is needed for this feed.
+
+#### Session calendars and verification
 
 Verified regular-session calendars cover 2025–2026 for NSE and 2025–2027 for
 US. For later NSE dates set `Portfolios__Scalping__NseCalendar__yyyy-MM-dd`

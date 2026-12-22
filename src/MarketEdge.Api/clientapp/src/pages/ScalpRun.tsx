@@ -46,7 +46,7 @@ function Timeline({ events, market, simulation }: { events: ScalpEvent[]; market
           </div>}
           {event.message && <details>
             <summary>Telegram preview · {simulation ? 'Simulation' : 'Paper'}</summary>
-            <pre>{event.message}</pre>
+            <pre>{event.message.split('**').map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part)}</pre>
           </details>}
         </div>
       </li>)}
@@ -71,7 +71,7 @@ function RunStats({ market, view, prefix, latest, simulation }: {
       <div><dt>Entries</dt><dd>{latest ? run.entries : prefix.entries} / 5</dd></div>
       <div><dt>Daily point limits</dt><dd>{prefix.bars.length && lossLimit && profitLimit
         ? `${displayNumber(-Math.abs(lossLimit))} / +${displayNumber(profitLimit)}` : '—'}</dd></div>
-      {latest && <div><dt>{simulation ? 'Fresh reviews' : 'Reviews'} · USD</dt><dd>{displayNumber(run.spentUsd)}</dd></div>}
+      {latest && <div><dt>{simulation ? 'Simulation' : 'Daily'} review budget used · USD</dt><dd>{displayNumber(run.spentUsd)}</dd></div>}
       {india && <>
         <div><dt>{simulation ? 'Mock cash' : 'Paper cash'}</dt><dd>{inr(cash)}</dd></div>
         {latest && <>
@@ -113,7 +113,10 @@ export function ScalpRun({ market, view, simulation = false }: { market: Market;
   const reviews = prefix.events.filter(e => e.kind === 'review' && e.reused != null).length;
   const approvals = prefix.events.filter(e => e.decision === 'approved').length;
   const rejections = prefix.events.filter(e => e.decision === 'rejected').length;
-  const missed = prefix.events.filter(e => e.decision === 'failed' || e.decision === 'expired' || e.decision === 'blocked').length;
+  const failed = prefix.events.filter(e => e.decision === 'failed').length;
+  const expired = prefix.events.filter(e => e.decision === 'expired').length;
+  const blocked = prefix.events.filter(e => e.decision === 'blocked').length;
+  const warnings = failed > 0 || !!run.error || prefix.events.some(e => e.kind === 'alert');
   const lastEvent = prefix.events.at(-1);
   const reviewing = latest && run.status === 'running' && lastEvent?.kind === 'setup' && !lastEvent.notReviewed;
   const clock = frame && `${exchangeTime(market, frame.at)} ${exchangeZone[market]}`;
@@ -137,7 +140,8 @@ export function ScalpRun({ market, view, simulation = false }: { market: Market;
       <div className="scalp-row">
         <h3>{simulation ? 'Simulation' : 'Paper session'} · {run.date}</h3>
         {latest ? <span className={`run-state ${run.status === 'failed' || run.status === 'attention' ? 'is-failed'
-          : processing ? 'is-running' : ''}`}>{run.status}</span> : <strong>Playback</strong>}
+          : processing ? 'is-running' : ''}`}>{run.status === 'completed' && warnings ? 'Completed with warnings'
+            : run.status === 'stopped' ? 'Stopped by owner' : run.status}</span> : <strong>Playback</strong>}
       </div>
       <p>{run.model} · {run.source || (processing ? 'Waiting for market data' : 'No source reported')}</p>
       <p>{latest ? run.minutes : prefix.bars.length} min processed{clock && ` · ${simulation ? 'Simulated time' : 'Latest observation'} ${clock}`}</p>
@@ -148,8 +152,11 @@ export function ScalpRun({ market, view, simulation = false }: { market: Market;
         {ineligible > 0 && <span>{ineligible} not sent for review</span>}
         <span>{approvals} approved</span>
         <span>{rejections} rejected</span>
-        {missed > 0 && <strong>{missed} blocked, expired or failed</strong>}
+        {failed > 0 && <strong>{failed} failed {failed === 1 ? 'review' : 'reviews'}</strong>}
+        {expired > 0 && <strong>{expired} expired</strong>}
+        {blocked > 0 && <strong>{blocked} blocked</strong>}
       </div>}
+      {failed > 0 && <p>Failed reviews are not rejections. Unconfirmed requests can reserve budget without confirmed billing.</p>}
       {view.reconstructed && <p>Technical setups recomputed from saved candles. Decisions, trades and the original summary are unchanged.</p>}
       {reviewing && <p role="status">Checking {lastEvent.side} setup with {run.model}…</p>}
       {latest && processing && simulation && <progress aria-label="Simulation processing" />}
@@ -159,7 +166,7 @@ export function ScalpRun({ market, view, simulation = false }: { market: Market;
           ? 'This earlier run did not record scan counts.'
           : !view.scanCount ? 'No entry scans ran.' : !setups ? 'No qualifying setup was found, so no review was needed.'
             : 'See the setup and review timeline below.'}</p>}
-      {latest && !prefix.bars.length && !processing && <p>No market candles available. This is not a confirmed no-trade session.</p>}
+      {latest && !prefix.bars.length && !processing && run.status !== 'stopped' && <p>No market candles available. This is not a confirmed no-trade session.</p>}
       {canPlay && <div className="scalp-player" role="group" aria-label="Read-only playback">
         <button className="btn btn-outline btn-sm" type="button" aria-label="Previous observation" disabled={index <= 0} onClick={() => seek(index - 1)}>
           <StepBack size={16} />

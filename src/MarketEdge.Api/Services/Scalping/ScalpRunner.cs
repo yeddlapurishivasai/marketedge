@@ -36,28 +36,27 @@ public sealed partial class PortfolioService
 
         if (!work.Simulation)
         {
-            if (!state.BarOnly && state.Position != null)
+            if (state.BarOnly) state.Interrupted = false;
+            var unmonitored = !state.BarOnly && state.Position != null && (!state.Interrupted || !state.DayLocked);
+            if (unmonitored || state.Pending != null || state.Reviewing != null)
             {
-                state.Interrupted = true;
-                state.DayLocked = true;
-                state.Alert(clock.GetUtcNow(), "Spot monitoring interrupted; verify the open trade before new entries.");
-            }
-            else state.Interrupted = false;
-            if (state.Pending != null || state.Reviewing != null)
-            {
-                var interruption = new Observation(clock.GetUtcNow(), Alert: "Interrupted before entry.");
+                var interruption = new Observation(clock.GetUtcNow(), Alert: unmonitored
+                    ? "NIFTY monitoring restarted with an open trade. Verify the gap; entries are locked today."
+                    : "Interrupted before entry.", SpotInterrupted: unmonitored);
                 batch.Add(interruption);
                 state.Step(interruption);
+                state.Cursor++;
             }
         }
         await Save();
+        if (state.Complete) return;
         if (state.Reviewing is { } interrupted) await Review(interrupted);
 
         // Both feeds pass through this single decision/commit loop. Advance the cursor with
         // the setup before waiting for inference, so recovery never consumes that bar twice.
         var observations = live == null
             ? RecordedObservations(run.Id, state.Cursor, ct)
-            : DailyObservations(work, book, run, state, live, feed, ct);
+            : DailyObservations(work, book, run, state, live, feed, Save, ct);
         OptionHistory? option = null;
         string? priceIssue = null;
         await foreach (var input in observations)
@@ -93,6 +92,8 @@ public sealed partial class PortfolioService
                         premium = new(option.Contract, minute);
                 }
                 state.Step(input, premium, priceIssue);
+                if (!work.Simulation && input.MinuteSource != null)
+                    run.Source = QqqSource(input.MinuteSource, state.PullbackRule);
                 if (state.Held == null)
                 {
                     option = null;
@@ -103,12 +104,13 @@ public sealed partial class PortfolioService
                 {
                     await Save();
                     if (state.Reviewing != null) await Review(candidate);
+                    if (state.Complete) return;
                 }
             }
             if (state.Events.Count > saved || clock.GetUtcNow() >= nextSave || state.Finished ||
                 work.Simulation && batch.Count >= 250)
                 await Save();
-            if (state.Finished) return;
+            if (state.Complete) return;
         }
         throw Conflict("Session ended without verified square-off evidence.");
     }
@@ -128,6 +130,12 @@ public sealed partial class PortfolioService
             ? [.. seed, .. day.PriorCloses.TakeLast(lastDay)] : day.PriorCloses;
     }
 
+    private static string NiftyRulesLabel => FormattableString.Invariant(
+        $" | EMA buffer {ScalpSignals.NiftyEmaBuffer} pts | Target: {ScalpSignals.NiftyTargetPoints} pts per trade");
+
+    private static string QqqSource(string provider, ScalpPullbackRule rule) =>
+        $"{provider} | 1m bars" + (rule == ScalpPullbackRule.FirstReturn10 ? " | First return" : "");
+
     private async Task<ScalpSession> PreparePlayback(ScalpWork work, PaperPortfolio book, ScalpRun run, ScalpSession prior,
         IScalpFeed feed, CancellationToken ct)
     {
@@ -135,10 +143,11 @@ public sealed partial class PortfolioService
         if (prior.Open == default)
         {
             var original = await db.Set<ScalpRun>().AsNoTracking().SingleOrDefaultAsync(r =>
-                r.PortfolioId == book.Id && !r.Simulation && r.Session == run.Session && r.Status == "completed", ct);
+                r.PortfolioId == book.Id && !r.Simulation && r.Session == run.Session &&
+                (r.Status == "completed" || r.Status == "stopped"), ct);
             var capture = original == null ? null : ScalpSession.Read(original.State);
             ScalpSession initial;
-            if (original != null && capture is { Finished: true, TapeIndex: > 0 })
+            if (original != null && capture is { Finished: true, TapeIndex: > 0 } && capture.Open != default)
             {
                 var chunks = await history.Where(x => x.RunId == original.Id).OrderBy(x => x.Sequence).ToListAsync(ct);
                 if (chunks.Count != capture.TapeIndex) throw Conflict("Session recording is incomplete.");
@@ -146,12 +155,14 @@ public sealed partial class PortfolioService
                 {
                     Day = run.Session, Market = book.Market, Open = capture.Open, Close = capture.Close, Seed = capture.Seed,
                     Lots = capture.Lots, BarOnly = capture.BarOnly, EmaBuffer = capture.EmaBuffer,
-                    MinimumTarget = capture.MinimumTarget,
+                    PullbackRule = capture.PullbackRule,
+                    RemainingReplayRestarts = capture.Events.Count(e => e.Kind == "restart"),
+                    TargetRule = capture.TargetRule, QqqLossRate = capture.QqqLossRate,
                     OpeningCash = capture.OpeningCash, Cash = capture.OpeningCash
                 };
                 run.Source = $"Recorded {original.Source}";
                 run.DailyBudget = original.DailyBudget;
-                foreach (var chunk in chunks) db.Add(new ScalpTape(run.Id, chunk.Sequence, chunk.Payload));
+                db.AddRange(CopyScalpTape(run.Id, capture, chunks));
             }
             else
             {
@@ -181,16 +192,53 @@ public sealed partial class PortfolioService
                     Day = run.Session, Market = book.Market, Open = hours.Open, Close = hours.Close,
                     Seed = await SessionSeed(book, run, day, ct),
                     EmaBuffer = book.Market == "india" ? ScalpSignals.NiftyEmaBuffer : 0m,
-                    MinimumTarget = book.Market == "india" ? ScalpSignals.NiftyMinimumTarget : 0m,
+                    PullbackRule = ScalpPullbackRule.FirstReturn10,
+                    QqqLossRate = book.Market == "us" ? ScalpSignals.QqqDailyLossRate : null,
+                    TargetRule = book.Market == "india" ? ScalpTargetRule.Fixed50 : ScalpTargetRule.TwoR,
                     Lots = run.Lots, BarOnly = true, OpeningCash = opening, Cash = opening
                 };
                 run.Source = $"{day.Source} | 1m candle approximation | configured opening settings";
-                if (initial.EmaBuffer > 0) run.Source += $" | EMA buffer {initial.EmaBuffer} pts | Target: 2R or {initial.MinimumTarget} pts, whichever is higher";
+                run.Source += " | First return" + (book.Market == "india" ? NiftyRulesLabel : "");
                 db.Add(new ScalpTape(run.Id, 0, Pack(day.Minutes.Select(b => new Observation(b.Start.AddMinutes(1), b)).ToList())));
             }
             return initial;
         }
         return prior;
+    }
+
+    internal static IEnumerable<ScalpTape> CopyScalpTape(Guid runId, ScalpSession capture, IReadOnlyList<ScalpTape> chunks)
+    {
+        // Older workers saved these interruptions in the timeline but not in the input tape.
+        // Insert only the recorded alerts into the simulation copy, never infer prices during a gap.
+        var missing = new Queue<ScalpEvent>(capture.Events.Where(e => e.Kind == "alert" &&
+            e.Detail is "NIFTY spot stream gap or stale observation."
+                or "Spot monitoring interrupted; verify the open trade before new entries."));
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var chunk = chunks[i];
+            if (chunk.Sequence != i) throw Conflict("Session recording is incomplete.");
+            var payload = chunk.Payload;
+            if (missing.Count > 0)
+            {
+                var inputs = Unpack(payload);
+                if (inputs.Any(input => input.At >= missing.Peek().At))
+                {
+                    var merged = new List<Observation>(inputs.Length + missing.Count);
+                    foreach (var input in inputs)
+                    {
+                        while (missing.TryPeek(out var alert) && alert.At <= input.At)
+                        {
+                            merged.Add(new(alert.At, Alert: alert.Detail, SpotInterrupted: true));
+                            missing.Dequeue();
+                        }
+                        merged.Add(input);
+                    }
+                    payload = Pack(merged);
+                }
+            }
+            yield return new ScalpTape(runId, i, payload);
+        }
+        if (missing.Count != 0) throw Conflict("Session recording ends before a recorded interruption.");
     }
 
     private async IAsyncEnumerable<Observation> RecordedObservations(Guid id, int cursor,
@@ -230,25 +278,28 @@ public sealed partial class PortfolioService
             {
                 Day = run.Session, Market = book.Market, Open = first.Open, Close = first.Close,
                 EmaBuffer = india ? ScalpSignals.NiftyEmaBuffer : 0m,
-                MinimumTarget = india ? ScalpSignals.NiftyMinimumTarget : 0m,
-                Seed = await SessionSeed(book, run, first, ct), Lots = run.Lots, OpeningCash = cash, Cash = cash, BarOnly = !india
+                PullbackRule = ScalpPullbackRule.FirstReturn10,
+                QqqLossRate = india ? null : ScalpSignals.QqqDailyLossRate,
+                TargetRule = india ? ScalpTargetRule.Fixed50 : ScalpTargetRule.TwoR,
+                Seed = await SessionSeed(book, run, first, ct), Lots = run.Lots, OpeningCash = cash, Cash = cash, BarOnly = !india,
+                Events = state.Events, TapeIndex = state.TapeIndex, Cursor = state.Cursor, RestartedAt = state.RestartedAt
             };
-            run.Source = first.Source + (india
-                ? first.Source == "sahi" ? " | streaming spot (receipt-only freshness)" : " | streaming spot"
-                : " | delayed 1m bars");
-            if (state.EmaBuffer > 0) run.Source += $" | EMA buffer {state.EmaBuffer} pts | Target: 2R or {state.MinimumTarget} pts, whichever is higher";
+            run.Source = india
+                ? first.Source + (first.Source == "sahi" ? " | streaming spot (receipt-only freshness)" : " | streaming spot")
+                    + " | First return" + NiftyRulesLabel
+                : QqqSource(first.Source, state.PullbackRule);
         }
 
         return (state, first);
     }
 
     private async IAsyncEnumerable<Observation?> DailyObservations(ScalpWork work, PaperPortfolio book,
-        ScalpRun run, ScalpSession state, MarketHistory first, IScalpFeed feed,
+        ScalpRun run, ScalpSession state, MarketHistory first, IScalpFeed feed, Func<Task> flush,
         [EnumeratorCancellation] CancellationToken ct)
     {
         var india = book.Market == "india";
         foreach (var bar in first.Minutes.Skip(state.Bars.Count))
-            yield return new(clock.GetUtcNow(), bar, Scan: false);
+            yield return new(clock.GetUtcNow(), bar, Scan: false, MinuteSource: india ? null : first.Source);
         if (clock.GetUtcNow() >= state.Close)
             throw Conflict("Missing square-off evidence. Reconcile the open position.");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -263,8 +314,12 @@ public sealed partial class PortfolioService
         var receive = Receive();
         Task<MarketHistory>? fetching = null;
         var nextRead = clock.GetUtcNow();
+        var nextControl = nextRead;
         var connectedAt = nextRead;
         var historyDelayed = false;
+        Observation SpotGap(DateTimeOffset at) => new(at, SpotInterrupted: true, Alert: state.Position == null
+            ? ScalpSession.StaleSpot
+            : "NIFTY feed stale during an open trade. Verify protection; entries are locked today.");
         try
         {
             while (!state.Finished)
@@ -272,33 +327,41 @@ public sealed partial class PortfolioService
                 ct.ThrowIfCancellationRequested();
                 var now = clock.GetUtcNow();
                 if (now >= state.Close.AddMinutes(1)) throw Conflict("No verified square-off observation.");
+                if (state.StopRequestedAt == null && now >= nextControl)
+                {
+                    nextControl = now.AddSeconds(2);
+                    if (await ReadStop(run, book.Market, ct) is { } requested)
+                        yield return new(now, StopRequestedAt: requested);
+                }
                 while (ticks.Reader.TryRead(out var tick))
                 {
                     if (tick.ReceivedAt < state.Open || tick.ReceivedAt >= state.Close) continue;
+                    if (state.StopRequestedAt != null && !PaperOption.Fresh(clock.GetUtcNow(), tick.ReceivedAt, tick.ExchangeAt))
+                        continue;
+                    // A gap can begin and end while an entry review is awaiting its response.
+                    if (!state.Interrupted && state.LastTickAt is { } last && tick.ReceivedAt - last > QuoteBook.MaxAge)
+                        yield return SpotGap(tick.ReceivedAt);
                     if (state.Pending is { } review && tick.ReceivedAt >= review.AnswerAt &&
                         !PaperOption.Fresh(clock.GetUtcNow(), tick.ReceivedAt, tick.ExchangeAt))
                         yield return new(now, Alert: "Stale post-approval spot update. Entry skipped.");
-                    yield return new(tick.ReceivedAt, Tick: tick, Scan: run.Status != "paused");
+                    yield return new(tick.ReceivedAt, Tick: tick, Scan: run.Status != "paused" && state.StopRequestedAt == null);
                 }
-                if (india && receive.IsCompleted)
+                if (india && receive.IsCompleted && !ticks.Reader.TryPeek(out _))
                 {
+                    // Commit the last good observations before handing off to job recovery.
+                    await flush();
                     await receive;
                     throw Conflict("India spot stream closed.");
                 }
-                var stale = india && now - (state.LastTickAt ?? connectedAt) > TimeSpan.FromSeconds(3);
-                if (stale && state.LastAlert == null)
-                {
-                    state.Interrupted = true;
-                    if (state.Position != null) state.DayLocked = true;
-                    yield return new(now, Alert: "NIFTY stream stale; entries paused until fresh quotes.");
-                }
-                if (!stale && state.Interrupted && !state.DayLocked)
-                {
-                    state.Interrupted = false;
-                    state.LastAlert = null;
-                }
+                // Allow time for the initial master download and subscription, never for an active position.
+                var stale = india && (state.LastTickAt is { } lastTick
+                    ? now - lastTick > QuoteBook.MaxAge
+                    : now - connectedAt > TimeSpan.FromSeconds(15));
+                if (stale && !state.Interrupted)
+                    yield return SpotGap(now);
                 var due = state.Open.AddMinutes(state.Bars.Count + 1);
-                if (fetching == null && now >= nextRead && now >= due)
+                // QQQ providers can still be publishing the completed minute at the boundary.
+                if (fetching == null && now >= nextRead && now >= (india ? due : due.AddSeconds(2)))
                     fetching = feed.HistoryAsync(work.Owner, book.Market, run.AccountId, run.Session, now, stop.Token);
                 if (fetching is { IsCompleted: true })
                 {
@@ -307,6 +370,11 @@ public sealed partial class PortfolioService
                     nextRead = now.AddSeconds(india ? 2 : 5);
                     MarketHistory? latest = null;
                     try { latest = await completed; }
+                    catch (PortfolioError ex) when (!india && ex.Status is 409 or 503 && now < due.AddSeconds(30))
+                    {
+                        // Retry inside the existing entry window without restarting or emitting a feed alert.
+                        continue;
+                    }
                     catch (PortfolioError ex) when (india && ex.Status is 409 or 503)
                     {
                         // A minute-history outage must not interrupt a healthy protective spot stream.
@@ -322,14 +390,15 @@ public sealed partial class PortfolioService
                     if (historyDelayed && latest.Minutes.Length > state.Bars.Count)
                     {
                         historyDelayed = false;
-                        state.LastAlert = null;
+                        if (!state.Interrupted) state.LastAlert = null;
                     }
                     foreach (var bar in latest.Minutes.Skip(state.Bars.Count))
                     {
                         var end = bar.Start.AddMinutes(1);
-                        var scan = run.Status != "paused" && !stale && end > run.CreatedAt && now <= end.AddSeconds(30) &&
+                        var scan = run.Status != "paused" && state.StopRequestedAt == null && !stale &&
+                            end > run.CreatedAt && now <= end.AddSeconds(30) &&
                             (!india || state.LastTickAt != null) && now < state.SquareOff;
-                        yield return new(now, bar, Scan: scan);
+                        yield return new(now, bar, Scan: scan, MinuteSource: india ? null : latest.Source);
                     }
                 }
                 yield return null; // Allow the worker to renew its lease even on a quiet feed.

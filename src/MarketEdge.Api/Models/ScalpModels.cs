@@ -12,6 +12,7 @@ internal sealed class ScalpConfiguration
     public int ModelVersion { get; set; }
     public DateTimeOffset? Heartbeat { get; set; }
     public string? Problem { get; set; }
+    public DateTimeOffset? StopRequestedAt { get; set; }
 }
 
 [Table("ScalpRuns", Schema = "portfolio")]

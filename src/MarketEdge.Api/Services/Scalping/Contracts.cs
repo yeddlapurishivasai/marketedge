@@ -12,11 +12,14 @@ public sealed record SimulationRequest(Guid RequestId, DateOnly Date, int Versio
 
 public sealed record SimulationTopic(Guid Id, int Version, int BotVersion);
 
+public enum ScalpControl { Start, Pause, Stop, Restart }
+
 public sealed record ScalpDashboard(ScalpSettings? Settings, bool Running, bool Online, string? Blocker,
-    string? DefaultAccount, ScalpRunView? Today, ScalpRunSummary[] History);
+    string? DefaultAccount, ScalpRunView? Today, ScalpRunSummary[] History, DateTimeOffset? StopRequestedAt);
 public sealed record ScalpRunSummary(Guid Id, DateOnly Date, DateTimeOffset CreatedAt, string Status,
     string Model, string Source, string? Error, int Minutes, decimal Points, decimal? Gross, decimal? Net,
-    int Entries, int Priced, int Unsettled, decimal SpentUsd, bool SendTelegram, int Sent, int Pending, int Failed);
+    int Entries, int Priced, int Unsettled, decimal SpentUsd, bool SendTelegram, int Sent, int Pending, int Failed,
+    string? RestartBlocker = null);
 public sealed record ScalpDelivery(string Topic, int Thread, int Sent, int Pending, int Failed);
 public sealed record ScalpPremium(string Symbol, DateOnly Expiry, decimal Strike, string Right, int Units,
     decimal Entry, decimal? Exit, string Basis);

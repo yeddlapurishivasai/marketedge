@@ -92,8 +92,9 @@ internal sealed class NiftyStream(IFeedSocketFactory sockets, TimeProvider clock
                     if (now >= hours.Close) yield break;
                     if (!QuoteBook.Fresh(tick.ReceivedAt, now) ||
                         tick.ExchangeAt is { } exchange && (!QuoteBook.Fresh(exchange, now) || exchange < lastExchange) ||
-                        last.HasValue && !QuoteBook.Fresh(last.Value, tick.ReceivedAt))
-                        throw new PortfolioError(409, "NIFTY spot stream gap or stale observation.");
+                        tick.ReceivedAt < last)
+                        throw new PortfolioError(409, "Stale or out-of-order NIFTY spot observation.");
+                    // The session records gaps and locks entries. Do not discard the first fresh exit quote.
                     last = tick.ReceivedAt;
                     lastExchange = tick.ExchangeAt;
                     attempts = 0;
@@ -110,7 +111,7 @@ internal sealed class NiftyStream(IFeedSocketFactory sockets, TimeProvider clock
             if (code == 4403) throw new PortfolioError(403, "quote-permission-denied");
             if (code == 4429) throw new PortfolioError(429, "Market data connection limit reached.");
             if (clock.GetUtcNow() >= hours.Close) yield break;
-            if (code == 408 || ++attempts > 3)
+            if (++attempts > 3)
                 throw new PortfolioError(503, "NIFTY spot stream lost; verify continuity before resuming.");
             await Task.Delay(TimeSpan.FromMilliseconds(250 * attempts), ct);
         }
