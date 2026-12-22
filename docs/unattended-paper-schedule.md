@@ -195,13 +195,14 @@ five-minute close for EMA and average or a one-minute close for breaks. Square-o
 risk ceiling, and -50/+100 daily points including open P&L. QQQ scales the
 stop offset and breakout risk ceiling by the opening price divided by 25,000.
 
-New QQQ paper sessions and candle simulations use **-0.40% / +0.40% of
-the session open** as daily limits, rounded to the nearest 0.01 QQQ point.
-At 664.88 this is -2.66 / +2.66 points. This doubles the daily loss allowance
-without changing the profit limit, individual stops or 2R targets. A trade
-stop can still end a trade earlier. The reviewer sees the remaining daily
-room. Saved sessions and replays of older daily recordings retain their
-original -0.20% loss limit; new reviews need matching inputs.
+New QQQ paper sessions and candle simulations use **-0.30% / +0.90% of
+the session open** as daily limits. Round each independently to the nearest
+0.01 QQQ point, with ties away from zero. At 664.88 this is -1.99 / +5.98
+points. The 1:3 ratio applies to daily limits, not individual trades: QQQ
+keeps its technical stops and 2R targets. The reviewer sees the remaining
+room on both sides. Restarts and recorded replays retain the original
+limits, including older -0.40% / +0.40% and -0.20% / +0.40% recordings.
+Reusing a review still requires matching inputs.
 
 New NIFTY paper trades and candle simulations target **50 NIFTY points per
 trade** from the actual fill. Add 50 for CALL and subtract 50 for PUT,

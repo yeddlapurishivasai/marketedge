@@ -21,7 +21,7 @@ public static partial class ScalpSignals
 
     private static string Snapshot(ScalpSignal candidate, string market, DateTimeOffset open,
         IReadOnlyList<MinuteBar> bars, Frame[] five, ClosedScalp[] prior, List<ChartBreak> hits,
-        List<string> candles, decimal noise, ScalpTargetRule targetRule, decimal dailyLoss,
+        List<string> candles, decimal noise, ScalpTargetRule targetRule, (decimal Loss, decimal Profit) limits,
         decimal? displacement, decimal tolerance)
     {
         int n = bars.Count, k = five.Length * 5;
@@ -29,8 +29,8 @@ public static partial class ScalpSignals
         decimal reference = bars[^1].Close;
         decimal risk = candidate.Direction * (reference - candidate.Stop);
         decimal net = prior.Sum(t => t.Points);
-        decimal lossRoom = dailyLoss + net;
-        decimal profitRoom = Distance(market, bars[0].Open, 100) - net;
+        decimal lossRoom = limits.Loss + net;
+        decimal profitRoom = limits.Profit - net;
         decimal effective = Math.Min(risk, lossRoom);
 
         string Time(DateTimeOffset at) => at.ToOffset(open.Offset).ToString("HH:mm", CultureInfo.InvariantCulture);
