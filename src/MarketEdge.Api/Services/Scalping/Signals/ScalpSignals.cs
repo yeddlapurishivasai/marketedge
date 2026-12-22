@@ -25,7 +25,8 @@ public static partial class ScalpSignals
     internal const decimal NiftyDisplacement = 10m;
     internal const decimal NiftyTargetPoints = 50m;
     internal const decimal LegacyNiftyFloor = 60m;
-    internal const decimal QqqDailyLossRate = 0.004m;
+    internal const decimal QqqDailyLossRate = 0.003m;
+    internal const decimal QqqDailyProfitRate = 0.009m;
     private const int LastEmaMinute = 225;
     private sealed record Frame(MinuteBar Bar, decimal Mean, decimal Ema9, decimal Ema21, decimal Ema40);
 
@@ -36,15 +37,19 @@ public static partial class ScalpSignals
         _ => throw new ArgumentOutOfRangeException(nameof(market))
     };
 
-    internal static decimal DailyLoss(string market, decimal sessionOpen, decimal? qqqLossRate) =>
-        market == "us" && qqqLossRate is { } rate
+    internal static (decimal Loss, decimal Profit) DailyLimits(string market, decimal sessionOpen,
+        decimal? qqqLossRate, decimal? qqqProfitRate)
+    {
+        decimal Limit(decimal? qqqRate, decimal niftyPoints) => market == "us" && qqqRate is { } rate
             ? Math.Round(sessionOpen * rate, 2, MidpointRounding.AwayFromZero)
-            : Distance(market, sessionOpen, 50);
+            : Distance(market, sessionOpen, niftyPoints);
+        return (Limit(qqqLossRate, 50), Limit(qqqProfitRate, 100));
+    }
 
     public static ScalpSignal? Detect(string market, IReadOnlyList<decimal> priorCloses,
         IReadOnlyList<MinuteBar> bars, IReadOnlyList<ClosedScalp>? closed = null, decimal emaBuffer = NiftyEmaBuffer,
         ScalpTargetRule targetRule = ScalpTargetRule.Fixed50, decimal? qqqLossRate = QqqDailyLossRate,
-        ScalpPullbackRule pullbackRule = ScalpPullbackRule.FirstReturn10)
+        ScalpPullbackRule pullbackRule = ScalpPullbackRule.FirstReturn10, decimal? qqqProfitRate = QqqDailyProfitRate)
     {
         int n = bars.Count;
         if (n is < FirstMinute or > LastBreakMinute || priorCloses.Count < 40 ||
@@ -106,8 +111,8 @@ public static partial class ScalpSignals
         var prior = closed.Where(t => t.EntryTime >= open && t.ExitTime >= t.EntryTime && t.ExitTime <= asOf)
             .OrderBy(t => t.ExitTime).ToArray();
         return candidate with { Snapshot = Snapshot(candidate, market, open, bars, five, prior, hits, candles, noise,
-            market == "india" ? targetRule : ScalpTargetRule.TwoR, DailyLoss(market, bars[0].Open, qqqLossRate),
-            displacement, tolerance) };
+            market == "india" ? targetRule : ScalpTargetRule.TwoR,
+            DailyLimits(market, bars[0].Open, qqqLossRate, qqqProfitRate), displacement, tolerance) };
     }
 
     private static Frame[] Frames(IReadOnlyList<decimal> closes, IReadOnlyList<MinuteBar> bars)

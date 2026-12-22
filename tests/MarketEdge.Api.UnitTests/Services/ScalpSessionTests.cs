@@ -48,7 +48,7 @@ public sealed class ScalpSessionTests
         var session = new ScalpSession
         {
             Day = Day, Market = "us", Open = hours.Open, Close = hours.Close, BarOnly = true,
-            QqqLossRate = ScalpSignals.QqqDailyLossRate, Seed = Enumerable.Range(960, 40).Select(i => 500 + (i - 1000) * .02m).ToArray(),
+            QqqLossRate = .004m, Seed = Enumerable.Range(960, 40).Select(i => 500 + (i - 1000) * .02m).ToArray(),
             Points = -.5m, DailySpent = 1280,
             Closed = [new("ema", "CALL", hours.Open.AddMinutes(2), hours.Open.AddMinutes(6), -.5m, "stop")]
         };
@@ -147,7 +147,7 @@ public sealed class ScalpSessionTests
         var session = new ScalpSession
         {
             Day = Day, Market = "us", Open = hours.Open, Close = hours.Close, BarOnly = true,
-            QqqLossRate = ScalpSignals.QqqDailyLossRate,
+            QqqLossRate = ScalpSignals.QqqDailyLossRate, QqqProfitRate = ScalpSignals.QqqDailyProfitRate,
             Position = new("ema", "EMA9", 1, hours.Open, 500, 499, 502, false)
         };
         session.Step(new(at, StopRequestedAt: at));
@@ -496,12 +496,13 @@ public sealed class ScalpSessionTests
         var session = new ScalpSession
         {
             Day = Day, Market = "us", Open = hours.Open, Close = hours.Close, BarOnly = true,
-            QqqLossRate = ScalpSignals.QqqDailyLossRate,
+            QqqLossRate = ScalpSignals.QqqDailyLossRate, QqqProfitRate = ScalpSignals.QqqDailyProfitRate,
             Bars = [new(hours.Open, 664.88m, 667.50m, 664.80m, 667.33m)],
             Position = new("ema", "EMA9", 1, hours.Open, 667.33m, 665.83m, 670.33m, false)
         };
         var checkpoint = JsonSerializer.SerializeToNode(session)!.AsObject();
         checkpoint.Remove(nameof(ScalpSession.QqqLossRate));
+        checkpoint.Remove(nameof(ScalpSession.QqqProfitRate));
         var legacy = ScalpSession.Read(checkpoint.ToJsonString());
         var first = new Observation(hours.Open.AddMinutes(2),
             new(hours.Open.AddMinutes(1), 667.33m, 667.50m, 665.80m, 666m));
@@ -511,14 +512,38 @@ public sealed class ScalpSessionTests
         session.Step(first);
         Assert.Equal(("stop", -1.50m, false), (Assert.Single(session.Closed).Reason, session.Points, session.DayLocked));
         session = ScalpSession.Read(session.Save());
-        Assert.Equal((2.66m, 2.66m), (session.Loss, session.Profit));
+        Assert.Equal((1.99m, 5.98m), (session.Loss, session.Profit));
         var at = first.At;
         session.Respond(new("ema", "EMA21", -1, 667.95m, 668m, "{}"), at, at.AddSeconds(5), true, "APPROVE");
         session.Step(new(at.AddMinutes(1), new(at, 666m, 666.10m, 665.80m, 666m)));
         session.Step(new(at.AddMinutes(2), new(at.AddMinutes(1), 666m, 667.16m, 665.90m, 667m)));
-        Assert.Equal(("daily_loss", -1.16m), (session.Closed[1].Reason, session.Closed[1].Points));
+        Assert.Equal(("daily_loss", -.49m), (session.Closed[1].Reason, session.Closed[1].Points));
         Assert.True(session.DayLocked);
-        Assert.Equal(-2.66m, session.Points);
+        Assert.Equal(-1.99m, session.Points);
+    }
+
+    [Fact]
+    public void QqqProfitLockUsesOpeningPriceAndRealizedPointsWithoutChangingTwoR()
+    {
+        var hours = FeedHours.For("us", Day);
+        var session = new ScalpSession
+        {
+            Day = Day, Market = "us", Open = hours.Open, Close = hours.Close, BarOnly = true,
+            QqqLossRate = ScalpSignals.QqqDailyLossRate, QqqProfitRate = ScalpSignals.QqqDailyProfitRate,
+            Bars = [new(hours.Open, 665m, 666m, 665m, 666m)], Points = 1m,
+            Closed = [new("breakout", "CALL", hours.Open, hours.Open.AddMinutes(1), 1m, "target")]
+        };
+        var at = hours.Open.AddMinutes(1);
+        session.Respond(new("ema", "EMA9", 1, 663.05m, 663m, "{}"), at, at, true, "APPROVE");
+        session.Step(new(at.AddMinutes(1), new(at, 666, 666, 666, 666)));
+        session.Step(new(at.AddMinutes(2), new(at.AddMinutes(1), 666, 669, 666, 668)));
+        session = ScalpSession.Read(session.Save());
+        Assert.Equal((2m, 5.99m), (session.Loss, session.Profit));
+        Assert.Equal(672m, session.Position!.Target);
+        session.Step(new(at.AddMinutes(3), new(at.AddMinutes(2), 668, 670.99m, 667, 668)));
+        Assert.Equal(("daily_profit", 4.99m), (session.Closed[^1].Reason, session.Closed[^1].Points));
+        Assert.Equal(5.99m, session.Points);
+        Assert.True(session.DayLocked);
     }
 
     [Fact]

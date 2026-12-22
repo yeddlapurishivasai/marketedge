@@ -424,8 +424,10 @@ public sealed class ScalpSignalTests
         Assert.Contains("target_2r_reference", hit.Snapshot);
         Assert.Contains("\"entry_time\":\"09:38\",\"exit_bar_end\":\"09:42\"", hit.Snapshot);
         Assert.Contains("\"history\":[[[25000.0,", hit.Snapshot);
-        Assert.Contains("\"already_down_25\":true,\"daily_loss_room\":1.5,\"daily_profit_room\":2.5", hit.Snapshot);
-        var legacy = ScalpSignals.Detect("us", seed, bars, [prior], qqqLossRate: null)!;
+        Assert.Contains("\"already_down_25\":true,\"daily_loss_room\":1.0,\"daily_profit_room\":5.0", hit.Snapshot);
+        var previous = ScalpSignals.Detect("us", seed, bars, [prior], qqqLossRate: .004m, qqqProfitRate: null)!;
+        Assert.Contains("\"daily_loss_room\":1.5,\"daily_profit_room\":2.5", previous.Snapshot);
+        var legacy = ScalpSignals.Detect("us", seed, bars, [prior], qqqLossRate: null, qqqProfitRate: null)!;
         Assert.Contains("\"daily_loss_room\":0.5,\"daily_profit_room\":2.5", legacy.Snapshot);
         Assert.Equal((legacy.Stop, legacy.Setup), (hit.Stop, hit.Setup));
         Assert.DoesNotContain("2026-", hit.Snapshot);

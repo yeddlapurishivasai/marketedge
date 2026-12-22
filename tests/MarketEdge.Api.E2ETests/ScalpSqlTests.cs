@@ -70,8 +70,8 @@ public sealed class ScalpSqlTests
             {
                 Assert.False(snapshot.TryGetProperty("fixed_target_points", out _));
                 var points = snapshot.GetProperty("closed_points").GetDecimal();
-                Assert.Equal(2m + points, snapshot.GetProperty("daily_loss_room").GetDecimal());
-                Assert.Equal(2m - points, snapshot.GetProperty("daily_profit_room").GetDecimal());
+                Assert.Equal(1.50m + points, snapshot.GetProperty("daily_loss_room").GetDecimal());
+                Assert.Equal(4.50m - points, snapshot.GetProperty("daily_profit_room").GetDecimal());
             }
             var answer = new
             {
@@ -222,6 +222,7 @@ public sealed class ScalpSqlTests
         Assert.Equal(original.SpentUsd, result.Run.SpentUsd);
         Assert.Equal(original.Points, result.Run.Points);
         Assert.Equal(original.Entries, result.Run.Entries);
+        Assert.Equal((1.50m, 4.50m), (result.LossLimit, result.ProfitLimit));
         Assert.Equal(370, result.Bars.Length);
         Assert.StartsWith("Alpaca (iex)", result.Run.Source);
         Assert.Single(result.Events, e => e.Kind == "restart");
@@ -240,6 +241,7 @@ public sealed class ScalpSqlTests
         Assert.Equal("completed", playback.Run.Status);
         Assert.Equal(result.Bars, playback.Bars);
         Assert.Equal(result.Run.Points, playback.Run.Points);
+        Assert.Equal((result.LossLimit, result.ProfitLimit), (playback.LossLimit, playback.ProfitLimit));
         Assert.Equal(result.Events.Select(e => e.Kind), playback.Events.Select(e => e.Kind));
         Assert.Equal((reads, 1), (feed.Reads, feed.Calls));
     }
@@ -686,7 +688,7 @@ public sealed class ScalpSqlTests
         Assert.Equal(calls, feed.Calls);
         var qqq = await Simulate(us.Id, request with { RequestId = Guid.NewGuid() });
         Assert.True(qqq.Run.Status == "completed", qqq.Run.Error);
-        Assert.Equal((2m, 2m), (qqq.LossLimit, qqq.ProfitLimit));
+        Assert.Equal((1.50m, 4.50m), (qqq.LossLimit, qqq.ProfitLimit));
         Assert.Contains(qqq.Events, e => e.Kind == "entry" && e.Message!.Contains("Pullback: EMA21"));
         Assert.Null(qqq.Cash);
         Assert.Equal(optionReads, feed.OptionReads);

@@ -30,9 +30,11 @@ internal sealed class ScalpSession
     public decimal EmaBuffer { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ScalpPullbackRule PullbackRule { get; init; }
-    // QQQ recordings without a pinned rate used the original scaled 50-point limit.
+    // Missing QQQ rates retain the original scaled limits (0.20% loss, 0.40% profit).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public decimal? QqqLossRate { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? QqqProfitRate { get; init; }
     // Before TargetRule, only NSE-R2 checkpoints had a positive MinimumTarget.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public decimal MinimumTarget { get; init; }
@@ -84,8 +86,10 @@ internal sealed class ScalpSession
     [JsonIgnore] public PaperOption? Held => Position?.Funded == true ? Options[^1] : null;
     [JsonIgnore] public int Priced => Options.Count(o => o.ExitPrice.HasValue);
     [JsonIgnore] public int Unsettled => Options.Count - Priced - (Held == null ? 0 : 1);
-    [JsonIgnore] public decimal Loss => Bars.Count == 0 ? 0 : ScalpSignals.DailyLoss(Market, Bars[0].Open, QqqLossRate);
-    [JsonIgnore] public decimal Profit => Distance(100);
+    private (decimal Loss, decimal Profit) Limits => Bars.Count == 0 ? default :
+        ScalpSignals.DailyLimits(Market, Bars[0].Open, QqqLossRate, QqqProfitRate);
+    [JsonIgnore] public decimal Loss => Limits.Loss;
+    [JsonIgnore] public decimal Profit => Limits.Profit;
     [JsonIgnore] public decimal? Gross => Priced > 0 ? Options.Sum(o => o.Gross) : null;
     [JsonIgnore] public decimal? Net => Gross.HasValue && !Options.Any(o => o.ExitPrice != null && !o.Net.HasValue)
         ? Options.Sum(o => o.Net) : null;
@@ -296,7 +300,7 @@ internal sealed class ScalpSession
                 : now > end.AddSeconds(30) ? "Signal window elapsed."
                 : !input.Scan ? "Entries paused or feed not ready." : null);
         var signal = ScalpSignals.Detect(Market, Seed, Bars, blocked == null ? Closed : null, EmaBuffer, TargetRule,
-            QqqLossRate, PullbackRule);
+            QqqLossRate, PullbackRule, QqqProfitRate);
         if (signal == null) return null;
         if (Closed.LastOrDefault()?.ExitTime == end) blocked ??= ExitCloseBlock(signal);
         Events.Add(SetupEvent(bar, signal, now, blocked));
@@ -348,7 +352,8 @@ internal sealed class ScalpSession
             prefix.Add(bar);
             var end = bar.Start.AddMinutes(1);
             if (recorded.Contains(end) || ScalpSignals.Detect(Market, Seed, prefix, emaBuffer: EmaBuffer,
-                targetRule: TargetRule, qqqLossRate: QqqLossRate, pullbackRule: PullbackRule) is not { } signal) continue;
+                targetRule: TargetRule, qqqLossRate: QqqLossRate, pullbackRule: PullbackRule,
+                qqqProfitRate: QqqProfitRate) is not { } signal) continue;
             var prior = Closed.Where(t => t.ExitTime <= end).ToArray();
             var open = Closed.Any(t => t.EntryTime <= end && end < t.ExitTime);
             var blocked = PortfolioBlock(prior.Sum(t => t.Points), prior.Length, open, false)

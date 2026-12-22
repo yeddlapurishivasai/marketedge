@@ -157,7 +157,7 @@ public sealed partial class PortfolioService
                     Lots = capture.Lots, BarOnly = capture.BarOnly, EmaBuffer = capture.EmaBuffer,
                     PullbackRule = capture.PullbackRule,
                     RemainingReplayRestarts = capture.Events.Count(e => e.Kind == "restart"),
-                    TargetRule = capture.TargetRule, QqqLossRate = capture.QqqLossRate,
+                    TargetRule = capture.TargetRule, QqqLossRate = capture.QqqLossRate, QqqProfitRate = capture.QqqProfitRate,
                     OpeningCash = capture.OpeningCash, Cash = capture.OpeningCash
                 };
                 run.Source = $"Recorded {original.Source}";
@@ -194,6 +194,7 @@ public sealed partial class PortfolioService
                     EmaBuffer = book.Market == "india" ? ScalpSignals.NiftyEmaBuffer : 0m,
                     PullbackRule = ScalpPullbackRule.FirstReturn10,
                     QqqLossRate = book.Market == "us" ? ScalpSignals.QqqDailyLossRate : null,
+                    QqqProfitRate = book.Market == "us" ? ScalpSignals.QqqDailyProfitRate : null,
                     TargetRule = book.Market == "india" ? ScalpTargetRule.Fixed50 : ScalpTargetRule.TwoR,
                     Lots = run.Lots, BarOnly = true, OpeningCash = opening, Cash = opening
                 };
@@ -280,6 +281,7 @@ public sealed partial class PortfolioService
                 EmaBuffer = india ? ScalpSignals.NiftyEmaBuffer : 0m,
                 PullbackRule = ScalpPullbackRule.FirstReturn10,
                 QqqLossRate = india ? null : ScalpSignals.QqqDailyLossRate,
+                QqqProfitRate = india ? null : ScalpSignals.QqqDailyProfitRate,
                 TargetRule = india ? ScalpTargetRule.Fixed50 : ScalpTargetRule.TwoR,
                 Seed = await SessionSeed(book, run, first, ct), Lots = run.Lots, OpeningCash = cash, Cash = cash, BarOnly = !india,
                 Events = state.Events, TapeIndex = state.TapeIndex, Cursor = state.Cursor, RestartedAt = state.RestartedAt
