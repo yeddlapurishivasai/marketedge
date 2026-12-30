@@ -27,7 +27,8 @@ function readSettings(element: HTMLFormElement, version: number): AutomationSett
   };
 }
 
-export function PortfolioAutomation({ id, market, disabled, run, online, refresh }: {
+export function PortfolioAutomation({ id, market, disabled, run, online, refresh, canSelectData }: {
+  canSelectData: boolean;
   id: string; market: Market; disabled: boolean; run?: MonitorRow; online?: boolean; refresh: () => void;
 }) {
   const [state, setState] = useState<AutomationView>();
@@ -53,9 +54,9 @@ export function PortfolioAutomation({ id, market, disabled, run, online, refresh
     const failed = (e: unknown) => { if (!signal.aborted) setLoadError(message(e)); };
     void getAutomation(id, signal).then(value => { if (!signal.aborted) setState(value); }, failed);
     void fetchPortfolioCatalog(signal).then(value => { if (!signal.aborted) setCatalog(value); }, failed);
-    if (india) void fetchBrokers(signal).then(value => { if (!signal.aborted) setAccounts(value.accounts); }, failed);
+    if (india && canSelectData) void fetchBrokers(signal).then(value => { if (!signal.aborted) setAccounts(value.accounts); }, failed);
     return () => controller.abort();
-  }, [id, india, reload]);
+  }, [id, india, reload, canSelectData]);
 
   const savedVersion = state?.settings.version;
   const monitoredVersion = run?.version;
@@ -161,13 +162,13 @@ export function PortfolioAutomation({ id, market, disabled, run, online, refresh
       <form key={s.version} onSubmit={save} onChange={event => {
         setDraft(readSettings(event.currentTarget, s.version)); setNotice(''); setReviewError('');
       }}>
-        <fieldset className="portfolio-fields automation-grid" disabled={locked || !catalog || (india && !accounts) || reviewBusy}>
+        <fieldset className="portfolio-fields automation-grid" disabled={locked || !catalog || (india && canSelectData && !accounts) || reviewBusy}>
           <section className="automation-panel daily-options">
           <h3><Sun size={17} /> Daily simulation</h3>
           <label className="automation-check portfolio-field-wide">
             <input type="checkbox" name="autoStart" defaultChecked={s.autoStart} />Auto-start at market open
           </label>
-          {india && <label className="portfolio-field portfolio-field-wide">
+          {india && canSelectData && <label className="portfolio-field portfolio-field-wide">
             <span className="form-label">Read account · <Link to="/india/brokers">Manage accounts</Link></span>
             <select name="account" className="form-input" defaultValue={s.accountId ?? ''} key={accounts ? 'loaded' : 'loading'}>
               <option value="">Choose an account</option>

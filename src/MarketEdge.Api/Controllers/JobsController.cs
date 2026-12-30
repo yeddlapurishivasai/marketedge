@@ -13,6 +13,15 @@ public class JobsController : ControllerBase
         _jobService = jobService;
     }
 
+    private void LimitDetails(JobRunDto run)
+    {
+        if (HttpContext?.Items[typeof(PortfolioActor)] is not PortfolioActor { Viewer: true }) return;
+        run.Parameters = null;
+        run.Metrics = null;
+        run.ErrorMessage = null;
+        foreach (var stage in run.Stages ?? []) stage.Detail = null;
+    }
+
     // ── Job Runs (generic, all job types) ──
 
     [HttpGet("api/jobs")]
@@ -23,6 +32,7 @@ public class JobsController : ControllerBase
         [FromQuery] int pageSize = 20)
     {
         var runs = await _jobService.GetRunsAsync(market, jobType, page, pageSize);
+        runs.ForEach(LimitDetails);
         return Ok(runs);
     }
 
@@ -30,6 +40,7 @@ public class JobsController : ControllerBase
     public async Task<IActionResult> GetRun(int id)
     {
         var run = await _jobService.GetRunByIdAsync(id);
+        if (run != null) LimitDetails(run);
         return run == null ? NotFound() : Ok(run);
     }
 

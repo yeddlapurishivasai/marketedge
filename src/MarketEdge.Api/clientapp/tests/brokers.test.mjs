@@ -25,11 +25,13 @@ test('Sahi code goes only in the login body, and changing data default is an exp
   }, assert.fail);
   await api.login({ id: 'one', broker: 'sahi' }, '012345');
   await api.login({ id: 'two', broker: 'sahi' });
+  await api.login({ id: 'two', broker: 'sahi' }, undefined, true);
   await api.setDataDefault('one');
   await api.disconnect('two');
   assert.deepEqual(calls, [
     ['/api/india/brokers/one/login', 'POST', { code: '012345' }],
     ['/api/india/brokers/two/login', 'POST', {}],
+    ['/api/india/brokers/two/login', 'POST', { allowOrders: true }],
     ['/api/india/brokers/one/data-default', 'PUT', undefined],
     ['/api/india/brokers/two/session', 'DELETE', undefined],
   ]);

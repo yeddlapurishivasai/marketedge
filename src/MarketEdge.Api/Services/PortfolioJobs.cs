@@ -16,6 +16,7 @@ public sealed partial class PortfolioService
         {
             var a = await AutomationRowAsync(row, ct);
             if (a == null) return null;
+            if (!await DataOwnerEnabled(row, ct)) return null;
             DateOnly target;
             DateTimeOffset? end = null;
             var kind = review ? "review" : "tick";

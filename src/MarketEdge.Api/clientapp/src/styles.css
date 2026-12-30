@@ -1,3 +1,5 @@
+.shared-readonly [data-admin], .shared-readonly .cell-actions { display: none !important; }
+
 /* Light mode (default) */
 :root, [data-theme="light"] {
   --primary: #387ed1;

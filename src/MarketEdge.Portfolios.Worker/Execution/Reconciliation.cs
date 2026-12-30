@@ -9,6 +9,12 @@ internal sealed partial class IndiaExecution
             order.BrokerOrderId ??= await _broker.RecoverAsync(_intent.Symbol, order, ct);
             if (order.BrokerOrderId is null) return null;
             var snapshot = await _broker.InspectAsync(_intent.Symbol, order, ct);
+            ApplySnapshot(order, snapshot);
+            return snapshot;
+        }
+
+        private void ApplySnapshot(ExecutionOrder order, OrderSnapshot snapshot)
+        {
             var fills = snapshot.Fills;
             if (snapshot.Filled < order.Filled || snapshot.Filled > order.Units ||
                 fills.Any(f => f.Units <= 0 || f.Price <= 0 || f.OrderId != order.Id || f.FilledAt > Now ||
@@ -23,14 +29,34 @@ internal sealed partial class IndiaExecution
             order.Status = snapshot.Status;
             order.Filled = snapshot.Filled;
             order.AveragePrice = snapshot.Filled == 0 ? null : fills.Sum(f => f.Units * f.Price) / snapshot.Filled;
-            return snapshot;
         }
 
         private async Task<ExecutionResult> ReconcileAsync(bool requestExit)
         {
             var entry = _intent.Orders.Single(o => o.Leg == "Entry");
-            var buy = await ObserveAsync(entry);
+            var buy = _broker is SahiBroker && entry.Status is ("Completed" or "PartialFilled" or "Cancelled") && entry.Filled > 0
+                ? new OrderSnapshot(entry.Status, true, entry.Filled, [.. entry.Fills]) : await ObserveAsync(entry);
             if (buy is null) return await SaveAsync("EntryUnknown");
+            if (execution._transport is ILiveStop live && (_broker is SahiBroker || !_intent.Orders.Any(o => o.Leg != "Entry")))
+            {
+                if (!buy.Final && (entry.Filled > 0 || !await live.CurrentAsync(db, ct)) && entry.CancelRequestedAt == null)
+                {
+                    entry.CancelRequestedAt = Now;
+                    await SaveAsync("EntryCancelRequested");
+                    try { await _broker.CancelAsync(entry.BrokerOrderId!, ct); }
+                    catch (Exception ex) when (Failure(ex, ct) && entry.Filled > 0)
+                    {
+                        await SaveAsync("EntryCancelUnconfirmed");
+                    }
+                }
+                if (entry.Filled > 0)
+                {
+                    if (_broker is SahiBroker sahi)
+                        return await ReconcileSahiAsync(sahi, live, entry, buy.Final);
+                    var result = await ProtectLiveAsync(live, entry, buy.Final);
+                    if (result != null) return result;
+                }
+            }
             if (!buy.Final)
             {
                 if (requestExit && entry.CancelRequestedAt is null && execution._policy is not null)
@@ -49,7 +75,8 @@ internal sealed partial class IndiaExecution
             }
 
             var sell = _intent.Orders.SingleOrDefault(o => o.Leg != "Entry");
-            if (_intent.Protection is { } protection)
+            if (_intent.Protection is { } protection && !(sell?.Leg == "Exit" &&
+                protection.Status is "rejected" or "disabled" or "expired"))
             {
                 if (protection.TriggerId is null) return await SaveAsync("ProtectionUnknown");
                 var trigger = await ReadTriggerAsync(protection);

@@ -102,7 +102,8 @@ public sealed class BrokerSessionTests
                 { status = "success", data = new { user_id = "USER01", api_key = Kite.KeyId, access_token = "access" } }) };
         }));
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-            { ["Brokers:KiteRedirectUrl"] = "https://example.org/api/india/brokers/zerodha/callback" }).Build();
+            { ["Brokers:KiteRedirectUrl"] = "https://example.org/api/india/brokers/zerodha/callback",
+                ["AzureAd:TenantId"] = _alice.TenantId.ToString(), ["MarketEdge:RootAdminObjectId"] = _alice.PrincipalId.ToString() }).Build();
         var controller = new BrokersController(sessions, new(http, _clock), new AuthOptions { Enabled = true },
             config, _keys, _clock, NullLogger<BrokersController>.Instance)
             { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
@@ -232,6 +233,36 @@ public sealed class BrokerSessionTests
         Assert.Contains("HTTP 403 (HTML) at 2026-12-18 05:45:00 IST", error.Message);
         Assert.DoesNotContain("example", error.Message);
         Assert.DoesNotContain("private response", error.Message);
+    }
+
+    [Fact]
+    public async Task SahiOrderLoginRequiresExplicitPermissionAndAllTradingScopes()
+    {
+        var expiry = _clock.Now.AddMinutes(10);
+        var scopes = new[] { "profile.read", "marketdata.read", "orders.read", "orders.write", "positions.read", "funds.read" };
+        var grant = false;
+        using var http = new HttpClient(new Handler(async req =>
+        {
+            if (req.Method == HttpMethod.Get)
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { user_id = "S01" }) };
+            var body = await req.Content!.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(scopes, body.GetProperty("scopes").Deserialize<string[]>());
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { access_token = "test-token",
+                expires_at = expiry, scope = string.Join(" ", grant ? scopes : scopes[..^1]), token_type = "Bearer" }) };
+        }));
+        var client = new BrokerLoginClient(http, _clock);
+        var key = new BrokerKeys("pk_key", "sahi_sk_example");
+        await Assert.ThrowsAsync<PortfolioError>(() => client.SahiAsync(key, false, null, default, true));
+        grant = true;
+        var verified = await client.SahiAsync(key, false, null, default, true);
+        await using var db = AccountsDb();
+        var sessions = new BrokerSessions(db, _keys, _clock);
+        var link = await sessions.ConfigureAsync(_alice, null, new("sahi", "My account", key.KeyId, key.Secret, false), default);
+        var account = await sessions.GetAsync(_alice, link.Id, default);
+        await sessions.ConnectAsync(account, verified, default);
+        Assert.Equal(account.Id, (await sessions.DataAsync(_alice, default, link.Id, true)).Account.Id);
+        await sessions.ConnectAsync(account, verified with { SahiOrders = false }, default);
+        await Assert.ThrowsAsync<PortfolioError>(() => sessions.DataAsync(_alice, default, link.Id, true));
     }
 
     [Fact]

@@ -15,6 +15,7 @@ public static class PortfolioModelConfiguration
         builder.Entity<ScalpConfiguration>().HasOne<PortfolioAutomation>().WithOne()
             .HasForeignKey<ScalpConfiguration>(x => x.PortfolioId);
         builder.Entity<ScalpRun>();
+        MarketEdge.Portfolios.Worker.Execution.ExecutionLedger.MapOrders(builder);
         builder.Entity<ScalpTape>();
         builder.Entity<ScalpReview>();
         builder.Entity<ScalpMessage>();

@@ -19,8 +19,7 @@ internal sealed record EntryPlan(BrokerRoute Route, Guid SignalId, string Policy
 internal sealed record OcoPlan(DateTimeOffset AsOf, decimal LastPrice, decimal StopTrigger, decimal StopLimit,
     decimal TargetTrigger, decimal TargetLimit, MidpointRounding TriggerRounding, MidpointRounding LimitRounding);
 
-// No implementation in the worker. This requires independent, versioned live
-// policy and account-specific master/funds/risk evidence, never paper estimates.
+// The policy must use account-specific master/funds/risk evidence, never paper estimates.
 internal interface IExecutionPolicy
 {
     EntryPlan? Entry(BrokerRoute route, Authorization approval, IndiaSignal signal);
@@ -40,12 +39,11 @@ internal sealed partial class IndiaExecution
         ["zerodha"] = gateway => new KiteBroker(gateway)
     };
 
-    // The only construction path in the worker. There is deliberately no
-    // registration in Program, order endpoint, feature flag or settings override.
+    // Default construction is always non-trading.
     public IndiaExecution(IDbContextFactory<ExecutionLedger> factory, TimeProvider clock)
         : this(factory, clock, new DisabledExecutionTransport(), null) { }
 
-    private IndiaExecution(IDbContextFactory<ExecutionLedger> factory, TimeProvider clock,
+    internal IndiaExecution(IDbContextFactory<ExecutionLedger> factory, TimeProvider clock,
         IExecutionTransport transport, IExecutionPolicy? policy) =>
         (_factory, _clock, _transport, _policy) = (factory, clock, transport, policy);
 
@@ -58,7 +56,7 @@ internal sealed partial class IndiaExecution
             now - signal.SignalAt > TimeSpan.FromSeconds(30) || signal.Right is not ("CE" or "PE") ||
             signal.LotSize <= 0 || signal.Expiry < signal.Day.SessionDate || signal.Strike <= 0) return [];
         await using var db = await _factory.CreateDbContextAsync(ct);
-        if (!await db.OwnsAsync(signal.Day, true, ct)) return [];
+        if (!await db.EligibleAsync(signal.Day, true, ct)) return [];
         var approvals = await db.Approved(signal.Day).AsNoTracking().Where(a =>
             a.ApprovedAt < signal.SignalAt && a.RevokedAt == null && a.ExpiresAt > now).ToArrayAsync(ct);
         return await Task.WhenAll(approvals.Select(a => RunAsync(a, signal, null, false, ct)));
@@ -81,7 +79,7 @@ internal sealed partial class IndiaExecution
         return approval is null ? new("Unavailable") : await RunAsync(approval, null, key, requestExit, ct);
     }
 
-    private async Task<ExecutionResult> RunAsync(Authorization approval, IndiaSignal? signal,
+    internal async Task<ExecutionResult> RunAsync(Authorization approval, IndiaSignal? signal,
         ExecutionKey? key, bool requestExit, CancellationToken ct)
     {
         try
@@ -98,7 +96,7 @@ internal sealed partial class IndiaExecution
     private static bool Failure(Exception ex, CancellationToken ct) => !ct.IsCancellationRequested &&
         ex is InvalidOperationException or HttpRequestException or TimeoutException or OperationCanceledException or
             IOException or InvalidDataException or KeyNotFoundException or JsonException or FormatException or
-            OverflowException or ArgumentException or NotSupportedException or PortfolioError or UnauthorizedAccessException;
+            OverflowException or ArgumentException or NotSupportedException or PortfolioError or UnauthorizedAccessException or KiteCandleException;
 
     private sealed partial class AccountFlow(IndiaExecution execution, ExecutionLedger db,
         Authorization approval, CancellationToken ct)
@@ -124,9 +122,10 @@ internal sealed partial class IndiaExecution
         private async Task<bool> CurrentAsync(bool entry, IndiaSignal? signal, EntryPlan? plan, CancellationToken token)
         {
             var now = Now;
-            if (!await db.OwnsAsync(approval.Day, entry, token) ||
+            if (!await db.EligibleAsync(approval.Day, entry, token) ||
                 await db.ConnectedAsync(approval.Day, approval.AccountId, now, token) != _route) return false;
             if (!entry) return true;
+            if (execution._transport is ILiveStop live && !await live.CurrentAsync(db, token)) return false;
             return signal is not null && plan is not null && approval.SessionVersion == _route.SessionVersion &&
                 IndiaDay.Date(now) == approval.SessionDate && now - signal.SignalAt <= TimeSpan.FromSeconds(30) &&
                 approval.ApprovedAt < signal.SignalAt && signal.SignalAt <= now && Fresh(plan.AsOf) &&
@@ -160,6 +159,8 @@ internal sealed partial class IndiaExecution
             if (signal is not null)
             {
                 if (!_broker.SupportsProtection) return new("UnsupportedProtection");
+                if (_broker is SahiBroker && (approval.SelectionVersion == null || approval.TargetPercent is not > 0))
+                    return new("UnsupportedProtection");
                 if (route.SessionVersion != approval.SessionVersion) return new("SessionChanged");
                 plan = execution._policy?.Entry(route, approval, signal);
                 if (plan is null || !await PreflightAsync(signal, plan)) return new("Blocked");

@@ -1,4 +1,7 @@
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using MarketEdge.Portfolios.Worker.Execution;
+using MarketEdge.Api.Services.Scalping;
 
 namespace MarketEdge.Api.Services;
 
@@ -16,6 +19,19 @@ public static class PortfolioRuntime
                 protection.ProtectKeysWithCertificate(certificate);
         }
         services.AddSingleton(TimeProvider.System);
+        services.AddDbContextFactory<ExecutionLedger>(o => o.UseSqlServer(configuration.GetConnectionString("MarketEdge")));
+        services.AddSingleton(sp =>
+        {
+            var policy = configuration.GetSection("Portfolios:Live").Get<LiveTrading>() ?? new();
+            if (!sp.GetRequiredService<IHostEnvironment>().IsProduction() ||
+                !configuration.GetValue<bool>("Portfolios:Enabled") ||
+                !configuration.GetValue<bool>("Portfolios:ScalpingEnabled"))
+            {
+                policy.Enabled = false;
+                policy.SahiVerified = false;
+            }
+            return policy;
+        });
         services.AddScoped<PortfolioService>();
         services.AddScoped<SwingPortfolioContextService>();
         services.AddScoped<BrokerSessions>();

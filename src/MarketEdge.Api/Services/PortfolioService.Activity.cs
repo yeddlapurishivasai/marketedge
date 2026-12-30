@@ -20,7 +20,7 @@ public sealed partial class PortfolioService
     public async Task<PortfolioActivityPage> ReadActivityAsync(PortfolioActor owner, Guid id, DateOnly? before,
         int days, CancellationToken ct)
     {
-        var book = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
+        var book = await Readable(owner).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
         if (days is < 1 or > 7 || before == DateOnly.MinValue)
             throw Invalid("Request 1–7 exchange days and a valid exclusive date.");
 
@@ -103,9 +103,9 @@ public sealed partial class PortfolioService
             trades.Add(FillRow(fill, positions.GetValueOrDefault(fill.PositionId), Local(fill.At)));
 
         foreach (var entry in await activity.Where(x => x.At >= start && x.At < end).OrderBy(x => x.Id).ToListAsync(ct))
-            details.Add(new($"event:{entry.Id}", Local(entry.At), entry.Kind, entry.Detail));
+            details.Add(new($"event:{entry.Id}", Local(entry.At), entry.Kind, owner.Viewer ? null : entry.Detail));
         foreach (var entry in await cash.Where(x => x.At >= start && x.At < end).OrderBy(x => x.Id).ToListAsync(ct))
-            details.Add(new($"cash:{entry.Id}", Local(entry.At), entry.Kind, entry.Note, entry.Amount));
+            details.Add(new($"cash:{entry.Id}", Local(entry.At), entry.Kind, owner.Viewer ? null : entry.Note, entry.Amount));
 
         var tradesByDate = trades.OrderBy(t => t.At).ToLookup(t => DateOnly.FromDateTime(t.At.DateTime));
         var detailsByDate = details.OrderBy(d => d.At).ToLookup(d => DateOnly.FromDateTime(d.At.DateTime));

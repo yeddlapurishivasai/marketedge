@@ -568,11 +568,11 @@ export function StockDetailView({ market, symbol }: { market: Market; symbol: st
             <p className="muted-note">Refresh source data or generate this week's sourced investment analysis.</p>
           </div>
           <div className="lookup-action-buttons">
-            <button className="btn" onClick={refresh} disabled={refreshing || analyzing}>
+            <button data-admin className="btn" onClick={refresh} disabled={refreshing || analyzing}>
               {refreshing ? <Loader2 size={16} className="spin-icon" /> : <RefreshCw size={16} />}
               {refreshing ? 'Refreshing…' : 'Refresh'}
             </button>
-            <button className="btn btn-primary" onClick={runAnalysis} disabled={refreshing || analyzing}>
+            <button data-admin className="btn btn-primary" onClick={runAnalysis} disabled={refreshing || analyzing}>
               {analyzing ? <Loader2 size={16} className="spin-icon" /> : <Sparkles size={16} />}
               {analyzing ? 'Analyzing…' : 'Force AI Analysis'}
             </button>

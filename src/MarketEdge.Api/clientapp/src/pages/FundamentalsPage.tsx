@@ -361,7 +361,7 @@ export default function FundamentalsPage() {
         </h1>
         <span className="page-subtitle">{m === 'india' ? '🇮🇳 India' : '🇺🇸 US'}</span>
         <div className="header-actions">
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}>
+          <label data-admin style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}>
             <span className="cell-muted">Scope:</span>
             <select
               value={runScope}
@@ -376,7 +376,7 @@ export default function FundamentalsPage() {
             </select>
           </label>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}
-            title="Only fetch stocks that have no fundamentals yet (gap-fill). Skips a full refresh.">
+            data-admin title="Only fetch stocks that have no fundamentals yet (gap-fill). Skips a full refresh.">
             <input
               type="checkbox"
               checked={missingOnly}
@@ -385,7 +385,7 @@ export default function FundamentalsPage() {
             />
             <span className="cell-muted">Missing only</span>
           </label>
-          <button className="btn btn-primary btn-sm" onClick={runScreener} disabled={running}
+          <button data-admin className="btn btn-primary btn-sm" onClick={runScreener} disabled={running}
             title="Refresh fundamentals for the selected scope, then rebuild the screener ideas.">
             {running ? <Loader2 size={14} className="spin" /> : <PlayCircle size={14} />} Run screener
           </button>

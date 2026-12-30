@@ -75,6 +75,22 @@ test('list and detail use shared authenticated reads without scheduling work or 
   ]);
 });
 
+test('only Sahi Start Live sends the confirmed option premium target', async () => {
+  const calls = [];
+  const api = loadApi(async (path, init) => {
+    calls.push([path, init.method, JSON.parse(init.body)]);
+    return new Response(null, { status: 204 });
+  });
+  await api.setLive('one', 'start', 'sahi-link', 17.5);
+  await api.setLive('two', 'start', 'kite-link');
+  await api.setLive('one', 'stop', 'permission');
+  assert.deepEqual(calls, [
+    ['/api/portfolios/one/execution/start', 'POST', { version: 'sahi-link', targetPercent: 17.5 }],
+    ['/api/portfolios/two/execution/start', 'POST', { version: 'kite-link' }],
+    ['/api/portfolios/one/execution/stop', 'POST', { version: 'permission' }],
+  ]);
+});
+
 test('daily commands never rewrite recurring settings or include a client clock', async () => {
   const calls = [];
   const api = loadApi(async (path, init) => {
@@ -229,9 +245,9 @@ test('the run panel separates scheduled and active runs and keeps stop available
     if (id === '../portfolioDisplay') return display;
     return {};
   });
-  const render = (row, workerOnline = true) => renderToStaticMarkup(createElement(PortfolioRuns, {
+  const render = (row, workerOnline = true, readOnly = false) => renderToStaticMarkup(createElement(PortfolioRuns, {
     row: { name: portfolio.name, version: 2, nightlyEnabled: true, nightlyTime: '22:00', model: 'Example', ...row },
-    snapshot: { marketOpen: false, workerOnline }, stale: false, refresh() {},
+    snapshot: { marketOpen: false, workerOnline, readOnly }, stale: false, refresh() {},
   }));
   const scheduled = render({});
   assert.match(scheduled, /Scheduled/);
@@ -239,6 +255,9 @@ test('the run panel separates scheduled and active runs and keeps stop available
   const pending = render({ review: { id: 'job', status: 'queued', at } });
   assert.match(pending, /Queued/);
   assert.match(pending, /Stop review/);
+  const viewer = render({ startedAt: at, review: { id: 'job', status: 'queued', at } }, true, true);
+  assert.match(viewer, /Running.*Queued/s);
+  assert.doesNotMatch(viewer, /Stop today|Stop review|Start today/);
   const running = render({ review: { id: 'job', status: 'running', at }, reviewStage: 'Analyzing candidates' });
   assert.match(running, /Running/);
   assert.match(running, /Analyzing candidates/);
@@ -700,7 +719,7 @@ function scalpModule(file, overrides = {}) {
 }
 
 test('daily restart is distinct from resume and only enabled after an eligible stop', () => {
-  function render(status, requested = false, restartBlocker = null) {
+  function render(status, requested = false, restartBlocker = null, readOnly = false) {
     const today = { ...scalpView, run: { ...scalpView.run, status, restartBlocker } };
     const data = { today, history: [today.run], settings: saved, online: true, running: status === 'running' && !requested,
       stopRequestedAt: requested ? '2026-12-01T15:00:00Z' : null };
@@ -712,10 +731,11 @@ test('daily restart is distinct from resume and only enabled after an eligible s
       './useScalpRead': { useScalpRead: () => ({ data, asOf: new Date('2026-12-01T15:01:00Z') }) },
     });
     return renderToStaticMarkup(createElement(ScalpingWorkbench, {
-      id: portfolio.id, market: 'us', portfolio, tab: 'positions', disabled: false, refreshVersion: 0,
+      id: portfolio.id, market: 'us', portfolio, tab: 'positions', disabled: false, refreshVersion: 0, readOnly,
     }));
   }
   assert.match(render('running'), /Pause entries.*Stop session/s);
+  assert.doesNotMatch(render('running', false, null, true), /Pause entries|Stop session|Start today|Set up daily session/);
   assert.match(render('paused'), /Start today.*Stop session/s);
   assert.match(render('locked'), /Stop session/);
   assert.match(render('running', true), /Stop requested/);

@@ -71,7 +71,7 @@ function RunStats({ market, view, prefix, latest, simulation }: {
       <div><dt>Entries</dt><dd>{latest ? run.entries : prefix.entries} / 5</dd></div>
       <div><dt>Daily point limits</dt><dd>{prefix.bars.length && lossLimit && profitLimit
         ? `${displayNumber(-Math.abs(lossLimit))} / +${displayNumber(profitLimit)}` : '—'}</dd></div>
-      {latest && <div><dt>{simulation ? 'Simulation' : 'Daily'} review budget used · USD</dt><dd>{displayNumber(run.spentUsd)}</dd></div>}
+      {latest && run.model && <div><dt>{simulation ? 'Simulation' : 'Daily'} review budget used · USD</dt><dd>{displayNumber(run.spentUsd)}</dd></div>}
       {india && <>
         <div><dt>{simulation ? 'Mock cash' : 'Paper cash'}</dt><dd>{inr(cash)}</dd></div>
         {latest && <>
@@ -143,7 +143,7 @@ export function ScalpRun({ market, view, simulation = false }: { market: Market;
           : processing ? 'is-running' : ''}`}>{run.status === 'completed' && warnings ? 'Completed with warnings'
             : run.status === 'stopped' ? 'Stopped by owner' : run.status}</span> : <strong>Playback</strong>}
       </div>
-      <p>{run.model} · {run.source || (processing ? 'Waiting for market data' : 'No source reported')}</p>
+      <p>{run.model && `${run.model} · `}{run.source || (processing ? 'Waiting for market data' : 'No source reported')}</p>
       <p>{latest ? run.minutes : prefix.bars.length} min processed{clock && ` · ${simulation ? 'Simulated time' : 'Latest observation'} ${clock}`}</p>
       {view.scanCount != null && <div className="scalp-facts" aria-label="Signal checks">
         {latest && <span>{view.scanCount} scans</span>}
@@ -187,7 +187,7 @@ export function ScalpRun({ market, view, simulation = false }: { market: Market;
       </div>}
       <RunStats market={market} view={view} prefix={prefix} latest={latest} simulation={simulation} />
       {!!prefix.bars.length && <ScalpChart market={market} bars={prefix.bars} events={prefix.events} />}
-      {latest && <p className={run.failed > 0 ? 'scalp-warning' : undefined}>
+      {latest && run.model && <p className={run.failed > 0 ? 'scalp-warning' : undefined}>
         Telegram · {run.sendTelegram || run.sent + run.pending + run.failed > 0
           ? `${run.sent} sent · ${run.pending} pending · ${run.failed} failed or uncertain`
           : simulation ? 'Preview only · no messages sent' : 'Not subscribed'}

@@ -14,6 +14,7 @@ builder.AddMarketEdgeLogging();
 
 // Azure Entra ID authentication (disabled by default via AzureAd:Enabled)
 builder.AddMarketEdgeAuth();
+builder.Services.AddSingleton(MarketEdgeAccess.From(builder.Configuration));
 
 // EF Core (no migrations - schema managed by SQL project)
 builder.Services.AddDbContext<MarketEdgeDbContext>(options =>
@@ -102,6 +103,7 @@ app.UseStaticFiles();
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<MarketEdgeAccessMiddleware>();
 
 app.MapControllers();
 app.MapFallback("/api/{**path}", () => Results.NotFound()).WithDisplayName("Unknown API route");

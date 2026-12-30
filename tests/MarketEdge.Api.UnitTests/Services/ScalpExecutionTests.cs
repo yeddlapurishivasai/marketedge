@@ -21,6 +21,101 @@ internal sealed partial class IndiaExecution
 
 public sealed class ScalpExecutionTests
 {
+    private sealed class LiveFixture(ExecutionFixture f) : IExecutionTransport, ILiveStop
+    {
+        public bool Started = true;
+        public bool RejectStop;
+        public Task<BrokerPermission?> VerifyAsync(BrokerRoute route, CancellationToken ct) => f.VerifyAsync(route, ct);
+        public Task<HttpResponseMessage> SendAsync(BrokerRoute route, HttpRequestMessage request, CancellationToken ct)
+        {
+            if (RejectStop && request.Method == HttpMethod.Post && request.RequestUri!.OriginalString == "/gtt/triggers")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest));
+            return f.SendAsync(route, request, ct);
+        }
+        public Task<bool> CurrentAsync(ExecutionLedger db, CancellationToken ct) => Task.FromResult(Started);
+        public Task<decimal> LastAsync(string symbol, CancellationToken ct) => Task.FromResult(100m);
+        public Task<decimal> EmergencyLimitAsync(ExecutionIntent intent, CancellationToken ct) => Task.FromResult(95m);
+        public Task<bool> ClearToExitAsync(string symbol, CancellationToken ct) => Task.FromResult(true);
+        public Task<decimal?> ExternalSalesAsync(ExecutionIntent intent, ExecutionOrder entry, int net, CancellationToken ct) =>
+            Task.FromResult<decimal?>(null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Live_fill_uses_one_premium_stop_or_emergency_exit_and_stop_does_not_sell(bool reject)
+    {
+        var f = new ExecutionFixture();
+        var a = f.Link();
+        await using var db = f.CreateDbContext();
+        await f.Commands(db).ApproveAsync(f.Caller(), f.Day.PortfolioId, f.Day.SessionDate, a.Id,
+            new(a.Version, 2, 2, 6000, 5000, "fixture", f.GetUtcNow().AddHours(2)), default,
+            new LiveSelection { Version = Guid.NewGuid() }, 15, .05m);
+        var live = new LiveFixture(f) { RejectStop = reject };
+        var runner = new IndiaExecution(f, f, live, f);
+        f.Books[a.Id].Fill = 25;
+        var result = Assert.Single(await runner.OnDailySignalAsync(f.NewSignal(), default));
+        Assert.Equal(reject ? "ExitPending" : "Protected", result.State);
+        live.Started = false;
+        Assert.Equal(reject ? "Flat" : "Protected", (await runner.ReconcileAsync(result.Key!, false, default)).State);
+        if (reject)
+            Assert.Equal(25, Assert.Single(f.Books[a.Id].Orders, o => o.Side == "SELL").Units);
+        else
+        {
+            Assert.Single(f.Books[a.Id].Orders);
+            var stop = Assert.Single(f.Books[a.Id].Protection!.Value.EnumerateArray());
+            Assert.Equal(25, stop.GetProperty("quantity").GetInt32());
+            Assert.Equal(84.95m, stop.GetProperty("price").GetDecimal());
+        }
+    }
+
+    [Fact]
+    public async Task Open_partial_gets_a_stop_without_waiting_for_final_order_status()
+    {
+        var f = new ExecutionFixture();
+        var a = f.Link();
+        var book = f.Books[a.Id];
+        book.Fill = 25;
+        book.OpenPartial = true;
+        await using var db = f.CreateDbContext();
+        await f.Commands(db).ApproveAsync(f.Caller(), f.Day.PortfolioId, f.Day.SessionDate, a.Id,
+            new(a.Version, 2, 2, 6000, 5000, "fixture", f.GetUtcNow().AddHours(2)), default,
+            new LiveSelection { Version = Guid.NewGuid() }, 15, .05m);
+        var runner = new IndiaExecution(f, f, new LiveFixture(f), f);
+        var result = Assert.Single(await runner.OnDailySignalAsync(f.NewSignal(), default));
+        Assert.Equal("PartialEntryProtected", result.State);
+        Assert.Equal(25, Assert.Single(book.Protection!.Value.EnumerateArray()).GetProperty("quantity").GetInt32());
+        Assert.Single(f.Calls, c => c.Method == "DELETE" && c.Path == "/orders/regular/100");
+        Assert.Equal("Protected", (await runner.ReconcileAsync(result.Key!, false, default)).State);
+        Assert.Single(f.Calls, c => c.Method == "POST" && c.Path == "/gtt/triggers");
+    }
+
+    [Fact]
+    public async Task Only_fresh_decisions_reach_independently_authorized_subscribers()
+    {
+        var f = new ExecutionFixture();
+        await using var db = f.CreateDbContext();
+        foreach (var user in new[] { Guid.NewGuid(), Guid.NewGuid() })
+        {
+            var a = f.Link(owner: user);
+            await f.Commands(db).ApproveAsync(f.Caller(user), f.Day.PortfolioId, f.Day.SessionDate, a.Id,
+                new(a.Version, 1, 2, 3000, 5000, "fixture", f.GetUtcNow().AddHours(2)), default,
+                new LiveSelection { Version = Guid.NewGuid() }, 15, .05m);
+        }
+        f.Advance(TimeSpan.FromSeconds(1));
+        var run = new ScalpRun { PortfolioId = f.Day.PortfolioId, Session = f.Day.SessionDate, Status = "running",
+            ModelName = "test", Deployment = "test", OpenTrade = true };
+        var now = f.GetUtcNow();
+        db.AddRange(run, new LiveDecision(Guid.NewGuid(), run.Id, 0, now, now, f.Day.SessionDate, 25000, "CE", 25, 24980));
+        await db.SaveChangesAsync();
+        Assert.Equal(2, (await ExecutionDispatcher.Entries(db, f.Day.TenantId, now).ToArrayAsync()).Select(w => w.Approval.OwnerId).Distinct().Count());
+        Assert.Empty(await ExecutionDispatcher.Entries(db, Guid.NewGuid(), now).ToArrayAsync());
+        Assert.Empty(await ExecutionDispatcher.Entries(db, f.Day.TenantId, now.AddSeconds(4)).ToArrayAsync());
+        run.Simulation = true;
+        await db.SaveChangesAsync();
+        Assert.Empty(await ExecutionDispatcher.Entries(db, f.Day.TenantId, now).ToArrayAsync());
+    }
+
     [Fact]
     public async Task Only_the_delegated_owner_can_approve_a_connected_account_for_an_India_day()
     {
@@ -320,6 +415,7 @@ internal sealed class ExecutionFixture : TimeProvider, IDbContextFactory<Executi
         internal Func<Task>? BeforeNet;
         internal bool Timeout;
         internal bool TriggerTimeout;
+        internal bool OpenPartial;
         internal string? Trigger;
         internal JsonElement? Protection;
         internal JsonElement Condition;
@@ -353,12 +449,17 @@ internal sealed class ExecutionFixture : TimeProvider, IDbContextFactory<Executi
             var filled = side == "BUY" ? book.Fill ?? quantity : quantity;
             var order = new Order((100 + book.Orders.Count).ToString(CultureInfo.InvariantCulture), side, quantity, filled,
                 decimal.Parse(form["price"].ToString(), CultureInfo.InvariantCulture), form["tag"],
-                filled == 0 ? "REJECTED" : filled == quantity ? "COMPLETE" : "CANCELLED");
+                filled == 0 ? "REJECTED" : filled == quantity ? "COMPLETE" : book.OpenPartial ? "OPEN" : "CANCELLED");
             book.Orders.Add(order);
             if (book.Timeout) throw new TimeoutException();
             return Kite(new { order_id = order.Id });
         }
         if (path == "/orders") return Kite(book.Orders.Select(o => o.Detail));
+        if (method == "DELETE" && path == "/orders/regular/100")
+        {
+            book.Orders[0] = book.Orders[0] with { Status = "CANCELLED" };
+            return Kite(new { order_id = "100" });
+        }
         if (path.StartsWith("/orders/", StringComparison.Ordinal))
         {
             var order = book.Orders.Single(o => o.Id == path.Split('/')[2]);
@@ -368,9 +469,9 @@ internal sealed class ExecutionFixture : TimeProvider, IDbContextFactory<Executi
         }
         if (path == "/gtt/triggers" && method == "POST")
         {
-            Assert.Equal("two-leg", form["type"].ToString());
             book.Condition = JsonSerializer.Deserialize<JsonElement>(form["condition"].ToString());
             book.Protection = JsonSerializer.Deserialize<JsonElement>(form["orders"].ToString());
+            Assert.Equal(book.Protection.Value.GetArrayLength() == 1 ? "single" : "two-leg", form["type"].ToString());
             Assert.Equal(85, book.Condition.GetProperty("trigger_values")[0].GetDecimal());
             book.Trigger = "active";
             if (book.TriggerTimeout) throw new TimeoutException();
@@ -385,8 +486,8 @@ internal sealed class ExecutionFixture : TimeProvider, IDbContextFactory<Executi
         var legs = book.Protection!.Value.Deserialize<Dictionary<string, object?>[]>()!;
         legs[0]["result"] = book.Trigger == "triggered" ? new
             { account_id = route.UserId, order_result = new { status = "success", order_id = "300" } } : null;
-        legs[1]["result"] = null;
-        return Kite(new { id = 77, user_id = route.UserId, type = "two-leg", condition = book.Condition, orders = legs, status = book.Trigger });
+        if (legs.Length > 1) legs[1]["result"] = null;
+        return Kite(new { id = 77, user_id = route.UserId, type = legs.Length == 1 ? "single" : "two-leg", condition = book.Condition, orders = legs, status = book.Trigger });
     }
 
     private HttpResponseMessage Sahi(string path, string method, string body)

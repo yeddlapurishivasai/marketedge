@@ -1,3 +1,4 @@
+using MarketEdge.Api.Authentication;
 using MarketEdge.Api.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,6 +16,8 @@ public class MarketEdgeDbContext : DbContext
     public DbSet<USStockFundamentals> USStockFundamentals => Set<USStockFundamentals>();
     public DbSet<JobRun> JobRuns => Set<JobRun>();
     public DbSet<BrokerAccount> BrokerAccounts => Set<BrokerAccount>();
+    public DbSet<MarketEdgeUser> MarketEdgeUsers => Set<MarketEdgeUser>();
+    public DbSet<MarketEdgeAccessChange> MarketEdgeAccessChanges => Set<MarketEdgeAccessChange>();
     public DbSet<IndianStageAnalysisResult> IndianStageAnalysisResults => Set<IndianStageAnalysisResult>();
     public DbSet<USStageAnalysisResult> USStageAnalysisResults => Set<USStageAnalysisResult>();
     public DbSet<IndianStage4AnalysisResult> IndianStage4AnalysisResults => Set<IndianStage4AnalysisResult>();

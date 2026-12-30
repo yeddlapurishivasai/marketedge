@@ -268,7 +268,7 @@ export default function ScannersPage() {
       </div>
 
       {/* Controls */}
-      <div className="card" style={{ padding: 16, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+      <div data-admin className="card" style={{ padding: 16, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span className="form-label" style={{ margin: 0 }}>Universe</span>
           <button
@@ -352,7 +352,7 @@ export default function ScannersPage() {
             {selectedInfo && !selectedInfo.comingSoon ? (
               <>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: -6 }}>
-                  <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => runOne(selectedInfo.name)}>
+                  <button data-admin className="btn btn-outline btn-sm" disabled={busy} onClick={() => runOne(selectedInfo.name)}>
                     {busy ? <Loader2 size={13} className="spin-icon" /> : <PlayCircle size={13} />}
                     &nbsp;Run this scanner
                   </button>

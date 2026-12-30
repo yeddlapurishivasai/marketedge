@@ -342,7 +342,7 @@ export default function AiWorkspacePage() {
           </div>
           <button
             className="btn btn-primary btn-sm"
-            onClick={() => void runTopTwenty()}
+            data-admin onClick={() => void runTopTwenty()}
             disabled={startingBatch || batchRun?.status === 'queued' || batchRun?.status === 'running'}
           >
             {startingBatch || batchRun?.status === 'queued' || batchRun?.status === 'running'

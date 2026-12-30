@@ -77,23 +77,27 @@ internal sealed class KiteBroker(BrokerGateway gateway) : IndiaBroker(gateway)
 
     public override async Task<long> ProtectAsync(string symbol, Protection protection, CancellationToken ct)
     {
+        var single = protection.TargetTrigger == null;
+        var prices = single ? new[] { protection.StopLimit } : [protection.StopLimit, protection.TargetLimit!.Value];
         var condition = new
         {
             exchange = "NFO", tradingsymbol = symbol, last_price = protection.LastPrice,
-            trigger_values = new[] { protection.StopTrigger, protection.TargetTrigger }
+            trigger_values = single ? new[] { protection.StopTrigger } : [protection.StopTrigger, protection.TargetTrigger!.Value]
         };
-        var legs = new[] { protection.StopLimit, protection.TargetLimit }.Select(price => new
+        var legs = prices.Select(price => new
         {
             exchange = "NFO", tradingsymbol = symbol, transaction_type = "SELL", order_type = "LIMIT",
             product = "NRML", quantity = protection.Units, price
         });
         var body = new FormUrlEncodedContent(new Dictionary<string, string>
         {
-            ["type"] = "two-leg", ["condition"] = JsonSerializer.Serialize(condition), ["orders"] = JsonSerializer.Serialize(legs)
+            ["type"] = single ? "single" : "two-leg", ["condition"] = JsonSerializer.Serialize(condition), ["orders"] = JsonSerializer.Serialize(legs)
         });
-        var data = await Gateway.SendAsync(HttpMethod.Post, "/gtt/triggers", ct, body);
+        var data = protection.TriggerId is long existing
+            ? await Gateway.SendAsync(HttpMethod.Put, $"/gtt/triggers/{existing}", ct, body)
+            : await Gateway.SendAsync(HttpMethod.Post, "/gtt/triggers", ct, body);
         var id = data.GetProperty("trigger_id").GetInt64();
-        Require(id > 0);
+        Require(id > 0 && (protection.TriggerId == null || protection.TriggerId == id));
         return id;
     }
 
@@ -111,14 +115,15 @@ internal sealed class KiteBroker(BrokerGateway gateway) : IndiaBroker(gateway)
         var values = condition.GetProperty("trigger_values");
         var orders = data.GetProperty("orders");
         var status = Text(data, "status");
+        var count = protection.TargetTrigger == null ? 1 : 2;
         Require(data.GetProperty("id").GetInt64() == protection.TriggerId &&
-            Text(data, "user_id") == Gateway.Route.UserId && Text(data, "type") == "two-leg" &&
-            Instrument(condition, symbol) && values.GetArrayLength() == 2 && orders.GetArrayLength() == 2 &&
-            values[0].GetDecimal() == protection.StopTrigger && values[1].GetDecimal() == protection.TargetTrigger);
+            Text(data, "user_id") == Gateway.Route.UserId && Text(data, "type") == (count == 1 ? "single" : "two-leg") &&
+            Instrument(condition, symbol) && values.GetArrayLength() == count && orders.GetArrayLength() == count &&
+            values[0].GetDecimal() == protection.StopTrigger && (count == 1 || values[1].GetDecimal() == protection.TargetTrigger));
 
         string? child = null;
         decimal? childLimit = null;
-        for (var i = 0; i < 2; i++)
+        for (var i = 0; i < count; i++)
         {
             var leg = orders[i];
             var price = i == 0 ? protection.StopLimit : protection.TargetLimit;

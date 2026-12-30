@@ -4,6 +4,7 @@ using MarketEdge.Api.Models;
 using MarketEdge.Api.Services.Scalping;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using MarketEdge.Portfolios.Worker.Execution;
 
 namespace MarketEdge.Api.Services;
 
@@ -16,6 +17,8 @@ public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId, Gu
     Guid? WatchlistRunId = null, int? NativeScheduleVersion = null)
 {
     internal WorkerClaim? Worker { get; init; }
+    internal string? ApplicationRole { get; init; }
+    internal bool Viewer => ApplicationRole == "User";
 }
 
 public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvider clock, IConfiguration? config = null)
@@ -23,12 +26,27 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
     private IQueryable<PaperPortfolio> Owned(PortfolioActor owner) => db.Set<PaperPortfolio>()
         .Where(x => x.TenantId == owner.TenantId && x.OwnerId == owner.PrincipalId);
 
+    private async Task<bool> DataOwnerEnabled(PaperPortfolio row, CancellationToken ct)
+    {
+        if (config == null || !config.GetValue<bool>("AzureAd:Enabled") && string.IsNullOrWhiteSpace(config["MarketEdge:RootAdminObjectId"])) return true;
+        return await Authentication.MarketEdgeAccess.From(config).RoleAsync(db, row.TenantId, row.OwnerId, ct) == "Admin";
+    }
+
+    private IQueryable<PaperPortfolio> Readable(PortfolioActor actor) =>
+        actor.ApplicationRole is "Admin" or "User"
+            ? db.Set<PaperPortfolio>().Where(p => p.TenantId == actor.TenantId && p.OwnerId != Guid.Empty && !p.Archived)
+            : Owned(actor);
+
+    private static PortfolioSummary Present(PortfolioActor actor, PaperPortfolio row, PortfolioSummary summary) =>
+        actor.Viewer ? summary with { Instructions = "", ModelAlias = "", MaxPositionAllocationPct = 0, CanSelectData = false }
+            : summary with { CanSelectData = actor.PrincipalId == row.OwnerId };
+
     public async Task<PortfolioSummary[]> ListAsync(PortfolioActor owner, CancellationToken ct)
     {
-        var rows = await Owned(owner).AsNoTracking().Where(x => !x.Archived)
-            .OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(ct);
+        var rows = await Readable(owner).AsNoTracking().Where(x => !x.Archived)
+            .OrderByDescending(x => x.CreatedAt).ToListAsync(ct);
         var result = new List<PortfolioSummary>(rows.Count);
-        foreach (var row in rows) result.Add(await SummaryAsync(row, ct));
+        foreach (var row in rows) result.Add(Present(owner, row, await SummaryAsync(row, ct)));
         return result.ToArray();
     }
 
@@ -64,14 +82,14 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
 
     public async Task<object> DetailAsync(PortfolioActor owner, Guid id, CancellationToken ct)
     {
-        var row = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
+        var row = await Readable(owner).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
         var positions = await Positions(row).AsNoTracking().OrderBy(x => x.Status == "open" ? 0 : 1)
             .ThenByDescending(x => x.OpenedAt).Take(500).ToListAsync(ct);
         var now = clock.GetUtcNow();
         var verified = Openings(row, now);
         return new
         {
-            Portfolio = await SummaryAsync(row, ct),
+            Portfolio = Present(owner, row, await SummaryAsync(row, ct)),
             WatchlistPlan = await db.Set<PortfolioPlan>().AsNoTracking()
                 .Where(plan => plan.PortfolioId == id && plan.Active)
                 .Select(plan => new
@@ -163,6 +181,10 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             if (row.Strategy == ScalpSession.Strategy && await db.Set<ScalpRun>().AnyAsync(r =>
                 r.PortfolioId == id && (r.Active || !r.Simulation && (r.OpenTrade || r.Unsettled > 0)), ct))
                 throw Conflict("Finish active runs and reconcile outstanding scalping trades first.");
+            if (row.Strategy == ScalpSession.Strategy && await db.Set<Authorization>().AnyAsync(a =>
+                a.PortfolioId == id && (a.SelectionVersion != null && a.RevokedAt == null && a.ExpiresAt > now ||
+                    db.Set<ExecutionIntent>().Any(i => i.AuthorizationId == a.Id && i.Active)), ct))
+                throw Conflict("Resolve live execution before archiving this engine.");
             if (await Positions(row).AnyAsync(x => x.Status == "open", ct))
                 throw Conflict("Close or void open positions before archiving.");
             row.Archived = true;
@@ -292,7 +314,8 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         }
         if (capability is null)
         {
-            if (row.OwnerId != actor.PrincipalId) throw Missing();
+            if (actor.Viewer || row.OwnerId != actor.PrincipalId &&
+                (actor.ApplicationRole != "Admin" || row.OwnerId == Guid.Empty)) throw Missing();
             return;
         }
         var grants = db.Set<PortfolioGrant>().AsNoTracking().Where(x => x.PortfolioId == row.Id && x.PrincipalId == actor.PrincipalId);

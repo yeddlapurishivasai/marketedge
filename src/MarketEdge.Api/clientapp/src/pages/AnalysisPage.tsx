@@ -498,7 +498,7 @@ export default function AnalysisPage() {
         <button
           className="btn btn-primary"
           style={{ marginLeft: 'auto' }}
-          onClick={() => setShowTriggerModal(true)}
+          data-admin onClick={() => setShowTriggerModal(true)}
           disabled={triggering}
         >
           <Play size={14} /> Run Analysis

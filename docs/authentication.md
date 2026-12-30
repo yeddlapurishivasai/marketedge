@@ -22,12 +22,50 @@ flowchart LR
     Daemon[MarketEdge-Client] -->|client credentials, roles=Api.Access| API
 ```
 
-The API accepts a request if the token carries **either** the required delegated scope
+The API first checks that the token carries **either** the required delegated scope
 (user via SPA) **or** the required app role (daemon). This is enforced globally by a
 fallback authorization policy; every endpoint is protected unless marked
 `[AllowAnonymous]`. This includes exceptions for the SPA shell, auth configuration
 and the browser-bound [Kite callback](broker-login.md). Broker account management
 requires delegated user authentication even when the global policy is disabled.
+
+## MarketEdge access
+
+Use a single Entra tenant, including external collaborators invited as guests.
+Configure `AzureAd__TenantId` with its directory GUID and set
+`MarketEdge__RootAdminObjectId` on the **API and portfolio worker** to the
+first Admin's **user object ID in that tenant**, not an email, application ID,
+or guest's home-tenant ID. Verify both GUIDs in Entra before restarting.
+Do not set the root in the SPA or commit personal identifiers. The root is
+always an Admin and cannot be changed through the Users page. Rotate it only
+through deployment. Review any existing database grants to both identities
+when rotating. An absent/invalid root or tenant denies delegated access.
+
+After publishing the full database project:
+
+1. Enable Entra authentication on the API. In the configured tenant, open
+   **Microsoft Entra ID → Users → All users**, select the person and copy
+   their **Object ID**. Invite external guests first and use their guest
+   object ID in this tenant, not their home tenant.
+2. In MarketEdge, sign in as an Admin, open **Users**, paste the object ID,
+   enter a display name and select **User** (default) or **Admin**. Choose
+   **Add User** and verify the ID and role before confirming. The display
+   name is only a label: the API checks the tenant and object ID on sign-in.
+   It does not look up the person in Microsoft Graph or require an email.
+   Use **Access** to promote, demote, disable or restore an existing member.
+   These actions do not invite users or change Entra roles.
+3. Verify `/api/auth/me` reports `applicationRole` and `canManage`. A valid
+   sign-in without a grant receives 403. Both roles see the same provisioned
+   paper engines and Admin-run simulations. Admins operate workflows and edit
+   shared data. Only the designated owner selects their engine's data account.
+   Keep that owner an enabled Admin for worker processing. Broker links,
+   live consent and order history are private to the signed-in person.
+
+`Api.Access` provides machine access to shared read endpoints, not workflow
+mutations, private portfolios, user management or trading. Existing internal
+worker claims and grants remain separate. Disable a user's access in MarketEdge
+as well as Entra to revoke outstanding live entry permission; signing out
+does not stop an already authorized worker.
 
 ## One-time setup (per tenant)
 
@@ -77,10 +115,10 @@ secret belong to whatever process calls the API, not to the API itself.
 
 ### Disabling auth
 
-Set `AzureAd:Enabled` to `false` (the default). The API registers no JWT scheme and no
-fallback policy, the SPA skips MSAL entirely, and requests are sent without a token —
-identical to the pre-auth behaviour. This is the recommended setting for local
-development and is what the automated tests run with.
+Set `AzureAd:Enabled` to `false` (the default) only for isolated Development
+with no configured tenant/root pair. The SPA skips MSAL; ordinary local catalog
+access still works. The Users page, broker management and live execution require
+authentication. Production does not permit anonymous access to the application API.
 
 ## User sign-in (SPA)
 

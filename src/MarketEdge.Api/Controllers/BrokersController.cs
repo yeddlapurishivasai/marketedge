@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using MarketEdge.Api.Authentication;
 using MarketEdge.Api.Services;
+using MarketEdge.Api.Services.Scalping;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
@@ -34,8 +35,13 @@ public sealed class BrokersController(BrokerSessions sessions, BrokerLoginClient
         url.AbsolutePath == CallbackPath && url.UserInfo == "" && url.Query == "" && url.Fragment == "" ? url : null;
 
     [HttpGet]
-    public async Task<IActionResult> List(CancellationToken ct) =>
-        Ok(new { accounts = await sessions.ListAsync(Owner(), ct), kiteRedirectUrl = CallbackUri?.AbsoluteUri });
+    public async Task<IActionResult> List(CancellationToken ct)
+    {
+        var accounts = await sessions.ListAsync(Owner(), ct);
+        var policy = HttpContext.RequestServices.GetRequiredService<LiveTrading>();
+        var orderAccount = accounts.SingleOrDefault(a => a.Broker == "sahi" && policy.Verified(a.Broker, a.Id));
+        return Ok(new { accounts, kiteRedirectUrl = CallbackUri?.AbsoluteUri, sahiOrderAccountId = orderAccount?.Id });
+    }
 
     [HttpPost]
     public Task<BrokerAccountView> Add(BrokerSetup setup, CancellationToken ct) =>
@@ -73,7 +79,9 @@ public sealed class BrokersController(BrokerSessions sessions, BrokerLoginClient
         var keys = sessions.Keys(account);
         if (account.Broker == "sahi")
         {
-            var verified = await login.SahiAsync(keys, account.UsesTotp, request.Code, ct);
+            if (request.AllowOrders && !HttpContext.RequestServices.GetRequiredService<LiveTrading>().Verified("sahi", id))
+                throw new PortfolioError(403, "Sahi trading is not configured for this account.");
+            var verified = await login.SahiAsync(keys, account.UsesTotp, request.Code, ct, request.AllowOrders);
             await sessions.ConnectAsync(account, verified, ct);
             return Ok(new { connected = true });
         }
@@ -102,6 +110,8 @@ public sealed class BrokersController(BrokerSessions sessions, BrokerLoginClient
         {
             var value = JsonSerializer.Deserialize<KiteChallenge>(_challenge.Unprotect(cookie));
             if (value is null || value.State != state || value.Until <= clock.GetUtcNow()) return Redirect(Page + "?login=failed");
+            if (await sessions.MemberRoleAsync(MarketEdgeAccess.From(config), value.TenantId, value.OwnerId, ct)
+                is not ("Admin" or "User")) return Redirect(Page + "?login=failed");
             var a = await sessions.GetAsync(new(value.TenantId, value.OwnerId), value.AccountId, ct);
             if (a.Broker != "zerodha" || value.Version != a.Version) return Redirect(Page + "?login=failed");
             // Consume the challenge atomically before the exchange, even on broker cancellation.

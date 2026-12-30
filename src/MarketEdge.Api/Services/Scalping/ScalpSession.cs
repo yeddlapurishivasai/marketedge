@@ -408,7 +408,7 @@ internal sealed class ScalpSession
         Position = new(signal.Source, signal.Setup, signal.Direction, at, price, signal.Stop, target, option != null);
         var message = ScalpTelegram.Entry(Market, Position, option, unpriced);
         Events.Add(new(at, "entry", detail, side, price, signal.Stop, target, Message: message, Cash: Cash,
-            ObservedAt: observed, Premium: option?.Evidence(false)));
+            ObservedAt: observed, Premium: option?.Evidence(false), SignalAt: approval.SignalAt));
     }
 
     private void Touch(ScalpPosition p, DateTimeOffset at, decimal open, decimal high, decimal low, OptionDepth[] depth,

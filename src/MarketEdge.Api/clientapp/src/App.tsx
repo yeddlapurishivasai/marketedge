@@ -23,6 +23,8 @@ import BrokersPage from './pages/BrokersPage';
 import { PortfoliosPage } from './pages/PortfoliosPage';
 import { ModelsPage, TelegramPage } from './pages/PortfolioCatalog';
 import AuthMenu from './auth/AuthMenu';
+import { useAuth } from './auth/AuthProvider';
+import UsersPage from './pages/UsersPage';
 import './styles.css';
 
 // Theme context
@@ -71,6 +73,7 @@ function useToast() {
 
 // Nav bar
 function NavBar() {
+  const { canManage, enabled } = useAuth();
   const { theme, toggle } = useContext(ThemeContext);
   return (
     <header className="nav-header">
@@ -83,9 +86,10 @@ function NavBar() {
           <NavLink to="/india/brokers" className="btn btn-ghost broker-nav" title="Broker Login" aria-label="Broker Login">
             <KeyRound size={18} /><span>Broker Login</span>
           </NavLink>
-          <NavLink to="/admin" className="btn btn-ghost" title="Admin">
+          {canManage && enabled && <NavLink to="/admin/users" className="btn btn-ghost">Users</NavLink>}
+          {canManage && <NavLink to="/admin" className="btn btn-ghost" title="Admin">
             <Database size={18} />
-          </NavLink>
+          </NavLink>}
           <button className="btn btn-ghost" onClick={toggle} title="Toggle theme">
             {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
           </button>
@@ -97,16 +101,17 @@ function NavBar() {
 }
 
 function App() {
+  const { canManage, enabled } = useAuth();
   return (
     <ThemeProvider>
       <BrowserRouter>
-        <div className="app-container">
+        <div className={`app-container${canManage ? '' : ' shared-readonly'}`}>
           <NavBar />
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/portfolios" element={<Navigate to="/" replace />} />
-            <Route path="/models" element={<ModelsPage />} />
-            <Route path="/telegram" element={<TelegramPage />} />
+            <Route path="/models" element={canManage ? <ModelsPage /> : <Navigate to="/" replace />} />
+            <Route path="/telegram" element={canManage ? <TelegramPage /> : <Navigate to="/" replace />} />
             <Route path="/portfolios/:portfolioId" element={<PortfoliosPage />} />
             <Route path="/:market" element={<MarketMenu />} />
             <Route path="/:market/portfolios/:portfolioId?" element={<PortfoliosPage />} />
@@ -125,7 +130,8 @@ function App() {
             <Route path="/india/brokers" element={<BrokersPage />} />
             <Route path="/india/options/*" element={<Navigate to="/india/brokers" replace />} />
             <Route path="/:market/jobs" element={<JobsPage />} />
-            <Route path="/admin" element={<AdminPage />} />
+            <Route path="/admin" element={canManage ? <AdminPage /> : <Navigate to="/" replace />} />
+            <Route path="/admin/users" element={canManage && enabled ? <UsersPage /> : <Navigate to="/" replace />} />
           </Routes>
         </div>
       </BrowserRouter>
@@ -157,6 +163,7 @@ function Home() {
 }
 
 function MarketMenu() {
+  const { canManage } = useAuth();
   const { market: m } = useParams<{ market: string }>();
   const navigate = useNavigate();
   if (m !== 'india' && m !== 'us') return <Navigate to="/" replace />;
@@ -184,7 +191,7 @@ function MarketMenu() {
           <div className="menu-card-text"><h3>Paper Portfolios</h3><p>Watchlists and simulated trading</p></div>
           <ChevronRight size={16} style={{ color: 'var(--text-muted)', marginLeft: 'auto' }} />
         </NavLink>
-        <NavLink to="/models" className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
+        {canManage && <><NavLink to="/models" className="menu-card" style={{ textDecoration: 'none', color: 'inherit' }}>
           <div className="menu-card-icon analysis"><BrainCircuit size={22} /></div>
           <div className="menu-card-text"><h3>Models</h3><p>Shared Azure Foundry deployments</p></div>
           <ChevronRight size={16} style={{ marginLeft: 'auto' }} />
@@ -193,7 +200,7 @@ function MarketMenu() {
           <div className="menu-card-icon stocks"><ArrowRightLeft size={22} /></div>
           <div className="menu-card-text"><h3>Telegram</h3><p>Shared bot and group topics</p></div>
           <ChevronRight size={16} style={{ marginLeft: 'auto' }} />
-        </NavLink>
+        </NavLink></>}
         <div className="menu-card" onClick={() => navigate(`/${m}/sectors`)}>
           <div className="menu-card-icon sectors"><LayoutGrid size={22} /></div>
           <div className="menu-card-text">
@@ -395,7 +402,7 @@ function SectorsPage() {
           <h1 className="page-title">Sectors</h1>
           <p className="page-subtitle">{sectors.length} sectors &middot; {m === 'india' ? 'Indian' : 'US'} Market</p>
         </div>
-        <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setShowAdd(true)}>
+        <button data-admin className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setShowAdd(true)}>
           <Plus size={16} /> Add Sector
         </button>
       </div>
@@ -422,7 +429,7 @@ function SectorsPage() {
               <tr>
                 <th>Sector Name</th>
                 <th style={{ width: 100, textAlign: 'center' }}>Stocks</th>
-                <th style={{ width: 100, textAlign: 'right' }}>Actions</th>
+                <th data-admin style={{ width: 100, textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -597,7 +604,7 @@ function SectorDetail() {
           <table className="table">
             <thead>
               <tr>
-                <th style={{ width: 40 }}>
+                <th data-admin style={{ width: 40 }}>
                   <input type="checkbox" className="checkbox"
                     checked={selected.size === stocks.length && stocks.length > 0}
                     onChange={toggleAll} />
@@ -606,13 +613,13 @@ function SectorDetail() {
                 <th>Company Name</th>
                 <th style={{ width: 120, textAlign: 'right' }}>Market Cap</th>
                 <th style={{ width: 70, textAlign: 'center' }}>F&O</th>
-                <th style={{ width: 80, textAlign: 'right' }}>Actions</th>
+                <th data-admin style={{ width: 80, textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {stocks.map(st => (
                 <tr key={st.id} className="row-clickable" onClick={() => setLookupSymbol(st.symbol)}>
-                  <td onClick={e => e.stopPropagation()}><input type="checkbox" className="checkbox" checked={selected.has(st.id)} onChange={() => toggleSelect(st.id)} /></td>
+                  <td data-admin onClick={e => e.stopPropagation()}><input type="checkbox" className="checkbox" checked={selected.has(st.id)} onChange={() => toggleSelect(st.id)} /></td>
                   <td className="cell-symbol">
                     <button className="stock-link" onClick={e => { e.stopPropagation(); setLookupSymbol(st.symbol); }}>{st.symbol}</button>
                   </td>
@@ -774,7 +781,7 @@ function StocksPage() {
           <table className="table">
             <thead>
               <tr>
-                <th style={{ width: 40 }}>
+                <th data-admin style={{ width: 40 }}>
                   <input type="checkbox" className="checkbox"
                     checked={selected.size === stocks.length && stocks.length > 0}
                     onChange={toggleAll} />
@@ -784,13 +791,13 @@ function StocksPage() {
                 <th>Sector</th>
                 <th style={{ width: 120, textAlign: 'right' }}>Market Cap</th>
                 <th style={{ width: 70, textAlign: 'center' }}>F&O</th>
-                <th style={{ width: 80, textAlign: 'right' }}>Actions</th>
+                <th data-admin style={{ width: 80, textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {stocks.map(st => (
                 <tr key={st.id} className="row-clickable" onClick={() => setLookupSymbol(st.symbol)}>
-                  <td onClick={e => e.stopPropagation()}><input type="checkbox" className="checkbox" checked={selected.has(st.id)} onChange={() => toggleSelect(st.id)} /></td>
+                  <td data-admin onClick={e => e.stopPropagation()}><input type="checkbox" className="checkbox" checked={selected.has(st.id)} onChange={() => toggleSelect(st.id)} /></td>
                   <td className="cell-symbol">
                     <button className="stock-link" onClick={e => { e.stopPropagation(); setLookupSymbol(st.symbol); }}>{st.symbol}</button>
                   </td>

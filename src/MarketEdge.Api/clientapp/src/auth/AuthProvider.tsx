@@ -13,18 +13,19 @@ import {
   type MsalAuthenticationResult,
 } from '@azure/msal-react';
 import { fetchAuthConfig, buildMsalConfig } from './authConfig';
-import { setTokenProvider, setUnauthorizedHandler } from '../api';
+import { authFetch, setTokenProvider, setUnauthorizedHandler } from '../api';
 
 export interface AuthState {
   /** True when Azure Entra auth is active; false when disabled via config. */
   enabled: boolean;
+  canManage: boolean;
   accountId?: string;
   name: string | null;
   username: string | null;
   signOut: () => void;
 }
 
-const disabledState: AuthState = { enabled: false, name: null, username: null, signOut: () => {} };
+const disabledState: AuthState = { enabled: false, canManage: true, name: null, username: null, signOut: () => {} };
 
 const AuthContext = createContext<AuthState>(disabledState);
 
@@ -35,6 +36,7 @@ export function useAuth(): AuthState {
 
 type BootState =
   | { status: 'loading' }
+  | { status: 'unavailable' }
   | { status: 'disabled' }
   | { status: 'ready'; pca: PublicClientApplication; scopes: string[] };
 
@@ -108,22 +110,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
       setTokenProvider(getAccessToken);
 
-      const account = pca.getActiveAccount() ?? pca.getAllAccounts()[0];
-      if (account) {
-        const token = await getAccessToken();
-        if (!token) return;
-
-        const response = await fetch('/api/auth/me', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (response.status === 401) {
-          await redirectToLogin(account);
-          return;
-        }
-      }
-
       if (!cancelled) setState({ status: 'ready', pca, scopes: cfg.scopes });
-    })();
+    })().catch(() => { if (!cancelled) setState({ status: 'unavailable' }); });
 
     return () => {
       cancelled = true;
@@ -134,6 +122,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return <div className="auth-loading">Loading…</div>;
   }
 
+  if (state.status === 'unavailable') {
+    return <div className="auth-loading" role="alert">Cannot initialize sign-in. Reload to retry.</div>;
+  }
   if (state.status === 'disabled') {
     return <AuthContext.Provider value={disabledState}>{children}</AuthContext.Provider>;
   }
@@ -155,10 +146,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 function AuthedShell({ children }: { children: ReactNode }) {
   const { instance, accounts } = useMsal();
   const account = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const key = account && `${account.tenantId}:${account.localAccountId}`;
+  const [access, setAccess] = useState<{ key: string; role?: 'Admin' | 'User'; error?: string }>();
+  useEffect(() => {
+    if (!key) return;
+    const controller = new AbortController();
+    async function check(id: string) {
+      try {
+        const response = await authFetch('/api/auth/me', { cache: 'no-store', signal: controller.signal });
+        if (response.status === 403) {
+          setAccess({ key: id, error: 'Access not granted. Contact a MarketEdge Admin.' });
+          return;
+        }
+        if (!response.ok) throw new Error('Access check failed');
+        const { applicationRole } = await response.json();
+        if (applicationRole !== 'Admin' && applicationRole !== 'User') throw new Error('Unknown role');
+        if (!controller.signal.aborted) setAccess({ key: id, role: applicationRole });
+      } catch {
+        if (!controller.signal.aborted) setAccess({ key: id, error: 'Cannot verify MarketEdge access. Reload to retry.' });
+      }
+    }
+    const refresh = () => void check(key);
+    refresh();
+    window.addEventListener('focus', refresh);
+    const timer = window.setInterval(refresh, 60000);
+    return () => { controller.abort(); window.removeEventListener('focus', refresh); window.clearInterval(timer); };
+  }, [key]);
 
   const value = useMemo<AuthState>(
     () => ({
       enabled: true,
+      canManage: access?.role === 'Admin',
       accountId: account ? `${account.tenantId}:${account.localAccountId}` : undefined,
       name: account?.name ?? null,
       username: account?.username ?? null,
@@ -166,10 +184,13 @@ function AuthedShell({ children }: { children: ReactNode }) {
         void instance.logoutRedirect();
       },
     }),
-    [instance, account],
+    [instance, account, access?.role],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  if (!key || access?.key !== key) return <AuthLoading />;
+  if (access.error) return <main className="auth-loading"><p role="alert">{access.error}</p>
+    <button className="btn btn-outline" onClick={value.signOut}>Sign out</button></main>;
+  return <AuthContext.Provider key={`${key}:${access.role}`} value={value}>{children}</AuthContext.Provider>;
 }
 
 function AuthLoading() {

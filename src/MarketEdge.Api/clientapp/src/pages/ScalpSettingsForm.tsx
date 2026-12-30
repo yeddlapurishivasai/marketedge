@@ -50,12 +50,13 @@ export function ReviewBudget({ label, value, onChange, required = true }: {
   </label>;
 }
 
-export function ScalpSettingsForm({ saved, catalog, market, disabled, refreshVersion, onSave, reset }: {
+export function ScalpSettingsForm({ saved, catalog, market, disabled, refreshVersion, onSave, reset, canSelectData = true }: {
+  canSelectData?: boolean;
   saved: ScalpSettings | null; catalog: PortfolioCatalog; market: Market; disabled: boolean; refreshVersion: number;
   onSave: (data: ScalpSettings) => void; reset: () => void;
 }) {
   const india = market === 'india';
-  const accounts = useScalpRead(fetchBrokers, 30000, refreshVersion, !india);
+  const accounts = useScalpRead(fetchBrokers, 30000, refreshVersion, !india || !canSelectData);
   const [initial] = useState(saved);
   const [choice, setChoice] = useState(() => initialChoice(catalog.models, initial));
   const [accountId, setAccountId] = useState(initial?.accountId ?? '');
@@ -65,7 +66,7 @@ export function ScalpSettingsForm({ saved, catalog, market, disabled, refreshVer
   const topics = catalog.destinations.filter(topic => topic.enabled);
   const stale = initial?.version !== saved?.version;
   const unavailable = ids.some(id => !topics.some(topic => topic.id === id));
-  const locked = disabled || stale || !model || unavailable || (india && (account?.status !== 'connected' || !!accounts.error));
+  const locked = disabled || stale || !model || unavailable || (india && canSelectData && (account?.status !== 'connected' || !!accounts.error));
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (locked) return;
@@ -73,7 +74,7 @@ export function ScalpSettingsForm({ saved, catalog, market, disabled, refreshVer
     onSave({
       version: initial?.version ?? 0, ...choice, budgetUsd: Number(fields.get('budget')),
       autoStart: fields.get('autoStart') === 'yes', destinationIds: ids,
-      accountId: india ? accountId : null, lots: india ? Number(fields.get('lots')) : 1,
+      accountId: india && canSelectData ? accountId : null, lots: india ? Number(fields.get('lots')) : 1,
     });
   }
   return <form onSubmit={submit} className="scalp-panel">
@@ -91,7 +92,7 @@ export function ScalpSettingsForm({ saved, catalog, market, disabled, refreshVer
         </select>
       </label>
       {india && <>
-        <div className="portfolio-field">
+        {canSelectData && <div className="portfolio-field">
           <div className="scalp-row">
             <label className="form-label" htmlFor="scalp-account">Read account</label>
             <Link to="/india/brokers">Manage accounts</Link>
@@ -105,7 +106,7 @@ export function ScalpSettingsForm({ saved, catalog, market, disabled, refreshVer
           </select>
           {accounts.error ? <small role="alert">{accounts.error} <button type="button" onClick={accounts.refresh} className="btn btn-outline btn-sm">Retry</button></small>
             : <small>Read-only spot and option data. No automatic switching.</small>}
-        </div>
+        </div>}
         <label className="portfolio-field">
           <span className="form-label">Option lots</span>
           <input className="form-input" type="number" name="lots" step={1} min={1} required defaultValue={initial?.lots ?? 1} />

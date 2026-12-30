@@ -182,7 +182,7 @@ public sealed record PortfolioSummary(Guid Id, string Name, string Market, strin
     bool Archived, int Revision, string Instructions, string ModelAlias,
     decimal Cash, decimal ContributedCapital, decimal? Equity, decimal RealizedPnl, DateTimeOffset? LastRunAt,
     decimal InitialCapital, decimal TotalOpenRiskAmount, decimal AgentReservedCapital, bool HasUnboundedOpenRisk,
-    int MaxPositionAllocationPct);
+    int MaxPositionAllocationPct, bool CanSelectData = true);
 public sealed record PortfolioObservedPrice(string Ticker, decimal Price, DateTimeOffset ObservedAt, string Source);
 public sealed record PortfolioTickRequest(Guid RequestId, int Revision, string Slot,
     IReadOnlyList<PortfolioObservedPrice>? Observations, Guid? CommandId, DateTimeOffset? WindowStart = null);

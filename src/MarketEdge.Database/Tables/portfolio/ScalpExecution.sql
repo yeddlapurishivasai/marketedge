@@ -19,11 +19,43 @@ CREATE TABLE [portfolio].[ScalpAuthorizations] (
     [ApprovedAt] DATETIMEOFFSET NOT NULL,
     [ExpiresAt] DATETIMEOFFSET NOT NULL,
     [RevokedAt] DATETIMEOFFSET NULL,
+    [SelectionVersion] UNIQUEIDENTIFIER NULL,
+    [StopPercent] DECIMAL(19,4) NULL,
+    [LimitOffset] DECIMAL(19,4) NULL,
+    [TargetPercent] DECIMAL(19,4) NULL,
     CONSTRAINT [UQ_ScalpAuthorization_Day] UNIQUE ([TenantId], [OwnerId], [PortfolioId], [SessionDate], [AccountId]),
     CONSTRAINT [UQ_ScalpAuthorization_Position] UNIQUE ([Id], [Broker], [BrokerUserId]),
     CONSTRAINT [CK_ScalpAuthorization_Terms] CHECK ([Broker] IN (N'sahi', N'zerodha')
         AND LEN([BrokerUserId]) > 0 AND LEN([PolicyVersion]) > 0 AND [ExpiresAt] > [ApprovedAt]
         AND [Lots] > 0 AND [MaxEntries] > 0 AND [MaxDebit] > 0 AND [MaxDailyLoss] > 0)
+);
+GO
+CREATE UNIQUE INDEX [UX_ScalpAuthorizations_UserDay] ON [portfolio].[ScalpAuthorizations]
+    ([TenantId], [OwnerId], [PortfolioId], [SessionDate]) WHERE [SelectionVersion] IS NOT NULL;
+GO
+CREATE TABLE [portfolio].[ScalpSelections] (
+    [TenantId] UNIQUEIDENTIFIER NOT NULL,
+    [OwnerId] UNIQUEIDENTIFIER NOT NULL,
+    [PortfolioId] UNIQUEIDENTIFIER NOT NULL REFERENCES [portfolio].[Portfolios]([Id]),
+    [AccountId] UNIQUEIDENTIFIER NOT NULL REFERENCES [dbo].[BrokerAccounts]([Id]),
+    [Lots] INT NOT NULL CHECK ([Lots] > 0),
+    [Version] UNIQUEIDENTIFIER NOT NULL,
+    PRIMARY KEY ([TenantId], [OwnerId], [PortfolioId])
+);
+GO
+CREATE TABLE [portfolio].[ScalpDecisions] (
+    [Id] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+    [RunId] UNIQUEIDENTIFIER NOT NULL REFERENCES [portfolio].[ScalpRuns]([Id]),
+    [Sequence] INT NOT NULL,
+    [SignalAt] DATETIMEOFFSET NOT NULL,
+    [EntryAt] DATETIMEOFFSET NOT NULL,
+    [Expiry] DATE NOT NULL,
+    [Strike] DECIMAL(19,4) NOT NULL,
+    [Right] NVARCHAR(2) NOT NULL,
+    [LotSize] INT NOT NULL,
+    [NiftyStop] DECIMAL(19,4) NOT NULL,
+    UNIQUE ([RunId], [Sequence]),
+    INDEX [IX_ScalpDecisions_Recent] ([EntryAt] DESC)
 );
 GO
 CREATE TABLE [portfolio].[ScalpIntents] (
@@ -93,12 +125,14 @@ CREATE TABLE [portfolio].[ScalpProtection] (
     [LastPrice] DECIMAL(19,4) NOT NULL,
     [StopTrigger] DECIMAL(19,4) NOT NULL,
     [StopLimit] DECIMAL(19,4) NOT NULL,
-    [TargetTrigger] DECIMAL(19,4) NOT NULL,
-    [TargetLimit] DECIMAL(19,4) NOT NULL,
+    [TargetTrigger] DECIMAL(19,4) NULL,
+    [TargetLimit] DECIMAL(19,4) NULL,
     [Status] NVARCHAR(48) NOT NULL,
     [CreatedAt] DATETIMEOFFSET NOT NULL,
     [CancelRequestedAt] DATETIMEOFFSET NULL,
-    CONSTRAINT [CK_ScalpProtection_Bounds] CHECK ([Units] > 0 AND [StopLimit] > 0 AND [TargetLimit] > 0
-        AND [StopTrigger] > 0 AND [StopTrigger] < [LastPrice] AND [LastPrice] < [TargetTrigger])
+    CONSTRAINT [CK_ScalpProtection_Bounds] CHECK ([Units] > 0 AND [StopLimit] > 0
+        AND [StopTrigger] > 0 AND [StopTrigger] < [LastPrice]
+        AND (([TargetTrigger] IS NULL AND [TargetLimit] IS NULL) OR
+        ([TargetLimit] IS NOT NULL AND [TargetTrigger] IS NOT NULL AND [TargetLimit] > 0 AND [LastPrice] < [TargetTrigger])))
 );
 GO
