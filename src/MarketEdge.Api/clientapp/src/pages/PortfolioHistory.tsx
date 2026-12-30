@@ -99,12 +99,13 @@ interface HistoryProps {
   onClosePosition: (position: PortfolioPosition) => void;
   onVoidPosition: (position: PortfolioPosition) => void;
   onCancelCommand: (command: PortfolioCommand) => void;
+  readOnly?: boolean;
 }
 
 export function PortfolioHistory({
-  view, detail, disabled, onRemoveWatchItem, onClosePosition, onVoidPosition, onCancelCommand,
+  view, detail, disabled, onRemoveWatchItem, onClosePosition, onVoidPosition, onCancelCommand, readOnly,
 }: HistoryProps) {
-  const editable = !detail.portfolio.archived;
+  const editable = !readOnly && !detail.portfolio.archived;
   const money = moneyFormatter(detail.portfolio.currency);
   const columns = (headings: string[]) => editable ? [...headings, 'Actions'] : headings;
   const pendingPositions = new Set(detail.commands.filter(command => isPendingCommand(command.status)).map(command => String(command.positionId)));

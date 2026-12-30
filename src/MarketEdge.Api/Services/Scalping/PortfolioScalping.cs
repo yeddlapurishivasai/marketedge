@@ -15,7 +15,7 @@ public sealed partial class PortfolioService
 
     private async Task<PaperPortfolio> ScalpBook(PortfolioActor owner, Guid id, CancellationToken ct)
     {
-        var row = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, ct) ?? throw Missing();
+        var row = await Readable(owner).AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, ct) ?? throw Missing();
         RequireScalp(row);
         return row;
     }
@@ -51,6 +51,11 @@ public sealed partial class PortfolioService
         {
             RequireScalp(row);
             var a = await db.Set<PortfolioAutomation>().FindAsync([id], ct) ?? Defaults(row);
+            if (owner.PrincipalId != row.OwnerId)
+            {
+                if (request.AccountId.HasValue) throw new PortfolioError(403, "Only the data owner may choose a read account.");
+                request = request with { AccountId = a.AccountId };
+            }
             if (a.Version != request.Version || row.TenantId != a.TenantId) throw Conflict("Refresh the portfolio settings.");
             if (request.Lots < 1 || row.Market == "us" && request.Lots != 1) throw Invalid("Choose a positive whole lot count for India only.");
             var settings = await db.Set<ScalpConfiguration>().FindAsync([id], ct) ?? new ScalpConfiguration { PortfolioId = id };
@@ -172,35 +177,37 @@ public sealed partial class PortfolioService
             a.TenantId == owner.TenantId && a.PortfolioId == id, ct);
         var topics = await db.Set<PortfolioSubscription>().Where(x => x.PortfolioId == id && x.TenantId == owner.TenantId)
             .Select(x => x.DestinationId).ToArrayAsync(ct);
-        var account = row.Market == "us" ? null : await db.BrokerAccounts.AsNoTracking().Where(b => b.TenantId == owner.TenantId
+        var account = row.Market == "us" || owner.Viewer || owner.PrincipalId != row.OwnerId ? null : await db.BrokerAccounts.AsNoTracking().Where(b => b.TenantId == owner.TenantId
             && b.OwnerId == owner.PrincipalId && b.IsDataDefault && b.Status == "connected" && b.ExpiresAt > now)
             .Select(b => b.Label).SingleOrDefaultAsync(ct);
-        var settings = s != null && a?.ModelId is Guid model ? new ScalpSettings(a.Version, a.AccountId, s.Lots, model,
+        var settings = !owner.Viewer && s != null && a?.ModelId is Guid model ? new ScalpSettings(a.Version, owner.PrincipalId == row.OwnerId ? a.AccountId : null, s.Lots, model,
             s.ModelVersion, a.BudgetMicroUsd / 1_000_000m, a.AutoStart, topics) : null;
         var day = ExchangeDay(row.Market, now);
         var stop = DailyStop(row.Market, day, s?.StopRequestedAt);
         var started = stop == null && a?.Session == day && a.StartedAt.HasValue;
-        var runs = await ScalpViews(id, false, null, ct, stop != null ? day : null, started ? day : null);
+        var runs = await ScalpViews(id, false, null, ct, owner.Viewer, stop != null ? day : null, started ? day : null);
         var today = runs.FirstOrDefault(r => r.Run.Date == day);
         var running = started && today?.Run.Status is not ("completed" or "failed" or "locked" or "stopping" or "stopped" or "restarting");
-        return new(settings, running, s?.Heartbeat >= now.AddMinutes(-2), s?.Problem ?? today?.Run.Error,
+        return new(settings, running, s?.Heartbeat >= now.AddMinutes(-2), owner.Viewer ? null : s?.Problem ?? today?.Run.Error,
             account, today ?? runs.FirstOrDefault(), runs.Select(r => r.Run).ToArray(), stop);
     }
 
     public async Task<ScalpRunSummary[]> SimulationsAsync(PortfolioActor owner, Guid id, CancellationToken ct)
     {
-        await ScalpBook(owner, id, ct);
-        return (await ScalpViews(id, true, null, ct)).Select(x => x.Run).ToArray();
+        var book = await ScalpBook(owner, id, ct);
+        return (await ScalpViews(id, true, null, ct, owner.Viewer, hideSource: book.OwnerId != owner.PrincipalId))
+            .Select(x => x.Run).ToArray();
     }
 
     public async Task<ScalpRunView> ScalpRunAsync(PortfolioActor owner, Guid id, Guid runId, bool simulation, CancellationToken ct)
     {
-        await ScalpBook(owner, id, ct);
-        return (await ScalpViews(id, simulation, runId, ct)).SingleOrDefault() ?? throw Missing();
+        var book = await ScalpBook(owner, id, ct);
+        return (await ScalpViews(id, simulation, runId, ct, owner.Viewer, hideSource: book.OwnerId != owner.PrincipalId))
+            .SingleOrDefault() ?? throw Missing();
     }
 
-    private async Task<ScalpRunView[]> ScalpViews(Guid id, bool simulation, Guid? runId, CancellationToken ct,
-        DateOnly? stoppingDay = null, DateOnly? restartingDay = null)
+    private async Task<ScalpRunView[]> ScalpViews(Guid id, bool simulation, Guid? runId, CancellationToken ct, bool viewer,
+        DateOnly? stoppingDay = null, DateOnly? restartingDay = null, bool hideSource = false)
     {
         var query = db.Set<ScalpRun>().AsNoTracking().Where(r => r.PortfolioId == id && r.Simulation == simulation);
         if (runId.HasValue) query = query.Where(r => r.Id == runId);
@@ -229,6 +236,15 @@ public sealed partial class PortfolioService
                     g.Count(x => x.Status is "pending" or "sending"),
                     g.Count(x => x.Status is "failed" or "uncertain" or "canceled"))).ToArray();
             var timeline = state.Timeline(simulation && runId.HasValue);
+            if (hideSource && simulation) summary = summary with { Source = "Simulation" };
+            if (viewer)
+            {
+                summary = summary with { Model = "", Source = simulation ? "Simulation" : "Paper session", Error = null, SpentUsd = 0, SendTelegram = false,
+                    Sent = 0, Pending = 0, Failed = 0, RestartBlocker = null };
+                topics = [];
+                timeline.Events = timeline.Events.Select(e => e with { Message = null,
+                    Detail = e.Kind is "alert" or "review" ? e.Decision ?? e.Kind : e.Detail }).ToArray();
+            }
             return new ScalpRunView(summary, [.. state.Bars], timeline.Events, state.Cash, state.Loss, state.Profit,
                 topics, timeline.Scans, timeline.Reconstructed);
         }).ToArray();
@@ -248,6 +264,10 @@ public sealed partial class PortfolioService
         {
             RequireScalp(row);
             if (request.RequestId == Guid.Empty) throw Invalid("Simulation request ID required.");
+            if (owner.PrincipalId != row.OwnerId && row.Market == "india" &&
+                !await db.Set<ScalpRun>().AnyAsync(r => r.PortfolioId == id && !r.Simulation && r.Session == request.Date &&
+                    (r.Status == "completed" || r.Status == "stopped") && db.Set<ScalpTape>().Any(t => t.RunId == r.Id), ct))
+                throw Conflict("Only the data owner can simulate an unrecorded India session.");
             var digest = Digest(JsonSerializer.Serialize(request));
             var receipt = await db.Set<ScalpRequest>().FindAsync([id, request.RequestId], ct);
             if (receipt != null) return receipt.Digest == digest ? receipt.RunId : throw Conflict("Request ID already used.");

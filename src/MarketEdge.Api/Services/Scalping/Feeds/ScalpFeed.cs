@@ -129,7 +129,7 @@ internal sealed class ScalpFeed(IServiceScopeFactory scopes, IHttpClientFactory 
         }
     }
 
-    private async Task<NiftyContracts> ContractsAsync(FeedAccount account, DateOnly day, CancellationToken ct)
+    internal async Task<NiftyContracts> ContractsAsync(FeedAccount account, DateOnly day, CancellationToken ct)
     {
         var key = (account.CacheKey, day);
         if (!cache.TryGetValue(key, out NiftyContracts? master) || master is null)

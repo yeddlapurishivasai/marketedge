@@ -65,6 +65,7 @@ public sealed partial class PortfolioService
         MutateAsync<ScalpRun?>(work.Owner, work.PortfolioId, null, async (book, now) =>
         {
             RequireScalp(book);
+            if (!await DataOwnerEnabled(book, ct)) return null;
             var s = await db.Set<ScalpConfiguration>().FindAsync([book.Id], ct) ?? throw Missing();
             var a = await db.Set<PortfolioAutomation>().FindAsync([book.Id], ct) ?? throw Missing();
             if (book.TenantId != a.TenantId) throw Missing();
@@ -131,6 +132,7 @@ public sealed partial class PortfolioService
             .SingleAsync(x => x.TenantId == book.TenantId && x.PortfolioId == book.Id, ct);
         if (entering)
         {
+            if (!await DataOwnerEnabled(book, ct)) throw Conflict("Data owner access changed.");
             await ScalpModel(book.TenantId, run.ModelId, run.ModelVersion, ct);
             if (!run.Simulation)
             {
@@ -235,6 +237,19 @@ public sealed partial class PortfolioService
         int previous, DateTimeOffset now, bool paused, CancellationToken ct)
     {
         if (batch.Count > 0 && !run.Simulation) db.Add(new ScalpTape(run.Id, state.TapeIndex++, Pack(batch)));
+        if (!run.Simulation && book.Market == "india" && !paused && !state.Interrupted && state.StopRequestedAt == null &&
+            state.Held?.Buy is { } option && state.Position is { } position)
+        {
+            for (var index = previous; index < state.Events.Count; index++)
+            {
+                var entry = state.Events[index];
+                if (entry.Kind != "entry" || entry.At != position.EntryTime || entry.SignalAt is not { } signalAt ||
+                    entry.Stop is not > 0 || now - entry.At > TimeSpan.FromSeconds(3)) continue;
+                var contract = option.Contract;
+                db.Add(new MarketEdge.Portfolios.Worker.Execution.LiveDecision(Guid.NewGuid(), run.Id, index, signalAt,
+                    entry.At, contract.Expiry, contract.Strike, contract.Right, contract.LotSize, entry.Stop.Value));
+            }
+        }
         await QueueScalpEvents(book, run, state, previous, now, ct);
         run.OpenTrade = state.Position != null;
         run.Points = state.Points;

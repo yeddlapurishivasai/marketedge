@@ -30,4 +30,4 @@ public sealed record ScalpEvent(DateTimeOffset At, string Kind, string Detail, s
     decimal? Price = null, decimal? Stop = null, decimal? Target = null, decimal? Points = null,
     decimal? Gross = null, decimal? Net = null, string? Message = null, decimal? Cash = null,
     DateTimeOffset? ObservedAt = null, string? Decision = null, bool? Reused = null, ScalpPremium? Premium = null,
-    string? NotReviewed = null);
+    string? NotReviewed = null, DateTimeOffset? SignalAt = null);

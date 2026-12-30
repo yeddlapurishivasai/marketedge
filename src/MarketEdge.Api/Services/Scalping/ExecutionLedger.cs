@@ -7,7 +7,24 @@ using MarketEdge.Api.Models;
 using MarketEdge.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("MarketEdge.Portfolios.Worker")]
+
 namespace MarketEdge.Portfolios.Worker.Execution;
+
+[Table("ScalpSelections", Schema = "portfolio"), PrimaryKey(nameof(TenantId), nameof(OwnerId), nameof(PortfolioId))]
+internal sealed class LiveSelection
+{
+    public Guid TenantId { get; init; }
+    public Guid OwnerId { get; init; }
+    public Guid PortfolioId { get; init; }
+    public Guid AccountId { get; set; }
+    public int Lots { get; set; }
+    [ConcurrencyCheck] public Guid Version { get; set; }
+}
+
+[Table("ScalpDecisions", Schema = "portfolio")]
+internal sealed record LiveDecision(Guid Id, Guid RunId, int Sequence, DateTimeOffset SignalAt,
+    DateTimeOffset EntryAt, DateOnly Expiry, decimal Strike, string Right, int LotSize, decimal NiftyStop);
 
 internal readonly record struct IndiaDay(Guid TenantId, Guid OwnerId, Guid PortfolioId, DateOnly SessionDate)
 {
@@ -39,6 +56,10 @@ internal sealed class Authorization
     public DateTimeOffset ApprovedAt { get; init; }
     public DateTimeOffset ExpiresAt { get; init; }
     public DateTimeOffset? RevokedAt { get; set; }
+    public Guid? SelectionVersion { get; init; }
+    public decimal? StopPercent { get; init; }
+    public decimal? TargetPercent { get; init; }
+    public decimal? LimitOffset { get; init; }
     internal IndiaDay Day => new(TenantId, OwnerId, PortfolioId, SessionDate);
 }
 
@@ -76,8 +97,8 @@ internal sealed class ExecutionOrder
     public Guid IntentId { get; init; }
     public required string Leg { get; init; }
     public string? BrokerOrderId { get; set; }
-    public int Units { get; init; }
-    public decimal LimitPrice { get; init; }
+    public int Units { get; set; }
+    public decimal LimitPrice { get; set; }
     public int Filled { get; set; }
     [Precision(19, 8)] public decimal? AveragePrice { get; set; }
     public string Status { get; set; } = "Submitting";
@@ -95,18 +116,18 @@ internal sealed class Protection
 {
     [Key, DatabaseGenerated(DatabaseGeneratedOption.None)] public Guid IntentId { get; init; }
     public long? TriggerId { get; set; }
-    public int Units { get; init; }
-    public decimal LastPrice { get; init; }
-    public decimal StopTrigger { get; init; }
-    public decimal StopLimit { get; init; }
-    public decimal TargetTrigger { get; init; }
-    public decimal TargetLimit { get; init; }
+    public int Units { get; set; }
+    public decimal LastPrice { get; set; }
+    public decimal StopTrigger { get; set; }
+    public decimal StopLimit { get; set; }
+    public decimal? TargetTrigger { get; set; }
+    public decimal? TargetLimit { get; set; }
     public string Status { get; set; } = "Submitting";
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? CancelRequestedAt { get; set; }
 }
 
-// A worker-only mapping of the DACPAC ledger. Session checks select identity
+// Shared mapping of the DACPAC ledger. Session checks select identity
 // metadata only: the market-data token is neither loaded nor an order credential.
 internal sealed class ExecutionLedger(DbContextOptions<ExecutionLedger> options) : DbContext(options)
 {
@@ -119,7 +140,17 @@ internal sealed class ExecutionLedger(DbContextOptions<ExecutionLedger> options)
         b.Entity<BrokerAccount>().ToTable("BrokerAccounts", "dbo");
         b.Entity<PortfolioExchangeSession>().ToTable("ExchangeSessions", "portfolio").Ignore(x => x.CandleClose)
             .HasKey(x => new { x.Market, x.Date });
+        b.Entity<MarketEdgeUser>().ToTable("MarketEdgeUsers", "dbo");
+        b.Entity<ScalpRun>();
+        b.Entity<PortfolioAutomation>().ToTable("Automation", "portfolio");
+        MapOrders(b);
+    }
+
+    internal static void MapOrders(ModelBuilder b)
+    {
         b.Entity<Authorization>();
+        b.Entity<LiveSelection>();
+        b.Entity<LiveDecision>();
         b.Entity<ExecutionIntent>().HasMany(x => x.Orders).WithOne().HasForeignKey(x => x.IntentId);
         b.Entity<ExecutionIntent>().HasOne(x => x.Protection).WithOne().HasForeignKey<Protection>(x => x.IntentId);
         b.Entity<ExecutionOrder>().HasMany(x => x.Fills).WithOne().HasForeignKey(x => x.OrderId);
@@ -130,9 +161,9 @@ internal sealed class ExecutionLedger(DbContextOptions<ExecutionLedger> options)
         a.TenantId == day.TenantId && a.OwnerId == day.OwnerId &&
         a.PortfolioId == day.PortfolioId && a.SessionDate == day.SessionDate);
 
-    internal Task<bool> OwnsAsync(IndiaDay day, bool entry, CancellationToken ct) =>
+    internal Task<bool> EligibleAsync(IndiaDay day, bool entry, CancellationToken ct) =>
         Set<PaperPortfolio>().AnyAsync(p => p.Id == day.PortfolioId && p.TenantId == day.TenantId &&
-            p.OwnerId == day.OwnerId && p.Market == "india" && p.Strategy == "intraday_options_scalping" &&
+            p.OwnerId != Guid.Empty && p.Market == "india" && p.Strategy == "intraday_options_scalping" &&
             (!entry || !p.Archived), ct);
 
     internal Task<bool> InSessionAsync(IndiaDay day, DateTimeOffset now, DateTimeOffset expires, CancellationToken ct) =>
@@ -151,8 +182,7 @@ internal sealed class ExecutionLedger(DbContextOptions<ExecutionLedger> options)
 internal sealed record BrokerRoute(IndiaDay Day, Guid AccountId, string Broker, string UserId,
     Guid SessionVersion, DateTimeOffset ExpiresAt);
 
-// Server-side commands only. No HTTP endpoint, browser token persistence or
-// opt-in from data account settings. Revocation does not require a valid login.
+// Revocation never requires a connected broker session.
 internal sealed class IndiaAuthorizations(ExecutionLedger db, AuthOptions auth, TimeProvider clock)
 {
     private IndiaDay Owner(ClaimsPrincipal caller, Guid portfolioId, DateOnly date)
@@ -165,14 +195,15 @@ internal sealed class IndiaAuthorizations(ExecutionLedger db, AuthOptions auth, 
     }
 
     public async Task<Guid> ApproveAsync(ClaimsPrincipal caller, Guid portfolioId, DateOnly date,
-        Guid accountId, ApprovalTerms terms, CancellationToken ct)
+        Guid accountId, ApprovalTerms terms, CancellationToken ct, LiveSelection? selection = null,
+        decimal? stopPercent = null, decimal? limitOffset = null, decimal? targetPercent = null)
     {
         var day = Owner(caller, portfolioId, date);
         var now = clock.GetUtcNow();
         if (IndiaDay.Date(now) != date || terms.ExpiresAt <= now || terms.Lots <= 0 || terms.MaxEntries <= 0 ||
             terms.MaxDebit <= 0 || terms.MaxDailyLoss <= 0 || terms.SessionVersion == Guid.Empty ||
             string.IsNullOrWhiteSpace(terms.PolicyVersion) || terms.PolicyVersion.Length > 80 ||
-            !await db.OwnsAsync(day, true, ct) || !await db.InSessionAsync(day, now, terms.ExpiresAt, ct))
+            !await db.EligibleAsync(day, true, ct) || !await db.InSessionAsync(day, now, terms.ExpiresAt, ct))
             throw new PortfolioError(409, "Invalid India execution day or terms.");
         var route = await db.ConnectedAsync(day, accountId, now, ct);
         if (route is null || string.IsNullOrWhiteSpace(route.UserId) || route.SessionVersion != terms.SessionVersion ||
@@ -184,7 +215,8 @@ internal sealed class IndiaAuthorizations(ExecutionLedger db, AuthOptions auth, 
             AccountId = accountId, Broker = route.Broker, BrokerUserId = route.UserId,
             SessionVersion = route.SessionVersion, Lots = terms.Lots, MaxEntries = terms.MaxEntries,
             MaxDebit = terms.MaxDebit, MaxDailyLoss = terms.MaxDailyLoss, PolicyVersion = terms.PolicyVersion,
-            ApprovedAt = now, ExpiresAt = terms.ExpiresAt
+            ApprovedAt = now, ExpiresAt = terms.ExpiresAt, SelectionVersion = selection?.Version,
+            StopPercent = stopPercent, LimitOffset = limitOffset, TargetPercent = targetPercent
         };
         db.Add(approval);
         await db.SaveChangesAsync(ct);
@@ -195,7 +227,6 @@ internal sealed class IndiaAuthorizations(ExecutionLedger db, AuthOptions auth, 
         Guid accountId, Guid version, CancellationToken ct)
     {
         var day = Owner(caller, portfolioId, date);
-        if (!await db.OwnsAsync(day, false, ct)) throw new PortfolioError(404, "Authorization not found.");
         var approval = await db.Approved(day).SingleOrDefaultAsync(a =>
             a.AccountId == accountId && a.Version == version && a.RevokedAt == null, ct)
             ?? throw new PortfolioError(404, "Authorization not found.");

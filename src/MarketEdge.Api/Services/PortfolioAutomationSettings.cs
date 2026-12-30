@@ -58,7 +58,7 @@ public sealed partial class PortfolioService
 
     public async Task<AutomationView> AutomationAsync(PortfolioActor owner, Guid id, CancellationToken ct)
     {
-        var row = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(p => p.Id == id && !p.Archived, ct)
+        var row = await Readable(owner).AsNoTracking().SingleOrDefaultAsync(p => p.Id == id && !p.Archived, ct)
             ?? throw Missing();
         var a = await AutomationRowAsync(row, ct) ?? Defaults(row);
         var now = clock.GetUtcNow();
@@ -79,7 +79,7 @@ public sealed partial class PortfolioService
         var destinations = await db.Set<PortfolioSubscription>().Where(s => s.PortfolioId == id)
             .Select(s => s.DestinationId).ToArrayAsync(ct);
         var online = await db.Set<PortfolioHeartbeat>().AnyAsync(h => h.Id == 1 && h.At >= now.AddMinutes(-2), ct);
-        var settings = new AutomationSettings(a.Version, a.AccountId, a.ModelId, a.BudgetMicroUsd / 1_000_000m,
+        var settings = new AutomationSettings(a.Version, row.OwnerId == owner.PrincipalId ? a.AccountId : null, a.ModelId, a.BudgetMicroUsd / 1_000_000m,
             a.AutoStart, a.NightlyEnabled, a.NightlyTime.ToString("HH:mm", CultureInfo.InvariantCulture), destinations);
         var jobs = db.Set<PortfolioWorkerJob>().AsNoTracking().Where(j => j.PortfolioId == id);
         Task<AutomationOutcome?> Last(string kind) => jobs.Where(j => j.Kind == kind)
@@ -132,6 +132,11 @@ public sealed partial class PortfolioService
     {
         var id = row.Id;
         var a = await AutomationRowAsync(row, ct) ?? Defaults(row);
+        if (owner.PrincipalId != row.OwnerId)
+        {
+            if (request.AccountId.HasValue) throw new PortfolioError(403, "Only the data owner may choose a read account.");
+            request = request with { AccountId = a.AccountId };
+        }
         if (a.Version != request.Version) throw Conflict("Settings changed. Refresh before saving.");
         if (request.BudgetUsd <= 0 || request.BudgetUsd > int.MaxValue / 1_000_000m ||
             decimal.Round(request.BudgetUsd, 6) != request.BudgetUsd)

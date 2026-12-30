@@ -146,7 +146,7 @@ export default function RegimePage() {
           <button className="btn btn-outline btn-sm" onClick={load}>
             <RefreshCw size={14} /> Reload
           </button>
-          <button className="btn btn-primary btn-sm" disabled={busy} onClick={refresh}>
+          <button data-admin className="btn btn-primary btn-sm" disabled={busy} onClick={refresh}>
             {busy ? <Loader2 size={14} className="spin-icon" /> : <PlayCircle size={14} />}
             &nbsp;Refresh data
           </button>
@@ -254,7 +254,7 @@ export default function RegimePage() {
               <button
                 type="button"
                 className={`btn btn-sm ${schedule.enabled ? 'btn-primary' : 'btn-outline'}`}
-                onClick={toggleSchedule}
+                data-admin onClick={toggleSchedule}
               >
                 {schedule.enabled ? 'Enabled' : 'Disabled'}
               </button>

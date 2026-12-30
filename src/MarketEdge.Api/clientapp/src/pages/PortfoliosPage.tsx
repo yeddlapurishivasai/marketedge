@@ -16,6 +16,9 @@ import { PortfolioAutomation } from './PortfolioAutomation';
 import { PortfolioBoard, PortfolioRuns, WorkerStatus } from './PortfolioRuns';
 import { ScalpingWorkbench } from './ScalpingWorkbench';
 import { usePortfolioMonitor } from './usePortfolioMonitor';
+import { useAuth } from '../auth/AuthProvider';
+import { PortfolioNightlyRuns } from './PortfolioNightlyRuns';
+import { PortfolioExecution } from './PortfolioExecution';
 import './PortfoliosPage.css';
 import './PortfolioOperations.css';
 
@@ -141,7 +144,7 @@ function PortfolioToolbar({ market, list, selected }: { market: Market; list: Re
       <button className="btn btn-ghost btn-sm" type="button" onClick={list.refresh}>Retry</button>
     </div>}
     {list.data && !list.data.workerOnline && <p className="run-offline" role="alert">
-      Worker offline. Schedules and price checks are not reporting. You can still stop a run.
+      Worker offline. Schedules and price checks are not reporting.{!list.data.readOnly && ' You can still stop a run.'}
     </p>}
   </section>;
 }
@@ -153,7 +156,7 @@ function Balances({ portfolio, adjustingCash, disabled, open }: {
   return <PortfolioMetrics portfolio={portfolio} capital={<div>
       <dt>{adjustingCash ? 'Total contributed' : 'Initial capital'}</dt>
       <dd className="portfolio-capital-value">{moneyFormatter(portfolio.currency)(adjustingCash ? portfolio.contributedCapital : portfolio.initialCapital)}
-        {!portfolio.archived && <button type="button" className="btn btn-ghost portfolio-capital-icon" aria-label={capitalAction}
+        {!portfolio.archived && <button data-admin type="button" className="btn btn-ghost portfolio-capital-icon" aria-label={capitalAction}
           title={capitalAction} aria-haspopup="dialog" disabled={disabled} onClick={open}>
           {adjustingCash ? <ArrowLeftRight size={15} aria-hidden="true" /> : <Pencil size={15} aria-hidden="true" />}
         </button>}
@@ -335,10 +338,11 @@ const portfolioTabs = [
 ] as const;
 const scalpingTabs = [
   { id: 'positions', label: 'Daily session', icon: Sun },
+  { id: 'execution', label: 'Execution', icon: ArrowLeftRight },
   { id: 'simulation', label: 'Simulation', icon: Play },
   ...sharedTabs,
 ] as const;
-type Tabs = typeof portfolioTabs | typeof scalpingTabs;
+type Tabs = ReadonlyArray<(typeof portfolioTabs | typeof scalpingTabs)[number]>;
 type PortfolioTab = Tabs[number]['id'];
 type Confirmation = {
   title: string; detail: string; label: string; danger?: boolean;
@@ -385,7 +389,9 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
   const run = list.data?.portfolios.find(p => p.id === id);
   const [search, setSearch] = useSearchParams();
   const scalping = query.data?.portfolio.strategy === 'intraday_options_scalping';
-  const tabs = scalping ? scalpingTabs : portfolioTabs;
+  const { canManage, enabled } = useAuth();
+  const tabs = (scalping ? scalpingTabs : portfolioTabs).filter(t =>
+    (canManage || t.id !== 'settings') && (t.id !== 'execution' || enabled && query.data?.portfolio.market === 'india'));
   const tab = tabs.find(item => item.id === search.get('tab'))?.id ?? 'positions';
   const [editingCapital, setEditingCapital] = useState(false);
   const [closingPaper, setClosingPaper] = useState<PortfolioPosition | null>(null);
@@ -493,7 +499,7 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
           if (selected === 'positions') next.delete('tab'); else next.set('tab', selected);
           return next;
         }, { replace: true, preventScrollReset: true })}>
-      {scalping && market ? <ScalpingWorkbench id={id} market={market} portfolio={portfolio} row={run} tab={tab}
+      {tab === 'execution' ? <PortfolioExecution id={id} /> : scalping && isPortfolioMarket(portfolio.market) ? <ScalpingWorkbench id={id} market={portfolio.market} portfolio={portfolio} row={run} tab={tab} readOnly={!canManage}
         disabled={disabled} refreshVersion={query.version} refresh={list.refresh} archive={archive}
         editCapital={() => { setError(''); setEditingCapital(true); }} /> : <>
       {tab === 'positions' && <Balances portfolio={portfolio} adjustingCash={hasOpenPositions}
@@ -503,7 +509,7 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
         For {detail.watchlistPlan.targetSession ?? 'the next trading day'} · Published {displayTime(detail.watchlistPlan.publishedAt)}
       </p>}
       {tab !== 'settings' && tab !== 'simulation' && <PortfolioHistory view={tab}
-        detail={detail}
+        detail={detail} readOnly={!canManage}
         disabled={disabled}
         onRemoveWatchItem={item => { setError(''); setConfirmation({
           title: `Remove ${item.ticker} from the watchlist?`, detail: 'This removes the setup from the current watchlist. Existing positions are not affected.',
@@ -529,7 +535,10 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
           label: 'Cancel close request', write: () => cancelPortfolioCommand(id, command.id), success: 'Close request cancelled.',
         }); }}
       />}
-      {tab === 'settings' && <div className="portfolio-settings-layout">
+      {!canManage && tab === 'activity' && portfolio.strategy === 'long_swing' &&
+        <PortfolioNightlyRuns readOnly id={id} name={portfolio.name} latest={run?.review} stage={run?.reviewStage}
+          online={list.data?.workerOnline} refresh={list.refresh} />}
+      {canManage && tab === 'settings' && <div className="portfolio-settings-layout">
         {portfolio.archived ? <section className="card portfolio-panel portfolio-settings-archived">
           <h2>Archived portfolio</h2>
           <p className="portfolio-muted">This portfolio is read-only. Its history remains available in the other tabs.</p>
@@ -537,7 +546,7 @@ function PortfolioWorkspace({ id, market, list }: { id: string; market?: Market;
           <p className="portfolio-instructions">{portfolio.instructions || 'No watchlist preferences saved.'}</p>
         </section> : <>
           {market && portfolio.strategy === 'long_swing' &&
-            <PortfolioAutomation key={id} id={id} market={market} disabled={disabled}
+            <PortfolioAutomation key={id} id={id} market={market} disabled={disabled} canSelectData={portfolio.canSelectData}
               run={run} online={list.data?.workerOnline} refresh={list.refresh} />}
           <details className="portfolio-ops-section">
           <summary>Portfolio details, risk and preferences</summary>

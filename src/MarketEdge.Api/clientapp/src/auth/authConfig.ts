@@ -9,23 +9,14 @@ export interface ApiAuthConfig {
   scopes: string[];
 }
 
-const DISABLED: ApiAuthConfig = { enabled: false, clientId: null, authority: null, scopes: [] };
-
-/**
- * Fetches auth configuration from the API. The API is the single source of truth,
- * so switching Entra tenants only requires updating the API config (no rebuild).
- * Any failure falls back to "disabled" so the app still loads.
- */
 export async function fetchAuthConfig(): Promise<ApiAuthConfig> {
-  try {
-    const res = await fetch('/api/auth/config');
-    if (!res.ok) return DISABLED;
-    const cfg = (await res.json()) as ApiAuthConfig;
-    if (!cfg.enabled || !cfg.clientId || !cfg.authority) return DISABLED;
-    return cfg;
-  } catch {
-    return DISABLED;
+  const res = await fetch('/api/auth/config', { cache: 'no-store' });
+  if (!res.ok) throw new Error('Sign-in configuration unavailable.');
+  const cfg: ApiAuthConfig = await res.json();
+  if (cfg.enabled !== false && (cfg.enabled !== true || !cfg.clientId || !cfg.authority || !cfg.scopes?.length)) {
+    throw new Error('Invalid sign-in configuration.');
   }
+  return cfg;
 }
 
 /** Builds an MSAL configuration from the API-provided auth config. */

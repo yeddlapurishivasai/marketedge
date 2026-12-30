@@ -12,10 +12,10 @@ export interface BrokerAccount {
   expiresAt: string | null;
   isDataDefault: boolean;
 }
-export interface BrokerList { accounts: BrokerAccount[]; kiteRedirectUrl: string | null }
+export interface BrokerList { accounts: BrokerAccount[]; kiteRedirectUrl: string | null; sahiOrderAccountId: string | null }
 interface Setup { broker: Broker; label: string; keyId: string; secret: string; usesTotp: boolean }
 
-async function request(path: string, method: string, body?: Setup | { code?: string }, signal?: AbortSignal) {
+async function request(path: string, method: string, body?: Setup | { code?: string; allowOrders?: boolean }, signal?: AbortSignal) {
   const response = await authFetch(`/api/india/brokers${path}`, {
     method, signal, cache: 'no-store', redirect: 'error',
     ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
@@ -37,8 +37,10 @@ export const disconnect = (id: string) => request(`/${id}/session`, 'DELETE');
 export const removeAccount = (id: string) => request(`/${id}`, 'DELETE');
 export const setDataDefault = (id: string) => request(`/${id}/data-default`, 'PUT');
 
-export async function login(account: BrokerAccount, code?: string) {
-  const result = await (await request(`/${account.id}/login`, 'POST', { code })).json();
+export async function login(account: BrokerAccount, code?: string, allowOrders = false) {
+  const result = await (await request(`/${account.id}/login`, 'POST', {
+    code, ...(account.broker === 'sahi' && allowOrders && { allowOrders: true }),
+  })).json();
   if (account.broker === 'sahi' && result.connected === true) return;
   if (account.broker === 'zerodha' && typeof result.loginUrl === 'string') {
     const url = new URL(result.loginUrl);

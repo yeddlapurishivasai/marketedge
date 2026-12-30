@@ -4,6 +4,7 @@ import type { Market } from './api';
 export type PortfolioId = string | number;
 
 export interface PortfolioSummary {
+  canSelectData: boolean;
   id: PortfolioId;
   name: string;
   market: string;
@@ -148,6 +149,33 @@ function jsonBody(method: 'POST' | 'PUT', data: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
 }
 
+export interface ExecutionSelection { accountId: string; lots: number; version: string }
+export interface ExecutionView {
+  sessionDate: string;
+  selection: ExecutionSelection | null;
+  approval: { version: string; expiresAt: string; revokedAt: string | null } | null;
+  blocker: string | null;
+  maxLots: number;
+  stopPercent: number;
+  targetPercent: number | null;
+  limitOffset: number;
+  history: {
+    broker: string; accountId: string; symbol: string; signalAt: string; state: string; active: boolean; units: number;
+    orders: { leg: string; filled: number; status: string; averagePrice: number | null; cancelRequestedAt: string | null }[];
+    stop: { status: string; units: number; stopTrigger: number; stopLimit: number; targetTrigger: number | null } | null;
+  }[];
+}
+
+export async function fetchExecution(id: string, signal: AbortSignal): Promise<ExecutionView> {
+  return (await request(`${portfolioPath(id)}/execution`, { signal, cache: 'no-store' })).json();
+}
+
+export const selectExecution = (id: string, accountId: string, lots: number, version?: string) =>
+  request(`${portfolioPath(id)}/execution`, jsonBody('PUT', { accountId, lots, version }));
+
+export const setLive = (id: string, action: 'start' | 'stop', version: string, targetPercent?: number) =>
+  request(`${portfolioPath(id)}/execution/${action}`, jsonBody('POST', { version, targetPercent }));
+
 export async function fetchPortfolios(signal?: AbortSignal): Promise<PortfolioSummary[]> {
   return (await request(BASE, { signal })).json();
 }
@@ -195,6 +223,7 @@ export interface MonitorRow {
   todayPoints?: number | null;
 }
 export interface PortfolioMonitor {
+  readOnly: boolean;
   asOf: string;
   workerOnline: boolean;
   marketOpen: boolean;

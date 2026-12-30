@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
+using MarketEdge.Portfolios.Worker.Execution;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace MarketEdge.Api.Services;
 
 public sealed record BrokerSetup(string Broker, string Label, string KeyId, string Secret, bool UsesTotp);
-public sealed record BrokerLogin(string? Code);
+public sealed record BrokerLogin(string? Code, bool AllowOrders = false);
 public sealed record BrokerAccountView(Guid Id, string Broker, string Label, string? MaskedId, bool UsesTotp,
     string Status, DateTimeOffset? LoginAt, DateTimeOffset? ExpiresAt, bool IsDataDefault);
 
@@ -23,14 +24,26 @@ internal sealed record BrokerKeys(string KeyId, string Secret)
             throw new PortfolioError(400, "Enter the matching Sahi API secret starting with sahi_sk_, not an authenticator setup key.");
     }
 }
-internal sealed record SessionToken(string KeyId, string Token);
-internal sealed record VerifiedLogin(string UserId, string Token, DateTimeOffset ExpiresAt);
+internal sealed record SessionToken(string KeyId, string Token, bool SahiOrders = false);
+internal sealed record VerifiedLogin(string UserId, string Token, DateTimeOffset ExpiresAt, bool SahiOrders = false);
 internal sealed record KiteChallenge(Guid TenantId, Guid OwnerId, Guid AccountId, Guid Version, string State, DateTimeOffset Until);
 
 public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvider protection, TimeProvider clock)
 {
     private IQueryable<BrokerAccount> Owned(PortfolioActor owner) => db.BrokerAccounts.Where(a =>
         a.TenantId == owner.TenantId && a.OwnerId == owner.PrincipalId && a.Market == "india");
+
+    internal Task<string?> MemberRoleAsync(Authentication.MarketEdgeAccess access, Guid tenant, Guid id, CancellationToken ct) =>
+        access.RoleAsync(db, tenant, id, ct);
+
+    private async Task EnsureIdleAsync(Guid id, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        if (await db.Set<Authorization>().AnyAsync(a => a.AccountId == id &&
+            (a.SelectionVersion != null && a.RevokedAt == null && a.ExpiresAt > now ||
+             db.Set<ExecutionIntent>().Any(i => i.AuthorizationId == a.Id && i.Active)), ct))
+            throw new PortfolioError(409, "Stop Live and resolve outstanding orders before changing this account.");
+    }
 
     private IDataProtector Protector(BrokerAccount a, string purpose) => protection.CreateProtector(
         $"MarketEdge.Broker.v1:{a.TenantId:D}:{a.OwnerId:D}:{a.Market}:{a.Broker}:{a.Id:D}:{purpose}");
@@ -81,6 +94,7 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
             TenantId = owner.TenantId, OwnerId = owner.PrincipalId, Broker = setup.Broker, Label = setup.Label.Trim()
         };
         if (a.Broker != setup.Broker) throw new PortfolioError(400, "Add a separate account for another broker.");
+        if (id.HasValue) await EnsureIdleAsync(a.Id, ct);
         if (!id.HasValue) db.Add(a);
         a.Label = setup.Label.Trim();
         a.UsesTotp = setup.UsesTotp;
@@ -100,10 +114,12 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
         var previous = await Owned(owner).SingleOrDefaultAsync(a => a.IsDataDefault, ct);
         if (previous is not null && previous.Id != id)
         {
+            await EnsureIdleAsync(previous.Id, ct);
             previous.IsDataDefault = false;
             previous.Version = Guid.NewGuid();
             await SaveAsync(ct);
         }
+        await EnsureIdleAsync(next.Id, ct);
         next.IsDataDefault = true;
         next.Version = Guid.NewGuid();
         await SaveAsync(ct);
@@ -113,7 +129,20 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
     public async Task DisconnectAsync(PortfolioActor owner, Guid id, bool remove, CancellationToken ct)
     {
         var a = await GetAsync(owner, id, ct);
-        if (remove) db.Remove(a);
+        await EnsureIdleAsync(id, ct);
+        if (remove)
+        {
+            db.RemoveRange(await db.Set<LiveSelection>().Where(s => s.AccountId == id).ToArrayAsync(ct));
+            if (await db.Set<Authorization>().AnyAsync(x => x.AccountId == id, ct))
+            {
+                // Keep the identity referenced by the execution audit, never the login material.
+                Clear(a, "setup-required");
+                a.ProtectedCredentials = null;
+                a.LoginAt = a.ExpiresAt = null;
+                a.IsDataDefault = false;
+            }
+            else db.Remove(a);
+        }
         else Clear(a, a.ProtectedCredentials is null ? "setup-required" : "disconnected");
         await SaveAsync(ct);
     }
@@ -139,7 +168,7 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
             !await accounts.AnyAsync(b => b.IsDataDefault || b.Broker == "zerodha" && b.BrokerUserId != null, ct))
             a.IsDataDefault = true;
         a.BrokerUserId = login.UserId;
-        var token = new SessionToken(a.Broker == "zerodha" ? Keys(a).KeyId : "", login.Token);
+        var token = new SessionToken(a.Broker == "zerodha" ? Keys(a).KeyId : "", login.Token, login.SahiOrders);
         a.ProtectedToken = Protector(a, "session").Protect(JsonSerializer.Serialize(token));
         a.Status = "connected";
         a.LoginAt = now;
@@ -148,7 +177,7 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
     }
 
     internal async Task<(BrokerAccount Account, string Key, string Token)> DataAsync(PortfolioActor owner, CancellationToken ct,
-        Guid? accountId = null)
+        Guid? accountId = null, bool requireSahiOrders = false)
     {
         var a = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(b =>
             accountId.HasValue ? b.Id == accountId : b.IsDataDefault, ct);
@@ -158,6 +187,8 @@ public sealed class BrokerSessions(MarketEdgeDbContext db, IDataProtectionProvid
         {
             var session = JsonSerializer.Deserialize<SessionToken>(Protector(a, "session").Unprotect(a.ProtectedToken!))
                 ?? throw new CryptographicException("Broker session is unreadable.");
+            if (requireSahiOrders && (a.Broker != "sahi" || !accountId.HasValue || !session.SahiOrders))
+                throw new PortfolioError(403, "Log in to this Sahi account with order access before starting live execution.");
             return (a, session.KeyId, session.Token);
         }
         catch (Exception e) when (e is CryptographicException or JsonException)

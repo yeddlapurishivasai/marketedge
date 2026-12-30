@@ -37,9 +37,11 @@ public class AuthController : ControllerBase
             ?? User.FindFirstValue(ClaimTypes.Name)
             ?? User.FindFirstValue("preferred_username");
 
-        var roles = User.FindAll("roles").Select(c => c.Value).ToArray();
-        var scopes = (User.FindFirstValue("scp") ?? string.Empty)
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var roles = User.Claims.Where(c => c.Type is "roles" or "role" || c.Type == ClaimTypes.Role)
+            .Select(c => c.Value).ToArray();
+        var scopes = User.Claims.Where(c => c.Type is "scp" or "http://schemas.microsoft.com/identity/claims/scope")
+            .SelectMany(c => c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToArray();
+        var applicationRole = (HttpContext.Items[typeof(Services.PortfolioActor)] as Services.PortfolioActor?)?.ApplicationRole;
 
         var isApplication = string.Equals(User.FindFirstValue("idtyp"), "app", StringComparison.OrdinalIgnoreCase)
             || (scopes.Length == 0 && roles.Length > 0);
@@ -49,6 +51,8 @@ public class AuthController : ControllerBase
             authenticated = true,
             name,
             clientType = isApplication ? "application" : "user",
+            applicationRole,
+            canManage = applicationRole == "Admin",
             roles,
             scopes
         });

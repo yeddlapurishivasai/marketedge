@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace MarketEdge.Api.Services;
 
 public sealed record PortfolioMonitor(DateTimeOffset AsOf, bool WorkerOnline, bool MarketOpen,
-    PortfolioMonitorRow[] Portfolios);
+    PortfolioMonitorRow[] Portfolios, bool ReadOnly = false);
 
 public sealed record NightlyRun(AutomationOutcome Job, string? Model, string? Stage, ReviewDelivery? Telegram);
 public sealed record NightlyRunPage(NightlyRun[] Runs, string? NextBefore);
@@ -40,7 +40,7 @@ public sealed partial class PortfolioService
     public async Task<NightlyRunPage> NightlyRunsAsync(PortfolioActor owner, Guid id, string? before, CancellationToken ct)
     {
         const int pageSize = 10;
-        var book = await Owned(owner).AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, ct) ?? throw Missing();
+        var book = await Readable(owner).AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, ct) ?? throw Missing();
         RequireLegacyMonitorStrategy(book);
         var jobs = db.Set<PortfolioWorkerJob>().AsNoTracking().Where(j => j.PortfolioId == id && j.Kind == "review");
         if (before != null)
@@ -62,8 +62,9 @@ public sealed partial class PortfolioService
         var page = rows.Take(pageSize).ToArray();
         var deliveries = await ReviewDeliveriesAsync(id, page.Where(j => j.Status == "completed").Select(j => j.Id).ToArray(), ct);
         return new(page.Select(j => new NightlyRun(
-            new(j.Id, j.Status, j.At, j.Detail, j.Session, j.Reserved, j.Attempt), j.Model,
-            ReviewStage(j.Status, j.Reserved, j.InputTokens), deliveries.GetValueOrDefault(j.Id))).ToArray(),
+            new(j.Id, j.Status, j.At, owner.Viewer ? null : j.Detail, j.Session, !owner.Viewer && j.Reserved, j.Attempt),
+            owner.Viewer ? null : j.Model, ReviewStage(j.Status, j.Reserved, j.InputTokens),
+            owner.Viewer ? null : deliveries.GetValueOrDefault(j.Id))).ToArray(),
             rows.Count > pageSize ? FormattableString.Invariant($"{page[^1].Session:yyyy-MM-dd}:{page[^1].Attempt}") : null);
     }
 
@@ -79,7 +80,7 @@ public sealed partial class PortfolioService
         var yahoo = config?.GetValue<bool>("Portfolios:AllowYahooFills") == true;
         var date = ExchangeDay(market, now);
         var jobs = db.Set<PortfolioWorkerJob>().AsNoTracking();
-        var rows = await (from p in Owned(owner).AsNoTracking()
+        var rows = await (from p in Readable(owner).AsNoTracking()
             where p.Market == market && !p.Archived
             join settings in db.Set<PortfolioAutomation>() on new { p.TenantId, PortfolioId = p.Id }
                 equals new { settings.TenantId, settings.PortfolioId } into configured
@@ -116,10 +117,11 @@ public sealed partial class PortfolioService
                 started, today && started == null, r.Strategy == ScalpSession.Strategy
                     ? scalp?.Status == "running" ? now.AddTicks(TimeSpan.TicksPerMinute - now.Ticks % TimeSpan.TicksPerMinute) : null
                     : started == null ? null : CurrentWindow(open!, now).AddMinutes(5),
-                r.Daily, r.Model, a?.NightlyEnabled == true, a?.NightlyTime.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
-                r.Review is { } j ? new(j.Id, j.Status, j.At, j.Detail, j.Session, j.BudgetMicroUsd != null, j.Attempt) : null,
+                owner.Viewer && r.Daily != null ? r.Daily with { Detail = null } : r.Daily, owner.Viewer ? null : r.Model,
+                a?.NightlyEnabled == true, owner.Viewer ? null : a?.NightlyTime.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
+                r.Review is { } j ? new(j.Id, j.Status, j.At, owner.Viewer ? null : j.Detail, j.Session, !owner.Viewer && j.BudgetMicroUsd != null, j.Attempt) : null,
                 r.Review is { } review ? ReviewStage(review.Status, review.BudgetMicroUsd.HasValue, review.InputTokens) : null,
                 r.Review?.Status == "stopped" && r.Review.Session == target, scalpStatus, scalp?.Points);
-        }).ToArray());
+        }).ToArray(), owner.Viewer);
     }
 }

@@ -15,7 +15,8 @@ import './ScalpingWorkbench.css';
 
 const inr = moneyFormatter('INR');
 
-export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, refreshVersion, refresh, archive, editCapital }: {
+export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, refreshVersion, refresh, archive, editCapital, readOnly }: {
+  readOnly?: boolean;
   id: string; market: Market; portfolio: PortfolioSummary; row?: MonitorRow; tab: string; disabled: boolean; refreshVersion: number;
   refresh: () => void; archive: () => void; editCapital: () => void;
 }) {
@@ -29,7 +30,7 @@ export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, r
   const read = useCallback((signal: AbortSignal) => fetchScalping(id, signal), [id]);
   const dashboard = useScalpRead(read, tab === 'positions' ? 3000 : 15000, refreshVersion, busy);
   const data = dashboard.data;
-  const needsCatalog = !archived && (tab === 'settings' || tab === 'simulation');
+  const needsCatalog = !readOnly && !archived && (tab === 'settings' || tab === 'simulation');
   const catalog = useScalpRead(fetchPortfolioCatalog, 30000, refreshVersion, !needsCatalog);
   const locked = disabled || busy || archived || !!dashboard.error;
   const settings = data?.settings;
@@ -88,11 +89,11 @@ export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, r
       <section className="scalp-panel">
         <div className="scalp-row">
           <span className={`run-state ${!data.online || dashboard.error ? 'is-failed' : data.running ? 'is-running' : ''}`} role="status">
-            {archived ? 'Archived' : dashboard.error ? 'Status unavailable' : !settings ? 'Not configured'
+            {archived ? 'Archived' : dashboard.error ? 'Status unavailable' : !settings && !readOnly ? 'Not configured'
               : !data.online ? 'Scalping worker offline' : stopped ? 'Stopped' : stopping ? 'Stopping…' : restarting ? 'Restarting…'
                 : data.running ? 'Monitoring' : row?.scalpingStatus ?? 'Not running'}
           </span>
-          {!archived && !stopping && (settings ? <div className="scalp-facts">
+          {!readOnly && !archived && !stopping && (settings ? <div className="scalp-facts">
             {stopped && <button type="button" className="run-command" disabled={locked || !data.online || !!restartBlocker}
               onClick={() => void write('restart')}>
               <Play size={14} />Restart session
@@ -132,8 +133,8 @@ export function ScalpingWorkbench({ id, market, portfolio, row, tab, disabled, r
       <RunHistory market={market} id={id} rows={data.history} refreshVersion={refreshVersion} />
       <PortfolioDailyLedger portfolio={portfolio} />
     </>}
-    {data && tab === 'settings' && (archived ? <p>Archived portfolio · read only</p> : <>
-      {catalog.data && <ScalpSettingsForm key={draft} saved={data.settings} catalog={catalog.data} market={market}
+    {!readOnly && data && tab === 'settings' && (archived ? <p>Archived portfolio · read only</p> : <>
+      {catalog.data && <ScalpSettingsForm key={draft} saved={data.settings} catalog={catalog.data} market={market} canSelectData={portfolio.canSelectData}
         refreshVersion={refreshVersion} disabled={locked || !!catalog.error} onSave={next => void write(next)}
         reset={() => { setDraft(n => n + 1); setNotice(''); setError(''); }} />}
       <section className="scalp-panel">

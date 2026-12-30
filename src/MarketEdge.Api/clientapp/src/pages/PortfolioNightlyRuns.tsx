@@ -18,7 +18,8 @@ function deliveryText(delivery: NightlyRun['telegram']) {
   return `Telegram: ${sent}/${total} parts sent${pending ? ` · ${pending} pending` : ''}${missing ? ` · ${missing} unconfirmed` : ''}`;
 }
 
-export function PortfolioNightlyRuns({ id, name, latest, stage, online, refresh }: {
+export function PortfolioNightlyRuns({ id, name, latest, stage, online, refresh, readOnly }: {
+  readOnly?: boolean;
   id: string; name: string; latest?: AutomationOutcome | null; stage?: string | null;
   online?: boolean; refresh: () => void;
 }) {
@@ -90,7 +91,7 @@ export function PortfolioNightlyRuns({ id, name, latest, stage, online, refresh 
             {model && <span> · {model}</span>}
             {info && <p>{info}</p>}
           </div>
-          {live && <StopReviewButton id={id} name={name} jobId={job.id}
+          {live && !readOnly && <StopReviewButton id={id} name={name} jobId={job.id}
             refresh={() => { refresh(); setReload(n => n + 1); }} />}
         </li>;
       })}

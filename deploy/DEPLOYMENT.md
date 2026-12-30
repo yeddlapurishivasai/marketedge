@@ -19,6 +19,64 @@ most of them with **no arguments**. Override any parameter to target a different
 | Python worker App Service | `market-edge-dr-worker-01` |
 | Portfolio worker App Service | `market-edge-dr-portfolio-worker-01` |
 
+## MarketEdge access and live execution
+
+Back up SQL and the key ring, stop producers, and review the full DACPAC
+report and script. A scalping-only package omits membership tables. Preserve
+unrelated objects, indexes and constraints, ignore column order and disallow
+table recreation/data loss. Review the new tables, filtered approval index
+and changes allowing a single stop without a target on `ScalpProtection`.
+Existing approvals without a selection version are not live permissions.
+
+Configure **both** the API and portfolio worker with `AzureAd__TenantId` and
+`MarketEdge__RootAdminObjectId` (GUIDs). Enable `AzureAd__Enabled=true` on the
+API and follow [access setup](../docs/authentication.md#marketedge-access)
+for manual grants by Entra object ID. The API no longer needs Microsoft Graph
+`User.Read.All` for managing users. After upgrading, review any prior grant
+before removing it if no other feature uses it. Verify the paper owner
+is an active Admin. Grant the API SELECT/INSERT/UPDATE on `dbo.MarketEdgeUsers`,
+INSERT on `dbo.MarketEdgeAccessChanges`, and the worker SELECT on users.
+The API needs SELECT on the execution ledger, CRUD on `portfolio.ScalpSelections`
+and INSERT/UPDATE on `portfolio.ScalpAuthorizations`. The worker needs
+INSERT/SELECT on `portfolio.ScalpDecisions` for the daily checkpoint.
+
+Release with live trading **off**. Verify shared paper access and isolation.
+Do not enable a broker without approval for multi-user order routing, exchange
+and feed entitlements, static egress registration, account permissions,
+tested limits, stop placement/readback, manual-close procedures and monitored
+recovery. Enable each broker independently:
+
+- Production hosts require `Portfolios__Enabled` and `Portfolios__ScalpingEnabled`,
+  the same key ring and matching `Portfolios__Live__` settings. Set explicit
+  `PolicyVersion`, `MaxLots`, `MaxUnits` (within exchange freeze limits),
+  `MaxEntries`, `MaxDebit` (INR), `MaxDailyLoss` (INR), `StopPercent`,
+  `LimitOffset` (INR) and `EmergencyDiscountPercent`. Never infer stop amounts
+  from the index. Change the policy version whenever changing policy.
+- Maintain verified `portfolio.ExchangeSessions` rows and the scalping calendar.
+  Ensure the worker can read selections, approvals and decisions and read/write
+  the intents, orders, fills and protection ledger. Do not give the worker
+  access to grant live permission.
+- Zerodha requires `Portfolios__Live__ZerodhaVerified=true`. This enables
+  verification of the single-leg GTT path only, not Sahi.
+- For Sahi, deploy the DACPAC with nullable `ScalpAuthorizations.TargetPercent`.
+  Set `Portfolios__Live__SahiAccountId` to the explicitly approved linked
+  `BrokerAccounts.Id` GUID, not the broker's user ID. Sahi requires
+  [one registered static IP per account](https://www.sahi.com/faq/trade-api/can-i-share-a-static-ip-with-family-colleagues-or-another-account).
+  This deployment supports one Sahi trading account on its dedicated egress;
+  other links remain data-only. Set `Portfolios__Live__SahiTargetPercent`
+  explicitly alongside `StopPercent` and `LimitOffset`. No default TP is inferred.
+  Verify NFO `M` permissions, IOC entry, DAY premium `SL-LMT`, conversion to
+  `LMT` and restoration on the same order ID, partial fills, emergency policy
+  and recovery with the broker before setting `Portfolios__Live__SahiVerified=true`.
+  The target needs the worker, not the browser; no On Index or linked bracket
+  API is assumed. The API and worker must agree on the account and policy.
+- Only after verification set `Portfolios__Live__RegisteredEgress=true`.
+  `Portfolios__Live__Enabled`
+  controls new entries. To halt entries set this last switch false on both
+  hosts. Keep verification, policy, key ring, worker and permissions in place
+  for outstanding exposure. Reconcile positions and residual stops at the
+  broker before stopping workers or reverting schema. See [Execution](../docs/broker-login.md#personal-execution-india-nifty-only).
+
 ## Paper portfolio worker
 
 The portfolio worker has its own Linux Web App on `market-edge-dr-asp-01`,
@@ -141,8 +199,8 @@ Keep the existing paper grants and restrict new permissions to these
 | ScalpReviews | None | SELECT, INSERT, UPDATE |
 | ScalpMessages | None | SELECT, INSERT |
 
-Do not grant writes to the live authorization, intent, order, fill or
-protection tables. Deploy the portfolio worker first, verify its heartbeat
+For paper-only operation do not grant the worker writes to the live authorization,
+intent, order, fill or protection tables. Deploy the portfolio worker first, verify its heartbeat
 and discovery queries, then deploy API/UI. Retain the existing
 protected key ring. No live order
 keys or broker write access. Set `Portfolios__ScalpingEnabled=true` on the

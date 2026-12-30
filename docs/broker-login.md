@@ -17,8 +17,12 @@ requires fresh credentials and disconnects the old session.
   key and secret, save, then connect using the [official login](https://kite.trade/docs/connect/v3/user/).
   Kite sessions expire at 06:00 IST the next day or earlier if invalidated.
 - **Sahi:** create a [key](https://docs.sahi.com/api/v1/reference/authentication/)
-  supporting `profile.read` and `marketdata.read`. MarketEdge requests only those
-  scopes. Market-data-only keys without profile access cannot verify account identity.
+  supporting `profile.read` and `marketdata.read`. Normal login requests only
+  those scopes. Market-data-only keys without profile access cannot verify account identity.
+  **Allow Sahi order access for this login** is an explicit opt-in for a
+  deployment-approved account. It additionally requires `orders.read`, `orders.write`,
+  `positions.read` and `funds.read` on the same key. If already connected for
+  data only, disconnect and log in again before starting. This does not start trading.
   Enter the **API key** (`pk_...`, called `key_id` in Sahi's token request)
   and its matching **API secret** (`sahi_sk_...`). Approve **Regular** keys on Sahi's dashboard before
   connecting each day. For **TOTP**, enter the current six-digit code when connecting,
@@ -54,7 +58,7 @@ The response labels the source `zerodha` or `sahi`. Sahi uses its daily
 [instrument file](https://docs.sahi.com/api/v1/reference/scrip-master/) and
 [historical candles](https://docs.sahi.com/api/v1/reference/market-data/).
 Existing Yahoo fallback remains separately labelled and paper fills still require
-`Portfolios:AllowYahooFills`. US feeds are unchanged. There is no live order routing.
+`Portfolios:AllowYahooFills`. US feeds are unchanged. Data selection does not enable orders.
 
 **Intraday Options Scalping** has different rules. India daily paper trading
 requires the portfolio's selected connected read account for spot ticks,
@@ -63,22 +67,49 @@ Historical simulations use only **your own Use for data default** when recorded
 inputs are unavailable. A missing, disconnected or changed default requires
 setup or re-login. US QQQ has no broker integration.
 
-The worker contains **disabled** India execution adapters. Neither logging in,
-setting a data default, enabling paper, nor running simulations can place
-orders. The separate execution design binds each approved account to the
-signed-in owner, portfolio, session date, quantity and limits. Each account
-has independent exposure, exits and reconciliation. A valid daily approval
-would not require keeping a browser open; it cannot roll into a new day.
-There is no production order transport or activation switch in this release.
+## Personal Execution (India NIFTY only)
 
-[Sahi's app](https://www.sahi.com/products/updates/sl-tp-on-the-underlying-set-your-stop-loss-and-target-on-the-spot-chart)
-supports index-level stops for options. The [public order API](https://docs.sahi.com/api/v1/reference/orders/)
-does not establish that mixed index-stop/premium-target contract. Do not send
-index levels as an option trigger. [Kite two-leg GTT](https://kite.trade/docs/connect/v3/gtt/)
-uses option prices and NRML for index options; a triggered order is not an
-executed fill. Live authorization, write scopes, broker protection, premium
-distances, emergency/square-off policies and monitored results require separate
-verification and approval before any real routing is introduced.
+This is real-money trading, disabled by default. A User or Admin may save
+multiple accounts and select **one** per engine on its Execution tab. A
+selection is not permission. Log in to that broker and explicitly **Start
+Live** each trading day. The worker can then submit new engine entries for
+your chosen lots without an open browser. No replay, catch-up orders, account
+fallback or automatic reauthorization. Other strategies are paper-only.
+Live permission is locked to one account for the session. **Stop Live**
+blocks new entries for the day, requests cancellation of unfilled entries
+and ends new Sahi target conversions. It does not liquidate filled quantities
+or withdraw a working protective stop. Check any in-flight exit at the broker.
+
+**Close remaining positions at your broker before market
+close.** Paper exits, including paper square-off, do not close live positions.
+Check outstanding orders and stops after a manual sale. Acknowledged, triggered
+and filled are different states. Confirm fills at the broker, especially on
+disconnect or when the tab requests attention. MarketEdge requests an emergency
+exit on confirmed protection failure, but cannot guarantee execution or safely
+duplicate an order whose acknowledgement was lost.
+
+**Sahi: option-premium SL and TP.** The worker protects the filled quantity
+with one `DAY` stop-limit sell. The trigger is the actual average fill less
+`StopPercent`; the limit is the trigger less `LimitOffset` in INR. Both round
+down to a tick. The target is the average fill plus `SahiTargetPercent`,
+rounded up to a tick. These are option prices, not [On Index](https://www.sahi.com/products/updates/sl-tp-on-the-underlying-set-your-stop-loss-and-target-on-the-spot-chart)
+levels. An IOC entry may fill fewer lots than requested.
+
+The target is **worker-monitored, not a second broker order**. While daily
+permission is active, a fresh option trade and sufficient best bid at or above
+the target can cause the worker to [modify](https://docs.sahi.com/api/v1/reference/orders/#put-v1ordersorder_id--modify-order)
+that same stop to a limit sell at the target. The stop is not active while
+the limit is working. If it is still open on readback, MarketEdge requests
+restoration of the stop on that order. The worker and broker connection must
+stay available; a brief price touch can be missed. Check alerts and outstanding
+sells directly at Sahi, especially on a partial fill, manual exit, connectivity
+loss or unconfirmed modification. The DAY stop does not protect an overnight position.
+
+**Zerodha:** take profits manually. The worker uses one
+[single-leg premium GTT](https://kite.trade/docs/connect/v3/gtt/) for the filled
+option quantity, not a target order. The trigger is the actual average fill
+less the deployment percentage; the sell limit is the trigger less the INR
+offset. Both round down to the contract tick. See [deployment gates](../deploy/DEPLOYMENT.md#marketedge-access-and-live-execution).
 
 ## Server setup
 

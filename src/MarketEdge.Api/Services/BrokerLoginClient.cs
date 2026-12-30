@@ -9,6 +9,7 @@ namespace MarketEdge.Api.Services;
 public sealed class BrokerLoginClient(HttpClient http, TimeProvider clock)
 {
     private static readonly string[] SahiScopes = ["profile.read", "marketdata.read"];
+    private static readonly string[] SahiOrderScopes = [.. SahiScopes, "orders.read", "orders.write", "positions.read", "funds.read"];
 
     internal async Task<VerifiedLogin> KiteAsync(BrokerKeys keys, string requestToken, CancellationToken ct)
     {
@@ -33,12 +34,14 @@ public sealed class BrokerLoginClient(HttpClient http, TimeProvider clock)
         return new(Text(data, "user_id"), Text(data, "access_token"), expiry.ToUniversalTime());
     }
 
-    internal async Task<VerifiedLogin> SahiAsync(BrokerKeys keys, bool usesTotp, string? code, CancellationToken ct)
+    internal async Task<VerifiedLogin> SahiAsync(BrokerKeys keys, bool usesTotp, string? code, CancellationToken ct,
+        bool allowOrders = false)
     {
         keys.ValidateSahi();
+        var requested = allowOrders ? SahiOrderScopes : SahiScopes;
         var body = new Dictionary<string, object>
         {
-            ["key_id"] = keys.KeyId, ["secret"] = keys.Secret, ["scopes"] = SahiScopes
+            ["key_id"] = keys.KeyId, ["secret"] = keys.Secret, ["scopes"] = requested
         };
         if (usesTotp)
         {
@@ -52,12 +55,13 @@ public sealed class BrokerLoginClient(HttpClient http, TimeProvider clock)
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var response = await http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
-            throw await SahiLoginErrorAsync(response, keys.KeyId, usesTotp, ct);
+            throw await SahiLoginErrorAsync(response, keys.KeyId, usesTotp, ct, allowOrders);
         var result = await ReadAsync(response, ct);
         var token = Text(result, "access_token");
         var scopes = Text(result, "scope").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (!SahiScopes.ToHashSet(StringComparer.Ordinal).SetEquals(scopes))
-            throw new PortfolioError(403, "Sahi must grant only profile.read and marketdata.read.");
+        if (!requested.ToHashSet(StringComparer.Ordinal).SetEquals(scopes))
+            throw new PortfolioError(403, allowOrders ? "Sahi did not grant the exact requested trading permissions."
+                : "Sahi must grant only profile.read and marketdata.read.");
         var now = clock.GetUtcNow().ToOffset(KiteRead.Ist);
         var boundary = new DateTimeOffset(now.Date.AddHours(6), KiteRead.Ist);
         if (boundary <= now) boundary = boundary.AddDays(1);
@@ -70,7 +74,7 @@ public sealed class BrokerLoginClient(HttpClient http, TimeProvider clock)
         using var verified = await http.SendAsync(profile, ct);
         if (!verified.IsSuccessStatusCode)
             throw new PortfolioError(502, "Sahi could not verify the account. Check profile.read access and retry.");
-        return new(Text(await ReadAsync(verified, ct), "user_id"), token, until.ToUniversalTime());
+        return new(Text(await ReadAsync(verified, ct), "user_id"), token, until.ToUniversalTime(), allowOrders);
     }
 
     private static HttpRequestMessage SahiRequest(HttpMethod method, string url)
@@ -82,7 +86,7 @@ public sealed class BrokerLoginClient(HttpClient http, TimeProvider clock)
     }
 
     private async Task<PortfolioError> SahiLoginErrorAsync(HttpResponseMessage response, string keyId,
-        bool usesTotp, CancellationToken ct)
+        bool usesTotp, CancellationToken ct, bool allowOrders)
     {
         if ((int)response.StatusCode >= 500) return new(503, "Sahi login is temporarily unavailable.");
         var key = keyId.Length > 7 ? $"API key ending in {keyId[^4..]}" : "API key";
@@ -117,6 +121,8 @@ public sealed class BrokerLoginClient(HttpClient http, TimeProvider clock)
                 new(403, $"Sahi denied login (403). Check that the Regular {key} is approved for the current trading day (resets at 06:00 IST). If approved, ask Sahi support to verify API access on your account."),
             (HttpStatusCode.Forbidden, _) =>
                 new(403, "The Sahi login endpoint returned an unrecognized 403 response. Key approval could not be checked."),
+            (HttpStatusCode.BadRequest, "InvalidRequest") when allowOrders =>
+                new(400, "Verify the key type and Sahi trading scopes: " + string.Join(", ", SahiOrderScopes) + "."),
             (HttpStatusCode.BadRequest, "InvalidRequest") =>
                 new(400, "Sahi rejected the login request. Check the key type and that the key includes profile.read and marketdata.read."),
             (HttpStatusCode.Unauthorized, "InvalidTotp") => new(400, "Sahi rejected the authenticator code. Check your clock and enter a fresh code."),

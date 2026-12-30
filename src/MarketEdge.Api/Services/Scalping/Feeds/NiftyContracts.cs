@@ -3,8 +3,11 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace MarketEdge.Api.Services.Scalping;
 
-internal sealed class NiftyContracts(Dictionary<long, OptionContract> options)
+internal sealed class NiftyContracts(Dictionary<long, OptionContract> options, Dictionary<string, int>? freezeLimits = null)
 {
+    internal int MaxUnits(OptionContract contract, int cap) =>
+        freezeLimits?.TryGetValue(contract.InstrumentId, out var limit) == true ? Math.Min(limit, cap) : cap;
+
     private readonly IGrouping<decimal, KeyValuePair<long, OptionContract>>[] strikes = options
         .GroupBy(pair => pair.Value.Expiry).OrderBy(group => group.Key).FirstOrDefault()?
         .GroupBy(pair => pair.Value.Strike).OrderBy(group => group.Key).ToArray() ?? [];
@@ -43,6 +46,8 @@ internal sealed class NiftyContracts(Dictionary<long, OptionContract> options)
             return n >= 0 && Array.LastIndexOf(header, name) == n ? n : throw new InvalidDataException();
         }
         var sahi = provider == "sahi";
+        var freeze = sahi ? Array.IndexOf(header, "freeze_quantity") : -1;
+        var limits = new Dictionary<string, int>();
         int id = Column(sahi ? "id" : "instrument_token"), symbol = Column(sahi ? "symbol" : "tradingsymbol"),
             name = Column(sahi ? "company_name" : "name"), underlying = sahi ? Column("underlying_symbol") : name,
             segment = Column("segment"), exchange = Column("exchange"), type = Column("instrument_type"),
@@ -74,13 +79,18 @@ internal sealed class NiftyContracts(Dictionary<long, OptionContract> options)
             var contract = new OptionContract(provider, row[symbol], token.ToString(culture), date,
                 decimal.Parse(row[strike], NumberStyles.AllowDecimalPoint, culture), row[right],
                 int.Parse(row[lot], NumberStyles.None, culture), decimal.Parse(row[tick], NumberStyles.AllowDecimalPoint, culture));
+            if (freeze >= 0 && row[freeze].Length > 0)
+            {
+                var maximum = int.Parse(row[freeze], NumberStyles.None, culture);
+                if (maximum > 0) limits[contract.InstrumentId] = maximum;
+            }
             if (token <= 0 || token == indexId || contract.Strike <= 0 || contract.TickSize <= 0 || contract.LotSize <= 0 ||
                 contract.Right is not ("CE" or "PE") || !contract.Symbol.StartsWith("NIFTY", StringComparison.Ordinal) ||
                 !unique.Add((date, contract.Strike, contract.Right)) || !options.TryAdd(token, contract))
                 throw new InvalidDataException();
         }
         if (!foundIndex) throw new PortfolioError(409, "NIFTY 50 could not be verified in the instrument master.");
-        return new(options);
+        return new(options, limits);
     }
 }
 

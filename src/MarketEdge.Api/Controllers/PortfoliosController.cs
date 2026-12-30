@@ -63,7 +63,7 @@ public sealed partial class PortfoliosController(PortfolioService service, IConf
         if (User.Identity?.IsAuthenticated != true) throw new PortfolioError(401, "User sign-in is required.");
         if (!PortfolioIdentity.HasScope(User, "access_as_user"))
             throw new PortfolioError(403, "A delegated user token is required.");
-        return PortfolioIdentity.Actor(User);
+        return MarketEdgeAccess.Caller(HttpContext);
     }
 }
 
@@ -114,7 +114,7 @@ public sealed class PortfolioExceptionFilter(ILogger<PortfolioExceptionFilter> l
             _ => (0, string.Empty)
         };
         if (status == 0) return;
-        if (status >= 500) logger.LogError(context.Exception, "Paper portfolio database operation failed.");
+        if (status >= 500) logger.LogError(context.Exception, "Request failed in {Action}.", context.ActionDescriptor.DisplayName);
         context.Result = new ObjectResult(new ProblemDetails { Status = status, Title = detail }) { StatusCode = status };
         context.ExceptionHandled = true;
     }

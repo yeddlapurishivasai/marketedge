@@ -93,16 +93,17 @@ internal static class KiteRead
         Uri.EscapeDataString(t.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
 
     internal static async Task<JsonElement> GetDataAsync(HttpClient http, string url, AuthenticationHeaderValue auth,
-        CancellationToken ct, int maxBytes = 32 * 1024)
+        CancellationToken ct, int maxBytes = 32 * 1024, JsonValueKind expected = JsonValueKind.Object)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = auth;
         request.Headers.Add("X-Kite-Version", "3");
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        return await ReadDataAsync(response, maxBytes, ct);
+        return await ReadDataAsync(response, maxBytes, ct, expected);
     }
 
-    internal static async Task<JsonElement> ReadDataAsync(HttpResponseMessage response, int maxBytes, CancellationToken ct)
+    internal static async Task<JsonElement> ReadDataAsync(HttpResponseMessage response, int maxBytes, CancellationToken ct,
+        JsonValueKind expected = JsonValueKind.Object)
     {
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new KiteCandleException(KiteCandleException.ReloginRequired);
@@ -124,7 +125,7 @@ internal static class KiteRead
             var status = Property(root, "status");
             var data = Property(root, "data");
             if (status.ValueKind != JsonValueKind.String || !status.ValueEquals("success") ||
-                data.ValueKind != JsonValueKind.Object)
+                data.ValueKind != expected)
                 throw Unavailable();
             return data.Clone();
         }

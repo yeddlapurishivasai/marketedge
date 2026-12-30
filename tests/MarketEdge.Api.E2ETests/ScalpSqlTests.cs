@@ -5,6 +5,7 @@ using System.Text.Json;
 using MarketEdge.Api.Models;
 using MarketEdge.Api.Services;
 using MarketEdge.Api.Services.Scalping;
+using MarketEdge.Portfolios.Worker.Execution;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -478,6 +479,20 @@ public sealed class ScalpSqlTests
         Assert.Equal(finished.Events.Select(e => e with { Message = null, Reused = null }),
             replay.Events.Select(e => e with { Message = null, Reused = null }));
         Assert.Equal(finished.Cash, replay.Cash);
+        var decisions = await db.Set<LiveDecision>().Where(d => d.RunId == finished.Run.Id || d.RunId == id).ToListAsync();
+        var decision = Assert.Single(decisions);
+        Assert.Equal(finished.Run.Id, decision.RunId);
+        Assert.Equal(65, decision.LotSize);
+        Assert.Equal(1000m, decision.Strike);
+        var viewer = new PortfolioActor(owner.TenantId, Guid.NewGuid()) { ApplicationRole = "User" };
+        var shared = await service.ScalpingAsync(viewer, book.Id, default);
+        Assert.Null(shared.Settings);
+        Assert.Null(shared.DefaultAccount);
+        Assert.Equal(finished.Run.Points, shared.Today!.Run.Points);
+        Assert.All(shared.Today.Events, e => Assert.Null(e.Message));
+        Assert.Empty((await service.ScalpRunAsync(viewer, book.Id, id, true, default)).Deliveries);
+        Assert.True((await service.MonitorAsync(viewer, "india", default)).ReadOnly);
+        await Assert.ThrowsAsync<PortfolioError>(() => service.ScalpControlAsync(viewer, book.Id, version, ScalpControl.Start, default));
         if (interrupt)
         {
             var recorded = ScalpSession.Read((await db.Set<ScalpRun>().AsNoTracking().SingleAsync(r => r.Id == id)).State);

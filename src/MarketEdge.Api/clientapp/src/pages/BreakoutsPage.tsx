@@ -175,7 +175,7 @@ export default function BreakoutsPage() {
         <button className={`btn ${tab === 'patterns' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('patterns')}>
           <Target size={16} /> Pattern Performance
         </button>
-        <button className={`btn ${tab === 'weights' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('weights')}>
+        <button data-admin className={`btn ${tab === 'weights' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('weights')}>
           <Sliders size={16} /> Confidence Weights
         </button>
       </div>
@@ -304,7 +304,7 @@ function NearPivotTab({ market }: { market: Market }) {
         </select>
         <p className="page-subtitle" style={{ margin: 0 }}>of breakout — flagged, not yet broken.</p>
         {runMsg && <span className="page-subtitle" style={{ margin: 0 }}>{runMsg}</span>}
-        <button className="btn btn-primary btn-sm" onClick={runScan} disabled={running} style={{ marginLeft: 'auto' }}>
+        <button data-admin className="btn btn-primary btn-sm" onClick={runScan} disabled={running} style={{ marginLeft: 'auto' }}>
           {running ? <Loader2 size={14} className="spin" /> : <Activity size={14} />} {running ? 'Running…' : 'Run scan'}
         </button>
         <div className="seg-toggle">
@@ -676,7 +676,7 @@ function PositionsView({ market, profile }: { market: Market; profile: BreakoutP
         </select>
         {actionMsg && <span className="cell-muted" style={{ alignSelf: 'center', fontSize: '0.8rem' }}>{actionMsg}</span>}
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-          <button className="btn btn-danger btn-sm" onClick={handleDeleteAll}
+          <button data-admin className="btn btn-danger btn-sm" onClick={handleDeleteAll}
             disabled={deletingAll || totalCount === 0}
             title="Delete every breakout in this market (both profiles, active & closed)">
             {deletingAll ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />} Delete all
@@ -814,7 +814,7 @@ function BreakoutBlotter({ rows, market, closed, onDelete, deletingId }: {
                 <td className="cell-center">
                   <button className="btn btn-ghost btn-sm" title="Delete this breakout"
                     disabled={deletingId === t.id}
-                    onClick={() => onDelete(t)}
+                    data-admin onClick={() => onDelete(t)}
                     style={{ color: 'var(--danger)', padding: '2px 6px' }}>
                     {deletingId === t.id ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
                   </button>

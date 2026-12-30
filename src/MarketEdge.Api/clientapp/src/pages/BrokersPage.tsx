@@ -83,7 +83,8 @@ function Accounts() {
 
   return <>
     <div className="broker-row">
-      <p>Connect accounts for India portfolio data. The data default never switches automatically or places orders.</p>
+      <p>Link your own accounts here. Login and Use for data never start trading.
+        Select an account and Start Live separately in the NIFTY portfolio's Execution tab.</p>
       <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => { setError(''); refresh(); }}>
         <RefreshCw size={14} /> Refresh
       </button>
@@ -138,10 +139,15 @@ function Accounts() {
           <fieldset className="broker-actions" disabled={busy || !!editor}>
             {(a.status === 'disconnected' || a.status === 'relogin-required') && <form className="broker-actions" onSubmit={e => {
               e.preventDefault();
-              const code = new FormData(e.currentTarget).get('code');
+              const form = new FormData(e.currentTarget);
+              const code = form.get('code');
               e.currentTarget.reset();
-              void run(() => login(a, typeof code === 'string' ? code : undefined));
+              void run(() => login(a, typeof code === 'string' ? code : undefined, form.has('allowOrders')));
             }}>
+              {!kite && data.sahiOrderAccountId === a.id && <label>
+                <input type="checkbox" name="allowOrders" /> Allow Sahi order access for this login
+                <small> Requires orders.read, orders.write, funds.read and positions.read. Start Live separately.</small>
+              </label>}
               {a.usesTotp && <input aria-label={`Authenticator code for ${a.label}`} className="form-input broker-code"
                 name="code" type="password" inputMode="numeric" pattern="[0-9]{6}" required maxLength={6} placeholder="6-digit code" autoComplete="one-time-code" />}
               <button className="btn btn-primary btn-sm" disabled={kite && !data.kiteRedirectUrl}>{a.maskedId ? 'Re-login' : 'Connect'}</button>

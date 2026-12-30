@@ -279,7 +279,7 @@ function Stage4Workspace({ market }: { market: Market }) {
       <Link to={`/${market}`} className="back-link"><ChevronLeft size={16} /> Back</Link>
       <h1 className="page-title"><TrendingDown size={24} className="stage4-title-icon" />Stage 4 Analysis</h1>
       <span className="page-subtitle">{market === 'india' ? '🇮🇳 India' : '🇺🇸 US'}</span>
-      <button className="btn btn-primary stage4-run-button" onClick={() => { setActionError(''); setShowTrigger(true); }} disabled={busy}>
+      <button data-admin className="btn btn-primary stage4-run-button" onClick={() => { setActionError(''); setShowTrigger(true); }} disabled={busy}>
         <Play size={14} /> Run Analysis
       </button>
     </div>
@@ -409,7 +409,7 @@ function Stage4Workspace({ market }: { market: Market }) {
           <td>{r.status} · {r.progress}%</td><td><details><summary>Metrics / frozen parameters</summary><pre className="stage4-json">{JSON.stringify({ metrics: r.metrics, parameters: r.parameters }, null, 2)}</pre></details></td>
           <td className="stage4-error-text">{r.errorMessage || '—'}</td><td><div className="stage4-run-actions">
             {r.status === 'completed' && <button className="btn btn-outline btn-sm" onClick={() => { chooseRun(String(r.id)); setTab('overview'); }}>View snapshot</button>}
-            {(r.status === 'completed' || r.status === 'failed') && <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => launch({ retrySourceRunId: r.id })}>Retry unresolved #{r.id}</button>}
+            {(r.status === 'completed' || r.status === 'failed') && <button data-admin className="btn btn-outline btn-sm" disabled={busy} onClick={() => launch({ retrySourceRunId: r.id })}>Retry unresolved #{r.id}</button>}
             <Link to={`/${market}/jobs`}>Job details / cancellation</Link>
           </div></td>
         </tr>)}

@@ -3,8 +3,10 @@ using System.Text.Json;
 
 namespace MarketEdge.Portfolios.Worker.Execution;
 
+internal sealed class BrokerRejection() : InvalidOperationException("Broker rejected the protective order.");
+
 internal sealed record BrokerPermission(BrokerRoute Route, bool ReadOrdersAndPositions, bool WriteOrders,
-    bool RegisteredEgress, bool BrokerRequirementsMet, bool NfoCarryForward, bool OptionOco);
+    bool RegisteredEgress, bool BrokerRequirementsMet, bool NfoCarryForward, bool OptionProtection);
 
 internal interface IExecutionTransport
 {
@@ -12,8 +14,7 @@ internal interface IExecutionTransport
     Task<HttpResponseMessage> SendAsync(BrokerRoute route, HttpRequestMessage request, CancellationToken ct);
 }
 
-// The only worker implementation. No HTTP client, write credential, configuration
-// switch or fallback to BrokerSessions. Protocol fixtures live in the test assembly.
+// Default for unconfigured hosts.
 internal sealed class DisabledExecutionTransport : IExecutionTransport
 {
     public Task<BrokerPermission?> VerifyAsync(BrokerRoute route, CancellationToken ct) =>
@@ -27,14 +28,15 @@ internal sealed class BrokerGateway(IExecutionTransport transport, BrokerRoute r
     Func<bool, CancellationToken, Task<bool>> current)
 {
     internal BrokerRoute Route => route;
+    internal bool SahiPremium => route.Broker == "sahi" && transport is ILiveStop;
 
     internal async Task<bool> PermittedAsync(bool write, bool entry, CancellationToken ct)
     {
-        if (entry && route.Broker != "zerodha") return false;
+        if (entry && route.Broker != "zerodha" && !SahiPremium) return false;
         var proof = await transport.VerifyAsync(route, ct);
         return proof is { ReadOrdersAndPositions: true } && proof.Route == route &&
             (!write || proof is { WriteOrders: true, RegisteredEgress: true, BrokerRequirementsMet: true,
-                NfoCarryForward: true } && (route.Broker != "zerodha" || proof.OptionOco)) &&
+                NfoCarryForward: true, OptionProtection: true }) &&
             await current(entry, ct);
     }
 
@@ -46,6 +48,10 @@ internal sealed class BrokerGateway(IExecutionTransport transport, BrokerRoute r
         if (!await PermittedAsync(method != HttpMethod.Get, entry, ct))
             throw new InvalidOperationException("Execution access unavailable.");
         using var response = await transport.SendAsync(route, request, ct);
+        if (response.StatusCode == HttpStatusCode.BadRequest && path.StartsWith("/gtt/triggers", StringComparison.Ordinal)
+            && (method == HttpMethod.Post || method == HttpMethod.Put)) throw new BrokerRejection();
+        if (SahiPremium && !entry && path == "/v1/orders" && method == HttpMethod.Post &&
+            response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity) throw new BrokerRejection();
         if (response.StatusCode != expected) throw new InvalidDataException("Unconfirmed broker operation.");
         if (expected == HttpStatusCode.NoContent) return default;
         using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);

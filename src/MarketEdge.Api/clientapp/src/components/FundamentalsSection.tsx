@@ -356,7 +356,7 @@ export function FundamentalsSection({ market, symbol }: { market: Market; symbol
             <button
               className="btn btn-outline btn-sm"
               disabled={recalcBusy}
-              onClick={recalculate}
+              data-admin onClick={recalculate}
               title="Re-fetch this stock's fundamentals now (Screener.in first for India, then Yahoo) and rescore it"
             >
               {recalcBusy
@@ -403,7 +403,7 @@ export function FundamentalsSection({ market, symbol }: { market: Market; symbol
       <div className="lookup-section">
         <h2 className="section-title">Signals &amp; Context <span className="pill">AI input</span></h2>
         <AutoSignalsBlock signals={signals} market={market} />
-        <div>
+        <div data-admin>
           <label className="form-label" style={{ display: 'block', marginBottom: 4 }}>
             Additional context — input for AI workflow
           </label>

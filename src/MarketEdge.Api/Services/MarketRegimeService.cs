@@ -155,8 +155,6 @@ public class MarketRegimeService : IMarketRegimeService
         if (s == null)
         {
             s = new RegimeSchedule { Market = market, Enabled = true, HourLocal = 20, UpdatedAt = DateTime.UtcNow };
-            _db.RegimeSchedules.Add(s);
-            await _db.SaveChangesAsync();
         }
         return await ToDtoAsync(s);
     }

@@ -2,6 +2,8 @@ using MarketEdge.Api.Data;
 using MarketEdge.Api.Services;
 using MarketEdge.Api.Services.Scalping;
 using MarketEdge.Portfolios.Worker;
+using MarketEdge.Portfolios.Worker.Execution;
+using MarketEdge.Api.Authentication;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -9,6 +11,8 @@ var config = builder.Configuration;
 var enabled = config.GetValue<bool>("Portfolios:Enabled");
 if (enabled)
 {
+    if (builder.Environment.IsProduction() && !MarketEdgeAccess.From(config).Configured)
+        throw new InvalidOperationException("Configure AzureAd:TenantId and MarketEdge:RootAdminObjectId for the portfolio worker.");
     if (string.IsNullOrWhiteSpace(config.GetConnectionString("MarketEdge")))
         throw new InvalidOperationException("Configure the portfolio database connection.");
     if (!builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(config["Portfolios:KeyDirectory"]))
@@ -33,6 +37,13 @@ if (enabled)
     {
         builder.Services.AddScalpFeeds();
         builder.Services.AddHostedService<ScalpingDispatcher>();
+        if (builder.Environment.IsProduction() && (config.GetValue<bool>("Portfolios:Live:ZerodhaVerified") ||
+            config.GetValue<bool>("Portfolios:Live:SahiVerified")))
+        {
+            var access = MarketEdgeAccess.From(config);
+            builder.Services.AddSingleton(access);
+            builder.Services.AddHostedService<ExecutionDispatcher>();
+        }
     }
 }
 var app = builder.Build();

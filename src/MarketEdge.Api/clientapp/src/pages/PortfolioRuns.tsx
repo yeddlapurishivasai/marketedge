@@ -15,9 +15,9 @@ const at = (value: string) => `${stamp.format(new Date(value))} IST`;
 const reviewing = (row: MonitorRow) => row.review?.status === 'running' || row.review?.status === 'queued';
 const scalping = (row: MonitorRow) => row.strategy === 'intraday_options_scalping';
 const active = (row: MonitorRow) => scalping(row) ? row.scalpingStatus === 'running' || row.scalpingStatus === 'restarting' || row.positions > 0 : !!row.startedAt || reviewing(row);
-const attention = (row: MonitorRow) => scalping(row) ? !row.version || ['attention', 'failed', 'offline'].includes(row.scalpingStatus ?? '')
+const attention = (row: MonitorRow, readOnly = false) => scalping(row) ? !row.version || ['attention', 'failed', 'offline'].includes(row.scalpingStatus ?? '')
   : row.strategy === 'long_swing' && (!row.version ||
-    row.daily?.status === 'failed' || row.review?.status === 'failed' || (row.nightlyEnabled && !row.model));
+    row.daily?.status === 'failed' || row.review?.status === 'failed' || (!readOnly && row.nightlyEnabled && !row.model));
 
 function ScalpStatus({ row, stale }: { row: MonitorRow; stale: boolean }) {
   return <span className={`run-state ${stale ? '' : attention(row) ? 'is-failed' : active(row) ? 'is-running' : ''}`}>
@@ -55,7 +55,7 @@ export function StopReviewButton({ id, name, jobId, refresh }: {
     }
   }
   return <>
-    <button type="button" className="run-command is-stop" disabled={busy} onClick={() => void stop()}>
+    <button data-admin type="button" className="run-command is-stop" disabled={busy} onClick={() => void stop()}>
       <Square size={11} fill="currentColor" />{busy ? 'Stopping...' : 'Stop review'}
     </button>
     {error && <p className="run-problem" role="alert">{error}</p>}
@@ -75,7 +75,7 @@ export function PortfolioRuns({ row, snapshot, stale, refresh }: MonitorProps & 
     : !row.version ? 'Not set up' : !snapshot.marketOpen ? 'Market closed' : row.canStart ? 'Ready' : 'Setup needed';
   const nightlyLabel = review?.status === 'running' && !online ? 'Not reporting'
     : review ? { running: 'Running', queued: 'Queued', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' }[review.status]
-      : !row.model ? 'No model' : row.nightlyEnabled ? 'Scheduled' : 'Manual';
+      : !snapshot.readOnly && !row.model ? 'No model' : row.nightlyEnabled ? 'Scheduled' : 'Manual';
   const dailyInfo = checking && running
     ? daily?.status === 'running' ? 'Checking prices' : row.nextCheck ? `Next check ${time.format(new Date(row.nextCheck))} IST` : 'Monitoring prices'
     : row.autoStart ? 'Auto-start at market open' : row.version ? 'Manual start' : 'Configure in Settings';
@@ -102,13 +102,13 @@ export function PortfolioRuns({ row, snapshot, stale, refresh }: MonitorProps & 
       <div className="run-label"><Sun size={16} />Daily simulation</div>
       <div className="run-action">
         <span role="status" className={`run-state ${running ? 'is-running' : ''}`}>{dailyLabel}</span>
-        {(checking || row.canStart) && <button type="button" className={`run-command ${checking ? 'is-stop' : ''}`}
+        {!snapshot.readOnly && (checking || row.canStart) && <button type="button" className={`run-command ${checking ? 'is-stop' : ''}`}
           disabled={!!busy || (!checking && !online)} onClick={() => void command(checking ? 'stop' : 'start')}>
           {checking ? <Square size={11} fill="currentColor" /> : <Play size={12} fill="currentColor" />}
           {busy === 'stop' ? 'Stopping...' : busy === 'start' ? 'Starting...' : checking ? 'Stop today' : 'Start today'}
         </button>}
       </div>
-      <p>{dailyInfo}</p>
+      <p>{snapshot.readOnly && !checking ? 'Paper trading' : dailyInfo}</p>
       {row.startedAt && <small>Started {at(row.startedAt)}</small>}
       {daily && !checking && <small>Last check: {daily.status} · {at(daily.at)}</small>}
       {dailyFailed && <p className="run-problem">Last check failed. {daily.detail}</p>}
@@ -117,9 +117,9 @@ export function PortfolioRuns({ row, snapshot, stale, refresh }: MonitorProps & 
       <div className="run-label"><Moon size={16} />Nightly review</div>
       <div className="run-action">
         <span role="status" className={`run-state ${inReview && online ? 'is-running' : review?.status === 'failed' ? 'is-failed' : review?.status === 'completed' ? 'is-online' : ''}`}>{nightlyLabel}</span>
-        {inReview && review && <StopReviewButton key={review.id} id={row.id} name={row.name} jobId={review.id} refresh={refresh} />}
+        {!snapshot.readOnly && inReview && review && <StopReviewButton key={review.id} id={row.id} name={row.name} jobId={review.id} refresh={refresh} />}
       </div>
-      <p>{reviewInfo}{row.model && ` · ${row.model}`}</p>
+      <p>{snapshot.readOnly ? row.reviewStage ?? 'Watchlist review' : reviewInfo}{row.model && ` · ${row.model}`}</p>
       {review && <small className="review-stamp">{review.status === 'running' ? 'Started ' : 'Last update '}{at(review.at)}</small>}
       {review?.status === 'failed' && <p className="run-problem">{review.detail ?? 'Review failed. Check Activity.'}</p>}
     </div>
@@ -137,7 +137,7 @@ export function PortfolioBoard({ market, snapshot, stale, refresh, selected, tab
   const filters = [
     { label: 'All', matches: () => true },
     { label: 'Active', matches: (row: MonitorRow) => !stale && (scalping(row) || !!snapshot?.workerOnline) && active(row) },
-    { label: 'Needs attention', matches: (row: MonitorRow) => attention(row) || (!scalping(row) && active(row) && !snapshot?.workerOnline) },
+    { label: 'Needs attention', matches: (row: MonitorRow) => attention(row, snapshot?.readOnly) || (!scalping(row) && active(row) && !snapshot?.workerOnline) },
   ];
   const current = filters.find(f => f.label === filter);
   const term = search.trim().toLowerCase();
@@ -191,7 +191,7 @@ export function PortfolioBoard({ market, snapshot, stale, refresh, selected, tab
             <div className="run-lane">
               <div className="run-label"><Sun size={16} />{market === 'india' ? 'NIFTY 50 · stream' : 'QQQ · experimental'}</div>
               <div className="run-action"><ScalpStatus row={row} stale={stale} /></div>
-              <p>{row.model ?? 'Configure in Settings'}</p>
+              <p>{snapshot.readOnly ? 'Shared paper session' : row.model ?? 'Configure in Settings'}</p>
             </div>
             <div className="run-lane">
               <div className="run-label"><Activity size={16} />Today</div>
@@ -209,7 +209,7 @@ export function PortfolioBoard({ market, snapshot, stale, refresh, selected, tab
               <Link to={portfolioLink(market, row.id, 'watchlist')}><ListChecks size={16} /> Watchlist <b>{row.watchlist}</b></Link>
             </>}
             <Link to={portfolioLink(market, row.id, 'activity')}><Activity size={15} /> Activity</Link>
-            <Link to={portfolioLink(market, row.id, 'settings')} aria-label={`${row.name} settings`} title="Settings"><Settings2 size={17} /></Link>
+            {!snapshot.readOnly && <Link to={portfolioLink(market, row.id, 'settings')} aria-label={`${row.name} settings`} title="Settings"><Settings2 size={17} /></Link>}
           </footer>
         </article>;
       })}

@@ -255,7 +255,7 @@ export default function JobsPage() {
                         <button
                           className="btn btn-outline btn-sm"
                           style={{ color: 'var(--danger)', borderColor: 'var(--danger)', padding: '2px 8px' }}
-                          onClick={e => { e.stopPropagation(); handleCancel(run.id); }}
+                          data-admin onClick={e => { e.stopPropagation(); handleCancel(run.id); }}
                           title="Cancel this job"
                         >
                           <StopCircle size={14} />
@@ -281,7 +281,7 @@ export default function JobsPage() {
                 <button
                   className="btn btn-outline btn-sm"
                   style={{ color: 'var(--danger)', borderColor: 'var(--danger)', marginLeft: 'auto' }}
-                  onClick={() => handleCancel(selectedRun.id)}
+                  data-admin onClick={() => handleCancel(selectedRun.id)}
                 >
                   <StopCircle size={14} /> Cancel
                 </button>
