@@ -1,11 +1,11 @@
 using Azure.Storage.Queues;
 using MarketEdge.Api.Authentication;
+using MarketEdge.Api.Controllers;
 using MarketEdge.Api.Data;
 using MarketEdge.Api.Observability;
 using MarketEdge.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
-using MarketEdge.Api.Controllers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -72,7 +72,7 @@ builder.Services.AddHostedService<AiAnalysisBatchProcessor>();
 builder.Services.AddHostedService<AiAnalysisScheduleService>();
 
 // API
-builder.Services.AddControllers(options => options.Conventions.Add(new PaperPortfolioRoutes()));
+builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {

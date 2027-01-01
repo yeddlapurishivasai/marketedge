@@ -1,11 +1,7 @@
-using System.Reflection;
-using System.Security.Claims;
 using System.Text.Json;
-using MarketEdge.Api.Controllers;
 using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
 using MarketEdge.Api.Services;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 
 namespace MarketEdge.Api.E2ETests;
@@ -385,16 +381,8 @@ public sealed class SimulatedPositionSqlTests
     }
 
     [Fact]
-    public void AgentEndpointsRequireExecutionApplicationRoleAndWirePriceRequiresExplicitOffset()
+    public void WirePriceRequiresExplicitOffset()
     {
-        Assert.Equal(PortfolioIdentity.Execution, typeof(PortfolioAgentController).GetMethod("PositionAction")!
-            .GetCustomAttribute<AuthorizeAttribute>()?.Policy);
-        static ClaimsPrincipal Caller(params Claim[] claims) => new(new ClaimsIdentity(claims, "test"));
-        var role = new Claim("roles", "Portfolio.Execute");
-        Assert.True(PortfolioIdentity.HasAppRole(Caller(role), PortfolioIdentity.Execution));
-        Assert.False(PortfolioIdentity.HasAppRole(Caller(role, new Claim("scp", "access_as_user")), PortfolioIdentity.Execution));
-        Assert.False(PortfolioIdentity.HasAppRole(Caller(role, new Claim("idtyp", "user")), PortfolioIdentity.Execution));
-        Assert.False(PortfolioIdentity.HasAppRole(Caller(new Claim("roles", "Portfolio.Plan")), PortfolioIdentity.Execution));
         Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<CloseSimulatedPositionRequest>("""{"ObservedAt":"2026-03-04T15:00:00"}"""));
         Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<CloseSimulatedPositionRequest>("""{"ObservedAt":"2026-03-04T15:00:00Z"}"""));
     }

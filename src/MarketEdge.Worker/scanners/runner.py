@@ -323,7 +323,17 @@ def run_scanner_job(payload: dict) -> None:
     conn = get_connection()
     tracker: StageTracker | None = None
     try:
-        update_job_status(conn, run_id, "running", progress=0, started_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        # A queue delivery can reappear hours after the worker that received it was replaced.
+        claimed = conn.cursor().execute(
+            "UPDATE dbo.JobRuns SET Status = 'running', Progress = 0, StartedAt = SYSUTCDATETIME() "
+            "OUTPUT INSERTED.Id WHERE Id = ? AND JobType = 'scanner' AND Market = ? "
+            "AND Status IN ('queued', 'running', 'failed')",
+            run_id, market,
+        ).fetchone()
+        conn.commit()
+        if claimed is None:
+            logger.warning("Skipping terminal or unmatched scanner delivery %s for %s", run_id, market)
+            return
 
         # Stage roadmap for the scan (see StageTracker). The tracker owns the overall Progress
         # bar (weighted average of stages) as well as the per-stage breakdown.
@@ -466,15 +476,15 @@ def run_scanner_job(payload: dict) -> None:
         logger.info("Scanner run %s completed: %s hits across %s scanners", run_id, total_hits, len(defs))
     except Exception as exc:
         logger.exception("Scanner run %s failed", run_id)
+        if tracker is None:
+            raise
         try:
-            failure_stages = None
-            if tracker is not None:
-                tracker.fail_running(detail=str(exc)[:200])
-                failure_stages = tracker.snapshot()
+            tracker.fail_running(detail=str(exc)[:200])
+            failure_stages = tracker.snapshot()
             update_job_status(conn, run_id, "failed", error=str(exc), stages=failure_stages,
                               completed_at=datetime.now(timezone.utc).replace(tzinfo=None))
         except Exception:
-            pass
+            logger.exception("Could not record failure for scanner run %s", run_id)
         raise
     finally:
         conn.close()

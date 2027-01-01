@@ -83,9 +83,9 @@ The portfolio worker has its own Linux Web App on `market-edge-dr-asp-01`,
 alongside the API and Python worker. New Linux Web Apps no longer offer the
 .NET 8 stack, so the app uses the .NET 10 host with a **self-contained .NET 8
 linux-x64 package**. Do not force major runtime roll-forward. Rebuild and redeploy
-for runtime patches. No Claw or API callback is required.
+for runtime patches. The worker reads and writes SQL directly.
 
-1. Stop old Claw cron jobs, agents, portfolio lane workers and Telegram listeners.
+1. Stop portfolio processing before upgrading the schema.
    Back up the database and existing ASP.NET Data Protection key ring. Do not
    delete portfolio history, bindings or old key material. For a fresh database
    use the full project. For an existing up-to-date portfolio schema, build the
@@ -112,7 +112,7 @@ for runtime patches. No Claw or API callback is required.
    `Portfolios__KeyCertificateThumbprint` and provision the certificate and
    private key to both hosts. Verify old logins decrypt before starting work.
    The API and worker protect broker, model and bot material separately; no
-   credentials are sent to Claw or the Python worker.
+   credentials are sent to the Python worker.
 3. Enable Microsoft sign-in on the API with a specific Entra tenant. Configure
    `ConnectionStrings__MarketEdge`, `Portfolios__Enabled` and
    `Portfolios__AllowYahooFills` consistently in the API and worker using secure
@@ -356,44 +356,17 @@ Inspect the complete SQL beside the report. To publish, use another fresh report
 `-UseEntra -NightlyReviewOnly -ApprovedScriptHash <printed-sha256>`. The script rejects alerts,
 partial or unrelated plans, and SQL that differs from the reviewed hash. A complete upgrade
 has seven operations; a post-deployment preview must be a no-op. No seeds, permission changes,
-table recreation or unrelated drops are allowed by this scope. Deploy the API/UI next with
-`deploy-api.ps1`, then the gateway with `deploy-claw.ps1`. See the
+table recreation or unrelated drops are allowed by this scope. Deploy the portfolio
+worker and API/UI using `deploy-portfolio-worker.ps1` and `deploy-api.ps1`. See the
 [nightly review runbook](../docs/unattended-paper-schedule.md#nightly-watchlist-review-and-selection).
 
-**Telegram, Swing schedules, and watchlist promotion (2026-11-29).** Use
-`-UseEntra -TelegramSwingOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
-preview. The only approved change to an existing object was the unique nonclustered
-`portfolio.Portfolios (TenantId, OwnerId, Id)` index required by two owner-scoped FKs.
-At 17:35:05 UTC production committed 41 create operations: nine empty feature tables,
-five explicit indexes (including that owner index), 12 FKs and 15 checks. All constraints
-were trusted. The existing two-row `Portfolios` table used 32 KiB (144 KiB reserved);
-there were no duplicate keys. The timed interval covering table locks, validation and commit
-was 4.204 seconds, not a measurement of client downtime. Rehearsal exercised rollback
-and commit; the post-cutover live scoped report and generated script were exact no-ops.
-All 17 original table digests and existing constraint/index metadata matched. No Telegram
-credentials, subscriptions, schedules, grants or seed records were introduced.
-
-**Manual India force-preview tickets (2026-11-29, 16:02:51 UTC).** Use
-`-UseEntra -PreviewTicketsOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
-read-only comparison. Production created only `portfolio.WatchlistPreviewTestTickets`,
-with its PK, unique `(PortfolioId, TargetSession, Slot)` key, trusted composite plan FK,
-and three trusted checks. The production second preview returned zero operations/alerts.
-The reviewed SQL SHA-256 was `6530B95AC52B188EE3236EE68047ACA9DD9E55EEBB59AE3F9DBE8394CE424A36`.
-
-The one-off `Issue-IndiaPreviewTickets-20261130.sql` operator action is **not** a seed or
-general budget override. It requires a caller-owned serializable transaction and the
-verified owner, original reservation, exact active India plan and target session. It
-issued slots 1 and 2, records issuer/time on each receipt, rejects a partial issuance,
-and never resets consumed slots. Local rollback, repeat-issue and spent-slot tests passed.
-All 16 original portfolio table digests matched at cutover. No US tickets, new grants,
-changes to holdings or original budget rows, model calls, or API deployment.
-
-The subsequent owner authorization is **USD 0.20 per extra ticket (200,000 microUSD),
-USD 0.40 incremental total**, only for the two original India receipts and accepted plan.
-The original reservation remains **150,000 microUSD**; it is not reset or included in
-that incremental amount. The ticket table stores identity/consumption, not price.
-The sealed operator check verifies the exact issued IDs and reports authorization, not
-spend. Increasing the cap does not issue tickets or authorize scheduled or US previews.
+**Upgrading older databases:** fresh installations omit the retired listener,
+schedule and preview-ticket tables. Normal publication must not remove existing
+tables, indexes, constraints or data. Review the deployment report with all
+three `Drop*NotInSource` settings disabled. Any permanent cleanup requires
+separate approval and dependency checks. Retain watchlist promotion timestamps
+and budget reservations: the worker uses them for entry timing and duplicate
+spend checks.
 
 **Watchlist lifecycle release (2026-11-29): verified in production at 14:26 UTC.**
 Use `-UseEntra -WatchlistLifecycleOnly -ReportOnly -ReportPath <fresh.xml>` for the isolated
@@ -562,7 +535,7 @@ Typical "fresh database" flow:
 
 Publishes application code only (no database). The API publish builds the React frontend and
 bundles it into `wwwroot`. The Python worker and .NET portfolio worker are deployed
-independently. Claw is not part of this flow. Use `-PortfolioWorkerAppName` to
+independently. Use `-PortfolioWorkerAppName` to
 override the portfolio Web App and `-SkipPortfolioWorker` to omit it.
 
 ```powershell
@@ -606,7 +579,6 @@ signed-in user, not by the worker.
 | `deploy-api.ps1` | Build + publish only the .NET API (incl. React UI). |
 | `deploy-worker.ps1` | Package + publish only the Python worker. |
 | `deploy-portfolio-worker.ps1` | Package and publish only the .NET portfolio worker, then check startup. |
-| `deploy-claw.ps1` | Build the replica-local Claw gateway image, push to ACR, roll `market-edge-claw-01` to the digest. Only the image changes; re-pair the owner dashboard afterwards. |
 | `configure-apps.ps1` | Set connection strings + app settings for API and Worker. |
 | `deploy-all.ps1` | End-to-end: database → settings → API → both workers (use `-Skip*` flags). |
 
@@ -701,6 +673,7 @@ az webapp config appsettings set --resource-group $RG --name market-edge-dr-port
 | dacpac fails publishing to Azure SQL | Script auto-detects and uses the `SqlAzureV12` provider |
 | "Deny Public Network Access" on SQL | `az sql server update --enable-public-network true` |
 | Worker not processing queue messages | Check `AZURE_STORAGE_CONNECTION_STRING` and `QUEUE_NAME` |
+| Scanner still running after a worker restart | Check `dbo.JobRuns` and the active stage, not just the listener's `/status`. A running scan blocks the next scheduled scan for that market. Only cancel a run after confirming its original worker has stopped and reviewing any persisted results. Redelivery skips cancelled and completed scans. |
 | yfinance throttling errors | Increase `YFINANCE_BATCH_DELAY` (default 4s) |
 | Wrong subscription | `az account set --subscription 5bfc6247-f6ee-4d64-8651-711aac18f8f0` |
 | Tail logs | `az webapp log tail --resource-group market-edge-dr-rg-01 --name <app>` |

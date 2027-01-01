@@ -8,7 +8,6 @@ namespace MarketEdge.Api.Services;
 
 public sealed partial class PortfolioService
 {
-    // The only owner-chat entry into the fill engine: the caller supplies neither observations nor a clock.
     public async Task<object> RunManualPaperAsync(PortfolioActor actor, Guid id, BrokerCandles candles,
         IManualYahooCandle yahoo, SwingPortfolioContextService source,
         CancellationToken ct)
@@ -21,15 +20,6 @@ public sealed partial class PortfolioService
         if (session is null)
             return new { status = "market_closed", portfolioId = id, market = book.Market, tradingWrites = 0 };
         var window = PaperEvaluationWindow(session, now);
-        var slot = "intraday";
-        if (actor.ScheduleJobId is { } jobId)
-        {
-            var job = await db.Set<SwingScheduleJob>().AsNoTracking().SingleOrDefaultAsync(j => j.Id == jobId
-                && j.PortfolioId == id && j.PrincipalId == actor.PrincipalId, ct);
-            if (job is null || job.Session != session.Date || job.Slot is not ("morning" or "afternoon") || job.DueAt != window)
-                throw Conflict("Scheduled evaluation does not match the current candle.");
-            slot = job.Slot;
-        }
         if (window <= session.Open)
             return new { status = "waiting_for_first_candle", portfolioId = id, market = book.Market, tradingWrites = 0 };
         var tick = await db.Set<PortfolioTick>().AsNoTracking().SingleOrDefaultAsync(t =>
@@ -59,7 +49,7 @@ public sealed partial class PortfolioService
                 PortfolioObservedPrice? mark = null;
                 if (book.Market == "india")
                 {
-                    try { mark = await ReadBrokerCandleAsync(actor, id, ticker, window, candles, limit.Token, ownerCommand: true); }
+                    try { mark = await ReadBrokerCandleAsync(actor, id, ticker, window, candles, limit.Token); }
                     catch (PortfolioError e) when (allowYahoo && e.Message is
                         ("relogin-required" or "quote-permission-denied" or "broker-not-configured" or
                          "provider-unavailable" or "broker-session-changed" or "broker-credential-unavailable")) { }
@@ -77,7 +67,7 @@ public sealed partial class PortfolioService
         var deadline = window == session.Close ? session.Close.Add(FinalCandleGrace) : session.Close;
         if (finished < now || finished >= deadline || PaperEvaluationWindow(session, finished) != window)
             throw Conflict("Evaluation window elapsed. No paper evaluation submitted.");
-        return await ExecuteTickCoreAsync(actor, id, new(Guid.NewGuid(), book.Revision, slot, observations, null, window),
+        return await ExecuteTickCoreAsync(actor, id, new(Guid.NewGuid(), book.Revision, "intraday", observations, null, window),
             allowYahoo, source, ct, ownerCommand: true);
     }
 }

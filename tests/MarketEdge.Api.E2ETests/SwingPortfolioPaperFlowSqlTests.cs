@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 using MarketEdge.Api.Models;
 using MarketEdge.Api.Services;
@@ -52,8 +50,7 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
     [PortfolioSqlFact]
     public async Task AvailableSessionDataPublishesPlanAndScheduledTickFillsOnlyInBand()
     {
-        var handoff = Environment.GetEnvironmentVariable("MARKETEDGE_ZEROCLAW_SQL_HANDOFF");
-        var fixture = new SwingPortfolioPaperFlowFixture(sharedMemoryOnly: handoff is not null);
+        var fixture = new SwingPortfolioPaperFlowFixture();
         await fixture.SeedAsync();
         var owner = new PortfolioActor(Guid.NewGuid(), Guid.NewGuid());
         var planner = owner with { PrincipalId = Guid.NewGuid() };
@@ -77,7 +74,6 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
             db.AddRange(new PortfolioGrant(portfolioId, planner.PrincipalId, true, false),
                 new PortfolioGrant(portfolioId, executor.PrincipalId, false, true));
             await db.SaveChangesAsync();
-            await TelegramOutboxSqlTests.EnableTestTopicAsync(db, owner, portfolioId); // No listener is running.
             Assert.False(await db.Set<PortfolioPlan>().AnyAsync(x => x.PortfolioId == portfolioId));
         }
 
@@ -153,10 +149,8 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
             await VerifyPendingLifecycleAsync(fixture, picks);
             var detail = Json(await service.DetailAsync(owner, portfolioId, default));
             Assert.False(detail.TryGetProperty("watchlistRunPrompt", out _));
-            var selection = handoff is null
-                ? new PortfolioSelectionRequest(context.GetProperty("snapshotId").GetString(), portfolioId,
-                    SwingPortfolioPaperFlowFixture.Target, picks)
-                : await RunZeroClawAsync(handoff, context);
+            var selection = new PortfolioSelectionRequest(context.GetProperty("snapshotId").GetString(), portfolioId,
+                SwingPortfolioPaperFlowFixture.Target, picks);
             foreach (var ungranted in new[] { owner, executor })
             {
                 Assert.Equal(404, (await Assert.ThrowsAsync<PortfolioError>(() =>
@@ -251,22 +245,9 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
             Assert.Equal("already_processed", result.GetProperty("status").GetString());
             Assert.Equal(tick.RequestId, result.GetProperty("runId").GetGuid());
             var plan = await db.Set<PortfolioPlan>().SingleAsync(row => row.Id == planId);
-            var deliveries = await db.Set<TelegramDelivery>().AsNoTracking()
-                .Where(d => d.PortfolioId == portfolioId).ToArrayAsync();
-            Assert.All(deliveries, d => Assert.Equal("pending", d.Status));
-            Assert.Equal(2, deliveries.Count(d => d.Kind == "plan")); // provisional + fresh final; no replay
-            Assert.Contains(deliveries, d => d.Kind == "plan" && d.ReceiptId == planId && d.Message.Contains("PAPERBUY"));
-            var tradeNotice = Assert.Single(deliveries, d => d.Kind == "swing");
-            Assert.Equal(tick.RequestId, tradeNotice.ReceiptId);
-            Assert.Contains("**Entries (1)**\n\n**PAPERBUY**", tradeNotice.Message);
-            Assert.Contains("**Current positions after run (1)**", tradeNotice.Message);
-            Assert.Contains("initial SL 95.00", tradeNotice.Message);
-            Assert.Contains("Total defined open risk: INR 18.588", tradeNotice.Message);
             Assert.Equal(digest, plan.SourceDigest);
             var selections = db.Set<PortfolioPlanSelection>().Where(row => row.PlanId == planId);
             Assert.Equal(2, await selections.CountAsync());
-            if (handoff is not null)
-                Assert.Equal(2, await selections.CountAsync(row => row.Reason == "Selected by the offline model fixture."));
             var position = await db.Set<PortfolioPosition>().SingleAsync(row => row.PortfolioId == portfolioId);
             Assert.Equal("PAPERBUY", position.Ticker);
             var boundThesis = await db.Set<SwingEntryThesis>().AsNoTracking()
@@ -324,43 +305,6 @@ public sealed partial class SwingPortfolioPaperFlowSqlTests
             Assert.Equal(409, archived.Status);
             Assert.Equal("Portfolio is archived.", archived.Message);
         }
-    }
-
-    private static async Task<PortfolioSelectionRequest> RunZeroClawAsync(string script, JsonElement context)
-    {
-        var start = new ProcessStartInfo("pwsh")
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(false)
-        };
-        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-File", script, "-SqlFixtureContext" })
-            start.ArgumentList.Add(argument);
-
-        using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not start the ZeroClaw handoff.");
-        var output = child.StandardOutput.ReadToEndAsync();
-        var errors = child.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        try
-        {
-            await child.StandardInput.WriteAsync(context.GetRawText().AsMemory(), timeout.Token);
-            child.StandardInput.Close();
-            await child.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-        {
-            if (!child.HasExited)
-                child.Kill(entireProcessTree: true);
-            throw new TimeoutException("Timed out waiting for the local ZeroClaw handoff.");
-        }
-
-        var reply = await output;
-        var diagnostics = await errors;
-        Assert.True(child.ExitCode == 0, $"ZeroClaw handoff exited {child.ExitCode}:\n{diagnostics}\n{reply}");
-        return JsonSerializer.Deserialize<PortfolioSelectionRequest>(reply, WebJson)
-            ?? throw new InvalidOperationException("ZeroClaw returned no portfolio selection.");
     }
 
     private static JsonElement Json(object value) => JsonSerializer.SerializeToElement(value, WebJson);

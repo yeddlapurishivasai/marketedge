@@ -13,8 +13,7 @@ public sealed class PortfolioError(int status, string message) : Exception(messa
     public int Status { get; } = status;
 }
 
-public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId, Guid? ScheduleJobId = null,
-    Guid? WatchlistRunId = null, int? NativeScheduleVersion = null)
+public readonly record struct PortfolioActor(Guid TenantId, Guid PrincipalId, Guid? WatchlistRunId = null)
 {
     internal WorkerClaim? Worker { get; init; }
     internal string? ApplicationRole { get; init; }
@@ -284,7 +283,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
         }, ct);
 
     private async Task<T> MutateAsync<T>(PortfolioActor actor, Guid id, string? capability,
-        Func<PaperPortfolio, DateTimeOffset, Task<T>> action, CancellationToken ct, bool interactiveWatchlist = false)
+        Func<PaperPortfolio, DateTimeOffset, Task<T>> action, CancellationToken ct)
     {
         await using IDbContextTransaction tx = await db.Database.BeginTransactionAsync(ct);
         var row = await db.Set<PaperPortfolio>()
@@ -292,18 +291,15 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             .SingleOrDefaultAsync(ct) ?? throw Missing();
         // Claim and commit may share a DbContext across network I/O. Read the locked revision, not the tracked copy.
         if (actor.Worker != null || row.Strategy == ScalpSession.Strategy) await db.Entry(row).ReloadAsync(ct);
-        await AuthorizeAsync(row, actor, capability, ct, interactiveWatchlist);
+        await AuthorizeAsync(row, actor, capability, ct);
         if (row.Archived) throw Conflict("Portfolio is archived.");
         var result = await action(row, clock.GetUtcNow());
-        if (actor.ScheduleJobId is { } job && capability is not null)
-            await CheckScheduleFenceAsync(row, actor.PrincipalId, job, capability, clock.GetUtcNow(), ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return result;
     }
 
-    private async Task AuthorizeAsync(PaperPortfolio row, PortfolioActor actor, string? capability, CancellationToken ct,
-        bool interactiveWatchlist = false)
+    private async Task AuthorizeAsync(PaperPortfolio row, PortfolioActor actor, string? capability, CancellationToken ct)
     {
         if (row.TenantId != actor.TenantId) throw Missing();
         if (row.Strategy == ScalpSession.Strategy && capability != null) throw Missing();
@@ -319,7 +315,7 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             return;
         }
         var grants = db.Set<PortfolioGrant>().AsNoTracking().Where(x => x.PortfolioId == row.Id && x.PrincipalId == actor.PrincipalId);
-        var allowed = AzureSwingBinding.For(config, row)?.Allows(actor, capability, interactiveWatchlist) == true || (capability switch
+        var allowed = capability switch
         {
             "plan" => await grants.AnyAsync(x => x.CanPlan, ct),
             "execute" => await grants.AnyAsync(x => x.CanExecute, ct),
@@ -327,17 +323,9 @@ public sealed partial class PortfolioService(MarketEdgeDbContext db, TimeProvide
             "updatePositions" => await grants.AnyAsync(x => x.CanUpdatePositions, ct),
             "closePositions" => await grants.AnyAsync(x => x.CanClosePositions, ct),
             _ => false
-        });
+        };
         if (!allowed)
             throw Missing();
-        if (actor.NativeScheduleVersion is { } nativeVersion)
-        {
-            if (capability != "manualPaperRun" || !await db.Set<SwingSchedule>().AsNoTracking()
-                .AnyAsync(s => s.PortfolioId == row.Id && s.Enabled && s.Version == nativeVersion, ct))
-                throw Conflict("Native paper schedule changed or was disabled.");
-        }
-        if (actor.ScheduleJobId is { } jobId)
-            await CheckScheduleFenceAsync(row, actor.PrincipalId, jobId, capability, clock.GetUtcNow(), ct);
     }
 
     private IQueryable<PortfolioPosition> Positions(PaperPortfolio row) =>

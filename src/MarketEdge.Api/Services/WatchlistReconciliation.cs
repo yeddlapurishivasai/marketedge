@@ -25,13 +25,13 @@ public sealed partial class PortfolioService
         DateOnly? scheduledSession = null) =>
         MutateAsync<WatchlistReconciliation>(actor, id, "plan", async (row, now) =>
         {
-            var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession, actor);
-            // A manual preview during the tenth open session must not expire today's tradable item.
+            var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession);
+            // Reconciliation during the tenth open session must not expire today's tradable item.
             var effective = now < previous.Close ? previous.Date : upcoming.Date;
             var counts = await ReconcileWatchlistAsync(row, actor, effective, now, null, null, ct);
             if (counts.Expired + counts.Invalidated != 0) Bump(row);
             return new(upcoming.Date, row.Revision, counts.Expired, counts.Invalidated);
-        }, ct, interactiveWatchlist: scheduledSession is null);
+        }, ct);
 
     private sealed record CompletedClose(string Ticker, DateOnly Date, decimal Price);
 

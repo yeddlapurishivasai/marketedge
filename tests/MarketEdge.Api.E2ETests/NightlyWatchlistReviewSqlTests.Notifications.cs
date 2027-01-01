@@ -14,6 +14,18 @@ public sealed partial class NightlyWatchlistReviewSqlTests
         var s = await Scenario.CreateAsync();
         await using var db = s.Fixture.Open();
         var names = await AddNotificationCandidatesAsync(s, db);
+        var tenant = s.Owner.TenantId;
+        var destination = new PortfolioDestination
+        {
+            Id = Guid.NewGuid(), TenantId = tenant, Name = "Topic", ChatId = -10001, ThreadId = 10,
+            Enabled = true, Version = 1, BotVersion = 1
+        };
+        db.Add(new PortfolioBot { TenantId = tenant, Version = 1 });
+        await db.SaveChangesAsync();
+        db.Add(destination);
+        await db.SaveChangesAsync();
+        db.Add(new PortfolioSubscription(tenant, s.Id, destination.Id, Guid.NewGuid()));
+        await db.SaveChangesAsync();
         var service = s.Service(db);
         var source = new SwingPortfolioContextService(db);
         var screen = Json(await service.NightlyReviewScreenAsync(s.Run, s.Id, source, default));
@@ -53,29 +65,17 @@ public sealed partial class NightlyWatchlistReviewSqlTests
         var saved = await db.Set<WatchlistReviewRun>().AsNoTracking().SingleAsync(r => r.PortfolioId == s.Id);
         var persisted = JsonSerializer.Deserialize<WatchlistReviewResult>(saved.ResultJson, WebJson)!;
         Assert.Equal(Json(result).GetRawText(), Json(persisted).GetRawText());
-        var replay = await service.SubmitNightlyReviewAsync(s.Run, s.Id, request, source, default);
-        Assert.Equal(Json(result).GetRawText(), Json(replay).GetRawText());
-
-        var config = NativePaperDeliveryTests.Configuration(s.Owner, s.Run, s.Id, "india");
-        var cipher = new TelegramTokenCipher(config);
-        await TelegramOutboxSqlTests.EnableTestTopicAsync(db, s.Owner, s.Id);
-        var bot = await db.Set<TelegramOwnerBot>().SingleAsync(b => b.OwnerId == s.Owner.PrincipalId);
-        bot.Ciphertext = cipher.Protect(bot, $"{bot.BotUserId}:{new string('F', 35)}");
-        await db.SaveChangesAsync();
-        var sender = new NativePaperDeliveryTests.Sender();
-        var notifications = new TelegramSettingsService(db, s.Fixture.Clock, cipher);
-        await notifications.SendWatchlistAsync(s.Run, s.Id,
-            new(s.Run.WatchlistRunId!.Value, PlanId: result.PlanId, RunStatus: "reviewed",
-                RunSummary: new(9999, ["FORGED"], ["FORGED"])), config, sender, default);
-        var text = string.Join("\n", sender.Messages.Select(m => m.Text));
+        var parts = await db.Set<PortfolioNotificationPart>().Where(p => p.PortfolioId == s.Id && p.EventId == saved.Id)
+            .OrderBy(p => p.Part).Select(p => p.Message).ToArrayAsync();
+        var messages = parts.Select(TelegramMessageFormatting.Render).ToArray();
+        var text = string.Join("\n", messages.Select(m => m.Text));
         Assert.Contains($"Looked at: {screened}\nShortlisted: 10\nSelected: 0", text);
         Assert.Contains("Chart-reviewed new finalists (1)", text);
         Assert.Contains("AI-shortlisted finalists", text);
         Assert.All(names, ticker => Assert.Contains(ticker, text));
         Assert.DoesNotContain("Counts unavailable for this run", text);
-        Assert.DoesNotContain("FORGED", text);
-        Assert.Contains(sender.Formatted, message => message.Entities.Count > 0);
-        Assert.All(sender.Formatted, message => Assert.DoesNotContain("**", message.Text));
+        Assert.Contains(messages, message => message.Entities.Count > 0);
+        Assert.All(messages, message => Assert.DoesNotContain("**", message.Text));
         await AssertNoTradesAsync(db, s.Id);
     }
 

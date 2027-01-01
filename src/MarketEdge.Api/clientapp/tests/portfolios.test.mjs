@@ -355,7 +355,7 @@ test('daily activity keeps same-tick order, exchange times, unavailable data and
     ], details: [
       { id: 'a', at, kind: 'opening', amount: 500, detail: 'Opening balance' },
       { id: 'b', at, kind: 'watchlist_added', detail: 'WATCH1' },
-      { id: 'c', at, kind: 'created', detail: 'Claw portfolio created.' },
+      { id: 'c', at, kind: 'created', detail: 'Legacy portfolio created.' },
     ] },
     { date: '2026-11-25', trades: [], details: [] },
   ] };
@@ -368,7 +368,8 @@ test('daily activity keeps same-tick order, exchange times, unavailable data and
   assert.match(html, /is-loss">-₹1\.25/);
   assert.match(html, /Reason: <\/span>—/);
   assert.match(html, /<details><summary>Funding[\s\S]*₹500\.00[\s\S]*Opening balance[\s\S]*Approved watchlist additions[\s\S]*<\/details>/);
-  assert.doesNotMatch(html, /Claw|undefined|null/);
+  assert.match(html, /Paper portfolio created\./);
+  assert.doesNotMatch(html, /Legacy portfolio|undefined|null/);
   assert.match(html, /No trades or stop changes/);
 });
 
@@ -529,7 +530,6 @@ test('agent derivatives show contracts and direction, use server P&L, and distin
   const html = renderHistory('positions', { ...detail, positions: [contract] });
   assert.match(html, /short · 2 option contracts × 50/);
   assert.match(html, /Legacy simulation/);
-  assert.doesNotMatch(html, /Claw/);
   assert.match(html, /No Swing stop/);
   assert.match(html, /Entry collateral ₹2,000\.00/);
   assert.match(html, /aria-label="Record simulated close for INDEX SEP 6000 CALL"/);

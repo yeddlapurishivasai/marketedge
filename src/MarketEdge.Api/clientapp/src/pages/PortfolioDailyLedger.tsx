@@ -60,7 +60,7 @@ export function PortfolioActivityDays({ page, currency, scalping = false }: {
           {time(item.at)}
           <strong>{detailLabels[item.kind] ?? item.kind.replaceAll('_', ' ')}</strong>
           {item.amount != null && (!scalping || currency === 'INR') && <span>{money(item.amount)}</span>}
-          {item.detail && <span>{item.detail.replace(/\bClaw portfolio\b/gi, 'Paper portfolio')}</span>}
+          {item.detail && <span>{item.kind === 'created' ? 'Paper portfolio created.' : item.detail}</span>}
         </li>)}</ol>
       </details>}
     </section>)}

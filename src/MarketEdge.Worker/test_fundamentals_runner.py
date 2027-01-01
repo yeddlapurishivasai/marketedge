@@ -41,5 +41,20 @@ class FundamentalsRunnerTests(unittest.TestCase):
         connect.assert_not_called()
 
 
+class ScannerDeliveryTests(unittest.TestCase):
+    def test_unclaimed_redelivery_stops_before_market_data_or_breakouts(self):
+        from scanners.runner import run_scanner_job
+        conn = MagicMock()
+        conn.cursor.return_value.execute.return_value.fetchone.return_value = None
+        with patch("scanners.runner.get_connection", return_value=conn), \
+                patch("scanners.runner.load_universe") as load, \
+                patch("scanners.runner.update_job_status") as update, \
+                self.assertLogs("scanners.runner", level="WARNING"):
+            run_scanner_job({"market": "us", "runId": 42})
+        load.assert_not_called()
+        update.assert_not_called()
+        conn.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

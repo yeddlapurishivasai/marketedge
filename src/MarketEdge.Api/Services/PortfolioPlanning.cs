@@ -106,8 +106,7 @@ public sealed partial class PortfolioService
         {
             if (request.PortfolioId != id || request.Watchlist is null or { Count: > MaxWatchlist })
                 throw Invalid("Invalid portfolio or watchlist size.");
-            var input = await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: finalistTickers is not null,
-                caller: finalistTickers is null ? null : actor);
+            var input = await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: finalistTickers is not null);
             if (request.TargetSession != input.Next.Date)
                 throw Conflict("The requested target session is no longer the next verified session.");
             var snapshot = input.Snapshot(row.Revision, scheduledSession);
@@ -161,10 +160,9 @@ public sealed partial class PortfolioService
             row.LastRunAt = now;
             Bump(row);
             Event(row, actor, "plan_published", $"{rank} selections for {input.Next.Date:yyyy-MM-dd}.", now);
-            await EnqueueTelegramPlanAsync(row, plan, picks.Select(x => x.Candidate.Ticker).ToArray(), now, ct);
             return new PortfolioPlanResult(plan.Id, plan.TargetSession, picks.Select(x => x.Candidate.Ticker).ToArray(),
                 true, row.Revision);
-        }, ct, interactiveWatchlist: scheduledSession is null && finalistTickers is not null);
+        }, ct);
 
     private static decimal ValidatePickTerms(PortfolioPick pick, SwingPortfolioCandidate candidate)
     {
@@ -248,7 +246,7 @@ public sealed partial class PortfolioService
     }
 
     private async Task<(PortfolioExchangeSession Previous, PortfolioExchangeSession Next)> PlanningSessionsAsync(
-        PaperPortfolio row, DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession, PortfolioActor? caller = null)
+        PaperPortfolio row, DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession)
     {
         if (row.Archived) throw Conflict("Portfolio is archived.");
         if (row.Strategy != "long_swing") throw Conflict("Watchlist planning is available only for Long Swing portfolios.");
@@ -260,18 +258,13 @@ public sealed partial class PortfolioService
             if (isIntraday || previous.Date != intended || intended != DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, exchange).DateTime))
                 throw Conflict("Scheduled watchlist planning requires the intended verified session to have closed today in its exchange timezone.");
         }
-        var current = isIntraday && scheduledSession is null && caller is { ScheduleJobId: null, Worker: null } chat
-            && AzureSwingBinding.For(config, row)?.ChatPlanner == chat.PrincipalId;
-        if (!current) return (previous, NextReviewWindow(previous));
-        var prior = await Openings(row, now).Where(x => x.Close <= previous.Open)
-            .OrderByDescending(x => x.Date).FirstOrDefaultAsync(ct) ?? throw Conflict("No prior completed session.");
-        return (prior, previous);
+        return (previous, NextReviewWindow(previous));
     }
 
     private async Task<PlanningInput> PlanningInputAsync(PaperPortfolio row, SwingPortfolioContextService source,
-        DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession, bool budgeted = false, PortfolioActor? caller = null)
+        DateTimeOffset now, CancellationToken ct, DateOnly? scheduledSession, bool budgeted = false)
     {
-        var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession, caller);
+        var (previous, upcoming) = await PlanningSessionsAsync(row, now, ct, scheduledSession);
         var evidence = await source.BuildAsync(row.Market, previous.Date, now, ct, now < previous.Close);
         if (!evidence.Ready || string.IsNullOrEmpty(evidence.SourceDigest))
             throw Conflict($"Session data is not available ({string.Join(", ", evidence.Blockers)}).");
@@ -309,7 +302,7 @@ public sealed partial class PortfolioService
         {
             var row = PlanningCandidateRow(input, candidate);
             var line = JsonSerializer.Serialize(row, PlanningJson);
-            // Reserve room for the Claw envelope, tool wrappers and per-row metadata.
+            // Reserve room for the prompt envelope and per-row metadata.
             int rowTokens = PlanningTokenizer.Value.CountTokens(line) + 32;
             int rowBytes = Encoding.UTF8.GetByteCount(line) + 128;
             if (tokens + rowTokens > CandidateTokenBudget || bytes + rowBytes > CandidateByteBudget) continue;

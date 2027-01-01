@@ -666,7 +666,5 @@ public sealed class PortfolioAutomationSqlTests
             return Task.FromResult(IndexPrice);
         }
         public Task TestAsync(string token, long chat, int thread, CancellationToken ct) => throw new NotSupportedException();
-        public Task SendPrivateAsync(string token, long chat, string text, CancellationToken ct) => throw new NotSupportedException();
-        public Task SendWatchlistAsync(string token, long chat, int thread, string text, CancellationToken ct) => throw new NotSupportedException();
     }
 }

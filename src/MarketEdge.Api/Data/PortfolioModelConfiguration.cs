@@ -11,7 +11,6 @@ public static class PortfolioModelConfiguration
     public static void ConfigurePortfolios(this ModelBuilder builder)
     {
         builder.ConfigureWatchlistProposals();
-        builder.ConfigureTelegramOutbox();
         builder.Entity<ScalpConfiguration>().HasOne<PortfolioAutomation>().WithOne()
             .HasForeignKey<ScalpConfiguration>(x => x.PortfolioId);
         builder.Entity<ScalpRun>();
@@ -37,8 +36,6 @@ public static class PortfolioModelConfiguration
         builder.Entity<PortfolioGrant>().ToTable("Grants", "portfolio").HasKey(x => new { x.PortfolioId, x.PrincipalId });
         builder.Entity<PortfolioExchangeSession>().ToTable("OpeningCandles", "portfolio").HasKey(x => new { x.Market, x.Date });
         builder.Entity<PortfolioExchangeSession>().Property(x => x.CandleClose).HasPrecision(19, 6);
-        builder.Entity<SwingSchedule>().ToTable("SwingSchedules", "portfolio").HasKey(x => x.PortfolioId);
-        builder.Entity<SwingScheduleJob>().ToTable("SwingScheduleJobs", "portfolio");
         builder.Entity<PortfolioPlan>().ToTable("Plans", "portfolio");
         builder.Entity<PortfolioPlanSelection>().ToTable("PlanSelections", "portfolio")
             .HasKey(x => new { x.PortfolioId, x.PlanId, x.Ticker });
@@ -81,13 +78,6 @@ public static class PortfolioModelConfiguration
         budgets.ToTable("WatchlistBudgetReservations", "portfolio").HasKey(x => new { x.PortfolioId, x.TargetSession });
         budgets.Property(x => x.SnapshotId).HasColumnType("varchar(128)");
         budgets.HasOne<PaperPortfolio>().WithMany().HasForeignKey(x => x.PortfolioId).OnDelete(DeleteBehavior.NoAction);
-        var tickets = builder.Entity<WatchlistPreviewTestTicket>();
-        tickets.ToTable("WatchlistPreviewTestTickets", "portfolio").HasKey(x => x.Id);
-        tickets.Property(x => x.Id).ValueGeneratedNever();
-        tickets.Property(x => x.SnapshotId).HasColumnType("varchar(64)");
-        tickets.HasIndex(x => new { x.PortfolioId, x.TargetSession, x.Slot }).IsUnique();
-        tickets.HasOne<PortfolioPlan>().WithMany().HasForeignKey(x => new { x.PortfolioId, x.AcceptedPlanId })
-            .HasPrincipalKey(x => new { x.PortfolioId, x.Id }).OnDelete(DeleteBehavior.NoAction);
         builder.Entity<PortfolioCommand>().ToTable("Commands", "portfolio");
         builder.Entity<PortfolioTick>().ToTable("Ticks", "portfolio").HasKey(x => new { x.PortfolioId, x.RequestId });
         builder.Entity<PortfolioFill>().ToTable("Fills", "portfolio");

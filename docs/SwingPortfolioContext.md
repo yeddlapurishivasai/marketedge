@@ -1,16 +1,13 @@
 # Swing session data
 
-The Claw planner reads `dbo.SwingPortfolioContextAvailable`, using the latest completed weekly
+The portfolio worker reads `dbo.SwingPortfolioContextAvailable`, using the latest completed weekly
 Stage 2 run and the stored data for the current trading session or latest session that has
 opened. The usual run is after hours; an intraday call returns what is available and identifies
 the current candle as provisional. Missing data does not block the rest of the session. A
 provisional candle does not confirm a daily swing low or update a daily moving average.
 Technical hits are scoped to the session date, and fundamental ideas are the latest active
-ones available at the read cutoff. The planner still needs a weekly Stage 2 run and an exchange
-calendar. A successful response may have zero candidates. A granted planner can fetch context
-and publish a next-session watchlist for a non-archived Long Swing portfolio without an executor.
-The watchlist does not bypass execution checks.
-After reconciling pending setups, Claw reads `GET /api/portfolios/{id}/agent/screen`.
+ones available at the read cutoff. A successful response may have zero candidates.
+After reconciling pending setups, the worker builds the nightly review screen.
 `eligibleCount` equals the length of `candidates`: every newly eligible Stage 2 technical
 or long fundamental hit appears, including those outside the former 150-row shortlist.
 Waiting, held and already-used setups are excluded by the publication eligibility rules.
@@ -35,46 +32,8 @@ Daily summary fields use the last valid completed bar (`completedBarSession`):
 Unknowns or unusable denominators stay null. The range, EMA and volume calculations
 do not bridge invalid stored OHLCV rows or include the provisional session candle.
 
-Under the same `/agent` prefix, `POST /finalists` accepts `{snapshotId,tickers}` and
-returns full charts for precisely those 0–10 distinct eligible tickers, in the requested
-order. `POST /finalists/submit` takes `{snapshotId,tickers,selection}`, where `selection`
-is the existing selection object with the same snapshot ID. Only picks in that finalist
-scope can publish. Both stages recheck portfolio grants, session, source and revision.
-Pass the same optional `scheduledSession=YYYY-MM-DD` throughout, including reservation
-and submit; this is the completed evidence session, not the next session. Nonempty
-screens require a matching `POST /screen/reserve` permit before finalist context or
-publication. Empty screens may publish zero new picks without reserving or calling a
-model. Reads of an already accepted run return `acceptedPlan` instead of candidates.
-The former public `/context` and `/plan` routes are retired.
-
-**Manual force preview** is a research-only alternative when an accepted plan already
-exists for the current target. `GET /agent/preview/screen` returns the normal eligible
-screen plus `preview: true` and `acceptedPlanId`; it never returns the old selections
-as candidates. Its snapshot binds the accepted plan, revision and fresh evidence and
-cannot publish a plan. `POST /agent/preview/reserve` and `POST /agent/preview/finalists`
-take the same bodies as their ordinary counterparts. Preview uses the **ordinary single
-reservation per portfolio and target first**. With no accepted plan or no funding,
-it returns `409`. No extra attempts are enabled by default.
-
-For manual tests only, an operator may pre-provision up to two durable slots in
-`portfolio.WatchlistPreviewTestTickets` for the specific portfolio, target and accepted
-plan. The elevated profile for this retest is India Swing only: Claw checks both its
-bound market and the returned screen market before reservation. Ordinary US previews
-are unchanged. Clients cannot create or select tickets. Once the ordinary reservation exists,
-the screen offers the lowest available slot. The opaque snapshot binds the ticket,
-planner, accepted plan, portfolio revision and current evidence. Reserving consumes
-exactly that slot, atomically with its audit entry, without altering the ordinary spend.
-Only an extra ticket advertises `testMaxMicroUsd: 200000` on its preview screen and
-returns a matching $0.20 grant on reservation; ordinary runs and base previews keep
-their $0.15 cap. Two slots authorize at most $0.40 extra. A failed or uncertain run never refunds the ticket:
-repeating the same snapshot returns `409`, not the next ticket. The same planner can
-read scoped finalist detail for that consumed snapshot while it is still current.
-Normal runs and publication cannot spend these slots. After a successful reservation, use its snapshot
-directly for finalists; don't restart the screen. An empty preview can finish without
-reserving. Preview rejects `scheduledSession`, does not reconcile waiting setups, and
-has no submit route. It changes no trading state; only reservation and audit writes
-are possible.
-
+The [nightly review](unattended-paper-schedule.md#nightly-watchlist-review-and-selection)
+validates the snapshot and the selected finalists before publishing a watchlist.
 For each supplied India or US candidate, `technical.stage2` carries the stock's stored
 `quadrant`, `adClassification`, `adRatio` and `classification` from that same weekly run.
 Missing values remain null. Foundry weighs alignment or Stage 2 re-entry alongside the
@@ -92,8 +51,8 @@ comparative thesis. Neither eligibility nor the execution stop/trailing rule cha
 
 ## Optional evidence certification
 
-Certification is retained for separate audit and verification. It is not required for Claw
-planning or execution. The API runtime needs `EXECUTE` on `dbo.SwingPortfolioContextAvailable`,
+Certification is retained for separate audit and verification. It is not required for
+planning or execution. The portfolio worker needs `EXECUTE` on `dbo.SwingPortfolioContextAvailable`,
 not on the certification import procedure. The legacy certified read described below remains
 available to audit existing certifications.
 

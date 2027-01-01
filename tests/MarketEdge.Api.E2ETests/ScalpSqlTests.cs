@@ -16,6 +16,17 @@ namespace MarketEdge.Api.E2ETests;
 [Collection("Portfolio Telegram SQL")]
 public sealed class ScalpSqlTests
 {
+    private sealed class RecordingTopicSender : ITelegramTopicTestSender
+    {
+        public List<TelegramFormattedMessage> Formatted { get; } = [];
+        public Task TestAsync(string botToken, long chat, int thread, CancellationToken ct) => throw new NotSupportedException();
+        public Task SendFormattedAsync(string botToken, long chat, int thread, TelegramFormattedMessage message, CancellationToken ct)
+        {
+            Formatted.Add(message);
+            return Task.CompletedTask;
+        }
+    }
+
     private static readonly DateOnly Day = new(2026, 12, 18);
     private readonly PortfolioActor owner = new(Guid.NewGuid(), Guid.NewGuid());
     private readonly EphemeralDataProtectionProvider keys = new();
@@ -645,7 +656,7 @@ public sealed class ScalpSqlTests
         Assert.False(await db.Set<ScalpRun>().AnyAsync(r => r.PortfolioId == book.Id && !r.Simulation));
         var other = owner with { PrincipalId = Guid.NewGuid() };
         await Assert.ThrowsAsync<PortfolioError>(() => service.SimulationsAsync(other, book.Id, default));
-        var sender = new NativePaperDeliveryTests.Sender();
+        var sender = new RecordingTopicSender();
         var notifications = new PortfolioNotifications(db, fixture.Clock, keys, sender, NullLogger<PortfolioNotifications>.Instance);
         var ours = await db.Set<PortfolioNotificationPart>().AsNoTracking().Where(p => p.PortfolioId == book.Id).Select(p => p.Id).ToListAsync();
         Assert.True(ours.Count >= 3);
@@ -660,7 +671,7 @@ public sealed class ScalpSqlTests
             Assert.Equal(TelegramMessageFormatting.Render(expected.Message!).Text, delivered.Text);
             Assert.NotEmpty(delivered.Entities);
         }
-        Assert.Equal(ours.Count, sender.Messages.Count);
+        Assert.Equal(ours.Count, sender.Formatted.Count);
         var delivery = Assert.Single((await service.ScalpRunAsync(owner, book.Id, second.Run.Id, true, default)).Deliveries);
         Assert.Equal((7, ours.Count, 0), (delivery.Thread, delivery.Sent, delivery.Pending));
         feed.OptionAccount = data;

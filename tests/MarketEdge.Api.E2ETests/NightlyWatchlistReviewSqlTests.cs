@@ -3,7 +3,6 @@ using MarketEdge.Api.Data;
 using MarketEdge.Api.Models;
 using MarketEdge.Api.Services;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 
 namespace MarketEdge.Api.E2ETests;
 
@@ -15,7 +14,7 @@ public sealed partial class NightlyWatchlistReviewSqlTests
     private static readonly DateOnly Target = SwingPortfolioPaperFlowFixture.Target;
 
     [PortfolioSqlFact]
-    public async Task OnlyBoundExplicitRunsCanReadCompleteEvidenceAndReserveExactlyOnce()
+    public async Task OnlyClaimedReviewJobsCanReadCompleteEvidenceAndReserveExactlyOnce()
     {
         var s = await Scenario.CreateAsync();
         await using var db = s.Fixture.Open();
@@ -36,7 +35,7 @@ public sealed partial class NightlyWatchlistReviewSqlTests
         {
             s.Owner, s.Planner with { WatchlistRunId = Guid.NewGuid() },
             s.Run with { WatchlistRunId = null },
-            s.Run with { ScheduleJobId = Guid.NewGuid() },
+            s.Run with { Worker = null },
             s.Run with { TenantId = Guid.NewGuid() }
         })
         {
@@ -45,8 +44,8 @@ public sealed partial class NightlyWatchlistReviewSqlTests
             await ErrorAsync(404, () => service.NightlyReviewContextAsync(actor, s.Id, request, source, default));
             await ErrorAsync(404, () => service.SubmitNightlyReviewAsync(actor, s.Id, submission, source, default));
         }
-        await ErrorAsync(404, () => new PortfolioService(db, s.Fixture.Clock)
-            .NightlyReviewScreenAsync(s.Run, s.Id, source, default));
+        await ErrorAsync(409, () => service.NightlyReviewScreenAsync(
+            s.Run with { Worker = s.Run.Worker! with { LeaseId = Guid.NewGuid() } }, s.Id, source, default));
         await ErrorAsync(409, () => service.NightlyReviewContextAsync(s.Run, s.Id, request, source, default));
         await ErrorAsync(409, () => service.SubmitNightlyReviewAsync(s.Run, s.Id, submission, source, default));
         var before = await StateAsync(db, s.Id);
@@ -98,7 +97,7 @@ public sealed partial class NightlyWatchlistReviewSqlTests
     }
 
     [PortfolioSqlFact]
-    public async Task CompleteReviewPreservesOriginalTermsReplaysReusesPlanAndExecutesGlobalPriority()
+    public async Task CompleteReviewPreservesOriginalTermsRejectsStaleClaimsAndExecutesRerunPriority()
     {
         var s = await Scenario.CreateAsync();
         await using var db = s.Fixture.Open();
@@ -153,8 +152,7 @@ public sealed partial class NightlyWatchlistReviewSqlTests
         await AssertNoTradesAsync(db, s.Id);
 
         var published = await StateAsync(db, s.Id);
-        var replay = await service.SubmitNightlyReviewAsync(s.Run, s.Id, request, source, default);
-        Assert.Equal(Json(result).GetRawText(), Json(replay).GetRawText());
+        await ErrorAsync(409, () => service.SubmitNightlyReviewAsync(s.Run, s.Id, request, source, default));
         Assert.Equal(published, await StateAsync(db, s.Id));
         var changed = request with { Selection = request.Selection with
         {
@@ -164,7 +162,7 @@ public sealed partial class NightlyWatchlistReviewSqlTests
         await ErrorAsync(409, () => service.ReserveNightlyReviewAsync(s.Run, s.Id, new(snapshot, Target), source, default));
         Assert.Equal(published, await StateAsync(db, s.Id));
 
-        var nextRun = s.Run with { WatchlistRunId = Guid.NewGuid() };
+        var nextRun = await s.ClaimReviewAsync(db, 1);
         var nextScreen = Json(await service.NightlyReviewScreenAsync(nextRun, s.Id, source, default));
         var nextSnapshot = nextScreen.GetProperty("snapshotId").GetString()!;
         Assert.NotEqual(snapshot, nextSnapshot);
@@ -177,8 +175,8 @@ public sealed partial class NightlyWatchlistReviewSqlTests
         var nextRequest = new SubmitWatchlistReview(nextSnapshot, [],
             new(nextSnapshot, s.Id, Target, [], nextDecisions, request.Selection.Priority));
         var reused = await service.SubmitNightlyReviewAsync(nextRun, s.Id, nextRequest, source, default);
-        Assert.Equal(result.PlanId, reused.PlanId);
-        Assert.Equal(2, await db.Set<PortfolioPlan>().CountAsync(p => p.PortfolioId == s.Id));
+        Assert.NotEqual(result.PlanId, reused.PlanId);
+        Assert.Equal(3, await db.Set<PortfolioPlan>().CountAsync(p => p.PortfolioId == s.Id));
         Assert.Equal(2, await db.Set<WatchlistReviewRun>().CountAsync(r => r.PortfolioId == s.Id));
         Assert.Equal(original, await OriginalsAsync(db, s.Id));
         await AssertNoTradesAsync(db, s.Id);
@@ -401,9 +399,15 @@ public sealed partial class NightlyWatchlistReviewSqlTests
         internal Dictionary<string, PortfolioWatchItem> Items { get; } = [];
         internal IEnumerable<PortfolioWatchItem> Unavailable =>
             new[] { "no-thesis", "short", "stale", "bad-bar" }.Select(role => Items[role]);
-        private IConfiguration Configuration { get; set; } = null!;
+        internal PortfolioService Service(MarketEdgeDbContext db) => new(db, Fixture.Clock);
 
-        internal PortfolioService Service(MarketEdgeDbContext db) => new(db, Fixture.Clock, Configuration);
+        internal async Task<PortfolioActor> ClaimReviewAsync(MarketEdgeDbContext db, int? attempt = null)
+        {
+            var service = Service(db);
+            await service.QueueReviewAsync(Owner, Id, new(1, null, Target, attempt), default);
+            var claim = Assert.IsType<WorkerClaim>(await service.ClaimJobAsync(Owner, Id, true, default));
+            return Owner with { Worker = claim, WatchlistRunId = claim.JobId };
+        }
 
         internal async Task<string> ReserveAsync(PortfolioService service, SwingPortfolioContextService source)
         {
@@ -451,19 +455,17 @@ public sealed partial class NightlyWatchlistReviewSqlTests
             await db.SaveChangesAsync();
 
             s.Planner = s.Owner with { PrincipalId = Guid.NewGuid() };
-            s.Run = s.Owner with { PrincipalId = Guid.NewGuid(), WatchlistRunId = Guid.NewGuid() };
             s.Executor = s.Owner with { PrincipalId = Guid.NewGuid() };
             s.Id = (await new PortfolioService(db, s.Fixture.Clock).CreateAsync(s.Owner,
                 new("Nightly SQL " + Guid.NewGuid().ToString("N"), "india", 10_000m, "Fixture preferences.", "fixture"), default)).Id;
-            s.Configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            var model = new PortfolioModel
             {
-                ["Portfolios:AzureSwing:TenantId"] = s.Owner.TenantId.ToString(),
-                ["Portfolios:AzureSwing:OwnerId"] = s.Owner.PrincipalId.ToString(),
-                ["Portfolios:AzureSwing:india"] = s.Id.ToString(),
-                ["Portfolios:AzureSwing:ChatPlanner"] = s.Run.PrincipalId.ToString(),
-                ["Portfolios:AzureSwing:Planner"] = s.Planner.PrincipalId.ToString(),
-                ["Portfolios:AzureSwing:Executor"] = s.Executor.PrincipalId.ToString()
-            }).Build();
+                Id = Guid.NewGuid(), TenantId = s.Owner.TenantId, Name = "Fixture", Enabled = true,
+                Version = 1, InputRate = 1, OutputRate = 1, ContextTokens = 100000, OutputTokens = 1000
+            };
+            db.AddRange(model, new PortfolioGrant(s.Id, s.Executor.PrincipalId, false, true));
+            await db.SaveChangesAsync();
+            db.Add(new PortfolioAutomation { PortfolioId = s.Id, TenantId = s.Owner.TenantId, ModelId = model.Id, Version = 1 });
             string[] roles = ["keep", "wait", "suspend", "retire", "no-thesis", "short", "stale", "bad-bar", "expired", "future", "inactive"];
             var tickers = roles.ToDictionary(role => role, _ => Ticker());
             db.AddRange(tickers.Values.Append(s.NewTicker)
@@ -526,6 +528,7 @@ public sealed partial class NightlyWatchlistReviewSqlTests
             var stop = Assert.Single(candidate.ConfirmedSwingLows);
             s._stopEvidenceId = stop.Key;
             Assert.Equal(95m, stop.Value);
+            s.Run = await s.ClaimReviewAsync(db);
             return s;
         }
 

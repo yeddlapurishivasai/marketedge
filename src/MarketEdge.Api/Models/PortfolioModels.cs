@@ -33,13 +33,6 @@ public sealed record PortfolioCashEntry(Guid Id, Guid PortfolioId, Guid RequestI
 public sealed record PortfolioActivity(Guid Id, Guid PortfolioId, Guid ActorId, string Kind, string Detail, DateTimeOffset At);
 public sealed record WatchlistBudgetReservation(Guid PortfolioId, DateOnly TargetSession, string SnapshotId,
     Guid ActorId, DateTimeOffset ReservedAt, int MaxMicroUsd);
-internal sealed record WatchlistPreviewTestTicket(Guid Id, Guid PortfolioId, DateOnly TargetSession,
-    Guid AcceptedPlanId, int Slot, DateTimeOffset IssuedAt, Guid IssuedBy)
-{
-    public DateTimeOffset? ConsumedAt { get; private set; }
-    public Guid? ConsumedBy { get; private set; }
-    public string? SnapshotId { get; private set; }
-}
 public sealed record WatchlistBudgetRequest(string SnapshotId, DateOnly TargetSession);
 public sealed record WatchlistBudgetPermit(Guid PortfolioId, string SnapshotId, DateOnly TargetSession, bool Reserved, int MaxMicroUsd);
 public sealed record PortfolioTick(Guid PortfolioId, Guid RequestId, DateOnly Session, string Slot, DateTimeOffset At,
