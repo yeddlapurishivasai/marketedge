@@ -76,7 +76,7 @@ public sealed class MarketEdgeAccessTests
         builder.Services.AddDbContext<ExecutionLedger>(o => o.UseSqlServer(conn));
         builder.Services.AddScoped<PortfolioService>();
         builder.Services.AddScoped<PortfolioExceptionFilter>();
-        builder.Services.AddControllers(o => o.Conventions.Add(new PaperPortfolioRoutes())).AddApplicationPart(typeof(PortfoliosController).Assembly);
+        builder.Services.AddControllers().AddApplicationPart(typeof(PortfoliosController).Assembly);
         await using var app = builder.Build();
         app.Use(async (ctx, next) =>
         {

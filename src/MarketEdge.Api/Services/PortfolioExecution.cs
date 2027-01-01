@@ -103,8 +103,6 @@ public sealed partial class PortfolioService
         MutateAsync<object>(actor, id, ownerCommand ? "manualPaperRun" : "execute", async (row, now) =>
         {
             RequireLegacyMonitorStrategy(row);
-            if (actor.ScheduleJobId is not null && request.Slot is not ("morning" or "afternoon"))
-                throw Conflict("Unattended Swing jobs cannot use manual or command slots.");
             if (request.RequestId == Guid.Empty || request.Observations is null or { Count: > 150 }
                 || request.Slot is not ("morning" or "afternoon" or "intraday" or "close")
                 || (request.Slot == "close") != request.CommandId.HasValue
@@ -240,7 +238,8 @@ public sealed partial class PortfolioService
             row.LastRunAt = now;
             Bump(row);
             var result = new SwingRunResult("processed", request.RequestId, session.Date, window, request.Slot, row.Revision, actions);
-            result = result with { Telegram = await EnqueueTelegramSwingAsync(row, result, now, ct, actor.Worker != null) };
+            if (actor.Worker != null)
+                result = result with { Telegram = await EnqueueTelegramSwingAsync(row, result, now, ct) };
             db.Add(new PortfolioTick(id, request.RequestId, session.Date, request.Slot, now, window, JsonSerializer.Serialize(result)));
             // Evidence and notification snapshot reads must finish in the same candle.
             var finished = clock.GetUtcNow();

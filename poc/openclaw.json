@@ -1,0 +1,54 @@
+{
+  "gateway": {
+    "mode": "local",
+    "bind": "lan",
+    "publicOrigin": "http://127.0.0.1:18789",
+    "controlUi": { "allowedOrigins": ["http://127.0.0.1:18789"] },
+    "auth": {
+      "mode": "token",
+      "token": { "source": "file", "provider": "gateway", "id": "value" }
+    }
+  },
+  "secrets": {
+    "providers": {
+      "gateway": { "source": "file", "path": "/run/secrets/gateway_token", "mode": "singleValue" },
+      "foundry": { "source": "file", "path": "/run/secrets/foundry", "mode": "singleValue" }
+    }
+  },
+  "models": {
+    "mode": "replace",
+    "providers": {
+      "microsoft-foundry": {
+        "baseUrl": "${MARKETEDGE_FOUNDRY_BASE_URL}",
+        "api": "openai-responses",
+        "apiKey": { "source": "file", "provider": "foundry", "id": "value" },
+        "models": [{ "id": "gpt-6-sol", "name": "gpt-6-sol", "reasoning": true }]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": { "primary": "microsoft-foundry/gpt-6-sol", "fallbacks": [] },
+      "models": { "microsoft-foundry/gpt-6-sol": {} },
+      "skills": [],
+      "skipBootstrap": true
+    },
+    "entries": { "main": { "name": "MarketEdge Research" } }
+  },
+  "mcp": {
+    "servers": {
+      "thewrap": {
+        "url": "https://mcp.thewrap.in/mcp",
+        "transport": "streamable-http",
+        "auth": "oauth",
+        "oauth": { "scope": "read" }
+      }
+    }
+  },
+  "tools": {
+    "profile": "minimal",
+    "alsoAllow": ["bundle-mcp"],
+    "deny": ["gateway", "session_status"],
+    "elevated": { "enabled": false }
+  }
+}

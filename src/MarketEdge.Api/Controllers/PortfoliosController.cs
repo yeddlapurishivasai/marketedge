@@ -69,10 +69,6 @@ public sealed partial class PortfoliosController(PortfolioService service, IConf
 
 public static class PortfolioIdentity
 {
-    public const string Planning = "Portfolio.Plan";
-    public const string Execution = "Portfolio.Execute";
-    public const string TelegramTransport = "Portfolio.Telegram.Transport";
-
     public static bool HasScope(ClaimsPrincipal caller, string scope) =>
         Scopes(caller).Contains(scope, StringComparer.Ordinal);
 

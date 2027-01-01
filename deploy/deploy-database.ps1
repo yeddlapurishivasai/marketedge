@@ -50,9 +50,6 @@
 .PARAMETER SeedData
     If specified, runs SeedData.sql after schema deployment.
 
-.PARAMETER PreviewTicketsOnly
-    Read-only preview targeting only the manual preview test ticket table.
-
 .PARAMETER NightlyReviewOnly
     Isolates the pending-watchlist review columns and review receipt table. Preview first
     with -ReportOnly, then publish using the reviewed complete script's SHA-256.
@@ -99,10 +96,6 @@ param(
 
     [switch]$WatchlistLifecycleOnly,
 
-    [switch]$PreviewTicketsOnly,
-
-    [switch]$TelegramSwingOnly,
-
     [switch]$NightlyReviewOnly,
 
     [switch]$PortfolioAllocationOnly,
@@ -142,15 +135,14 @@ if ($PortfolioOnly -and (-not $RequireAdditive -or -not $ReportPath)) {
 if ($SwingContextOnly -and (-not $ReportPath -or $PortfolioOnly -or $RequireAdditive)) {
     throw '-SwingContextOnly requires -ReportPath and cannot be combined with -PortfolioOnly or -RequireAdditive.'
 }
-$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PreviewTicketsOnly -or
-    $TelegramSwingOnly -or $PortfolioAllocationOnly
+$strictPreview = $PaperPositionsOnly -or $SwingThesesOnly -or $WatchlistLifecycleOnly -or $PortfolioAllocationOnly
 if ($ApprovedScriptHash -and ((-not $NightlyReviewOnly -and -not $PortfolioAllocationOnly) -or $ReportOnly)) {
     throw '-ApprovedScriptHash is only valid when publishing an approved isolated schema scope.'
 }
 if ($strictPreview -or $NightlyReviewOnly) {
     if ((-not $ReportOnly -and -not $NightlyReviewOnly -and -not $PortfolioAllocationOnly) -or -not $ReportPath -or
         $PortfolioOnly -or $SwingContextOnly -or $RequireAdditive -or
-        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly, $PreviewTicketsOnly, $TelegramSwingOnly,
+        @(@($PaperPositionsOnly, $SwingThesesOnly, $WatchlistLifecycleOnly,
                 $NightlyReviewOnly, $PortfolioAllocationOnly) | Where-Object { $_ }).Count -ne 1) {
         throw 'Choose one isolated scope with -ReportPath; legacy strict scopes also require -ReportOnly.'
     }
@@ -161,8 +153,6 @@ if ($strictPreview -or $NightlyReviewOnly) {
         elseif ($WatchlistLifecycleOnly) { '^ME_WatchlistRehearsal_[a-f0-9]{32}$' }
         elseif ($SwingThesesOnly) { '^ME_ThesisRehearsal_[a-f0-9]{32}$' }
         else { '^ME_PositionsRehearsal_[a-f0-9]{32}$' }
-    if ($PreviewTicketsOnly) { $localPattern = '^ME_TicketRehearsal_[a-f0-9]{32}$' }
-    if ($TelegramSwingOnly) { $localPattern = '^ME_TelegramRehearsal_[a-f0-9]{32}$' }
     if ($NightlyReviewOnly) { $localPattern = '^ME_ReviewRehearsal_[a-f0-9]{32}$' }
     if (($isAzure -and -not $UseEntra) -or (-not $isAzure -and ($SqlServer -ne 'localhost' -or
             $DatabaseName -cnotmatch $localPattern -or $SqlPassword))) {
@@ -225,8 +215,6 @@ try {
             $baselineScope = if ($SwingThesesOnly) { 'SwingThesesBaseline' } else { 'PaperPositionsBaseline' }
             $packageScope = if ($SwingThesesOnly) { 'SwingThesesOnly' } else { 'PaperPositionsOnly' }
             if ($WatchlistLifecycleOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'WatchlistLifecycleOnly' }
-            if ($PreviewTicketsOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'PreviewTicketsOnly' }
-            if ($TelegramSwingOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'TelegramSwingOnly' }
             if ($NightlyReviewOnly) { $baselineScope = 'WatchlistLifecycleBaseline'; $packageScope = 'NightlyReviewOnly' }
             if ($PortfolioAllocationOnly) { $packageScope = 'PortfolioAllocationOnly' }
             $baselineName = $baselineScope + $platform
@@ -265,10 +253,10 @@ if (-not $sqlpackage) {
     }
 }
 
-$publishOptions = @('/p:BlockOnPossibleDataLoss=True', '/p:DropObjectsNotInSource=False')
+$publishOptions = @('/p:BlockOnPossibleDataLoss=True', '/p:DropObjectsNotInSource=False',
+    '/p:DropConstraintsNotInSource=False', '/p:DropIndexesNotInSource=False')
 if ($RequireAdditive -or $SwingContextOnly -or $strictPreview -or $NightlyReviewOnly) {
-    $publishOptions += @('/p:DropConstraintsNotInSource=False', '/p:DropIndexesNotInSource=False',
-        '/p:IncludeCompositeObjects=False', '/p:ScriptDatabaseOptions=False',
+    $publishOptions += @('/p:IncludeCompositeObjects=False', '/p:ScriptDatabaseOptions=False',
         '/p:IgnorePreDeployScript=True', '/p:IgnorePostDeployScript=True')
 }
 
@@ -361,8 +349,6 @@ if ($strictPreview -or $NightlyReviewOnly) {
         return
     }
     $guard = if ($WatchlistLifecycleOnly) { 'Test-WatchlistLifecyclePlan.ps1' } elseif ($SwingThesesOnly) { 'Test-SwingThesesPlan.ps1' } else { 'Test-PaperPositionsPlan.ps1' }
-    if ($PreviewTicketsOnly) { $guard = 'Test-PreviewTicketsPlan.ps1' }
-    if ($TelegramSwingOnly) { $guard = 'Test-TelegramSwingPlan.ps1' }
     & (Join-Path $PSScriptRoot $guard) -ReportPath $ReportPath -ScriptPath $scriptPath -DatabaseName $DatabaseName
     return
 }

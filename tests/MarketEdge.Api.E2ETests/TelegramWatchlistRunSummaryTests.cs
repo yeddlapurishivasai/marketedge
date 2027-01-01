@@ -23,19 +23,19 @@ public sealed class TelegramWatchlistRunSummaryTests
 
             **Selected for watchlist this run**
             1. RELIANCE
-            """.ReplaceLineEndings("\n"), TelegramSettingsService.FormatWatchlistRunSummary(summary));
+            """.ReplaceLineEndings("\n"), TelegramPortfolioMessages.FormatWatchlistRunSummary(summary));
     }
 
     [Fact]
     public void EmptySelectionKeepsActualShortlistAndKnownNoScreeningHasZeroCounts()
     {
-        var none = TelegramSettingsService.FormatWatchlistRunSummary(new(12, ["TCS", "INFY"], []));
+        var none = TelegramPortfolioMessages.FormatWatchlistRunSummary(new(12, ["TCS", "INFY"], []));
         Assert.Contains("Looked at: 12\nShortlisted: 2\nSelected: 0", none);
         Assert.Contains("**AI-shortlisted finalists**\n1. TCS\n2. INFY", none);
         Assert.EndsWith("**Selected for watchlist this run**\nNone.", none);
-        var replay = TelegramSettingsService.FormatWatchlistRunSummary(new(0, [], []));
+        var replay = TelegramPortfolioMessages.FormatWatchlistRunSummary(new(0, [], []));
         Assert.Contains("Looked at: 0\nShortlisted: 0\nSelected: 0", replay);
-        var missing = TelegramSettingsService.FormatWatchlistRunSummary(null);
+        var missing = TelegramPortfolioMessages.FormatWatchlistRunSummary(null);
         Assert.Contains("Counts unavailable", missing);
         Assert.DoesNotContain("Looked at: 0", missing);
     }
@@ -57,28 +57,24 @@ public sealed class TelegramWatchlistRunSummaryTests
         ];
         foreach (var summary in invalid)
             Assert.Equal(400, Assert.Throws<PortfolioError>(() =>
-                TelegramSettingsService.FormatWatchlistRunSummary(summary)).Status);
+                TelegramPortfolioMessages.FormatWatchlistRunSummary(summary)).Status);
         var incomplete = JsonSerializer.Deserialize<TelegramWatchlistRunSummary>(
             """{"shortlistedTickers":[],"selectedTickers":[]}""", new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.Equal(400, Assert.Throws<PortfolioError>(() =>
-            TelegramSettingsService.FormatWatchlistRunSummary(incomplete)).Status);
+            TelegramPortfolioMessages.FormatWatchlistRunSummary(incomplete)).Status);
         Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<TelegramWatchlistRunSummary>(
             """{"screenedCount":1,"shortlistedTickers":[],"selectedTickers":[],"message":"invented"}""",
             new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 
     [Fact]
-    public void MaximumRequestFitsRouteLimitAndFullMessageFitsTelegramLimit()
+    public void FullMessageFitsTelegramLimit()
     {
         var current = Enumerable.Range(0, 100).Select(i => $"A{i:D2}" + new string('A', 27)).ToArray();
         var summary = new TelegramWatchlistRunSummary(int.MaxValue, current[..10], current[..10]);
-        var request = new TelegramWatchlistRequest(Guid.NewGuid(), PlanId: Guid.NewGuid(),
-            RunStatus: "already_published", RunSummary: summary);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(request, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        Assert.InRange(bytes.Length, 513, 2048);
-        var message = TelegramPortfolioMessages.Watchlist("india", new(2026, 11, 30), current, false)
-            + "\n\n" + TelegramSettingsService.FormatWatchlistRunSummary(summary)
-            + "\n\n**Watchlist run complete**\nExisting plan retained.";
+        var message = TelegramPortfolioMessages.Watchlist("india", new(2026, 11, 30), current)
+            + "\n\n" + TelegramPortfolioMessages.FormatWatchlistRunSummary(summary)
+            + TelegramPortfolioMessages.ReviewComplete;
         Assert.Contains(current[9], message);
         var plans = current.Select(t => new TelegramWatchlistPlan(t, 100, 102, 95, 10,
             new(2026, 12, 1), new(2026, 12, 14), "active")).ToArray();

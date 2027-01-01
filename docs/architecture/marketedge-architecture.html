@@ -2,11 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>MarketEdge — Architecture (Stage 2 → Claw)</title>
+<title>MarketEdge — Architecture (Stage 2 → Portfolios)</title>
 <style>
   :root {
     --bg: #0b1220; --panel: #111a2e; --panel2: #16223b; --line: #2a3a5c; --text: #e6edf7; --muted: #93a4c3;
-    --azure: #3b82f6; --api: #6366f1; --worker: #10b981; --claw: #f59e0b; --sql: #06b6d4; --ai: #a855f7;
+    --azure: #3b82f6; --api: #6366f1; --worker: #10b981; --portfolio: #f59e0b; --sql: #06b6d4; --ai: #a855f7;
     --tg: #38bdf8; --ext: #64748b; --warn: #f43f5e;
   }
   * { box-sizing: border-box; }
@@ -33,7 +33,7 @@
   .tgn { border-color: var(--tg); } .tgn .dot { background: var(--tg); }
   .apin { border-color: var(--api); } .apin .dot { background: var(--api); }
   .wrk { border-color: var(--worker); } .wrk .dot { background: var(--worker); }
-  .clawn { border-color: var(--claw); } .clawn .dot { background: var(--claw); }
+  .portfolio { border-color: var(--portfolio); } .portfolio .dot { background: var(--portfolio); }
   .sqln { border-color: var(--sql); } .sqln .dot { background: var(--sql); }
   .ain { border-color: var(--ai); } .ain .dot { background: var(--ai); }
   .infra { border-color: var(--azure); } .infra .dot { background: var(--azure); }
@@ -60,12 +60,10 @@
   .step .where { margin-top: 8px; font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
   .arrow { width: 34px; flex: none; display: grid; place-items: center; color: var(--muted); font-size: 22px; }
   .s2 .step { border-color: rgba(16,185,129,.55); } .s2 .step .n { color: var(--worker); }
-  .cl .step { border-color: rgba(245,158,11,.6); } .cl .step .n { color: var(--claw); }
   .pp .step { border-color: rgba(244,63,94,.55); } .pp .step .n { color: var(--warn); }
   .tgp .step { border-color: rgba(56,189,248,.6); } .tgp .step .n { color: var(--tg); }
   code, .mono { font-family: Consolas, monospace; font-size: 11.5px; color: #fde68a; }
   .rule { margin-top: 12px; background: #0f1a2e; border: 1px solid var(--line); border-left: 4px solid var(--worker); border-radius: 8px; padding: 10px 14px; color: #d1fae5; font-size: 13px; }
-  .rule.claw { border-left-color: var(--claw); color: #fef3c7; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
   .legend { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 10px; }
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -79,7 +77,7 @@
 <body>
 <div class="page">
   <h1>MarketEdge — Platform Architecture</h1>
-  <div class="sub">Market data → Stage 2 weekly analysis (Worker) → Azure SQL → API → Claw swing agents (ZeroClaw on Azure Container Apps) → paper portfolios &amp; Telegram · resource group <span class="mono">market-edge-dr-rg-01</span> (Central India)</div>
+  <div class="sub">Market data → Stage 2 weekly analysis → Azure SQL → portfolio worker → paper portfolios &amp; Telegram · resource group <span class="mono">market-edge-dr-rg-01</span> (Central India)</div>
 
   <!-- =================== 1. Topology =================== -->
   <section>
@@ -102,7 +100,7 @@
         <div class="node user" id="n-owner">
           <h3>👤 Owner (browser)</h3>
           <div class="tag">Entra ID sign-in</div>
-          <ul><li>React SPA (MSAL) for analysis, portfolios, settings</li><li>Claw dashboard + paired agent chat</li></ul>
+          <ul><li>React SPA (MSAL) for analysis, portfolios, settings</li></ul>
         </div>
         <div class="node ext" id="n-kite">
           <h3><span class="dot"></span>Zerodha and Sahi</h3>
@@ -112,7 +110,7 @@
         <div class="node tgn" id="n-telegram">
           <h3><span class="dot"></span>Telegram</h3>
           <div class="tag">Bot API · forum supergroup</div>
-          <ul><li>Topics: <b>India Swing</b>, <b>US Swing</b></li><li>Owner DM with the bot</li></ul>
+          <ul><li>Verified topics for Swing and scalping notifications</li></ul>
         </div>
       </div>
 
@@ -129,10 +127,10 @@
               <div class="inner" style="grid-template-columns: 1fr 1fr; margin-top: 8px;">
                 <div class="chip"><b>Catalog &amp; analysis APIs</b><span>sectors, stocks, Stage 2, scanners, breakouts, regime, fundamentals, Stage 4</span></div>
                 <div class="chip"><b>Schedulers (hosted)</b><span>Stage2 · Scanner · Fundamentals · Regime · Stage4 · AI analysis → JobRuns</span></div>
-                <div class="chip"><b>Portfolio agent APIs</b><span>screen · plan/preview · budget · proposals · paper tick · claw-schedule</span></div>
-                <div class="chip"><b>Telegram service</b><span>encrypted bot token · outbox · inbox (getUpdates) · reply</span></div>
+                <div class="chip"><b>Portfolio APIs</b><span>settings · daily checks · reviews · monitor · activity</span></div>
+                <div class="chip"><b>Telegram settings</b><span>shared bot · verified topics · subscriptions</span></div>
                 <div class="chip"><b>AI workspace</b><span>investment analysis</span></div>
-                <div class="chip"><b>Auth</b><span>Entra JWT · scope or app role (Portfolio.Plan …)</span></div>
+                <div class="chip"><b>Auth</b><span>Entra JWT · delegated user or API app role</span></div>
               </div>
             </div>
             <div class="node wrk" id="n-worker" style="margin-top: 18px;">
@@ -155,7 +153,7 @@
               <div class="tag">market-edge-dr-sql-server-01 · dacpac schema</div>
               <ul>
                 <li><b>dbo</b>: sectors/stocks, <span class="mono">{Market}Bars1D</span>, technicals, Stage 2 / Stage 4 results, scanners, breakouts, regime, JobRuns</li>
-                <li><b>portfolio</b>: Portfolios, watchlists &amp; proposals, budgets, paper positions, Activity, Telegram bots/topics/outbox</li>
+                <li><b>portfolio</b>: Portfolios, watchlists, budgets, paper positions, Activity, WorkerJobs, NotificationParts</li>
               </ul>
             </div>
             <div class="node infra" id="n-queue" style="margin-top: 18px;">
@@ -165,34 +163,20 @@
             </div>
             <div class="node ain" id="n-foundry" style="margin-top: 18px;">
               <h3><span class="dot"></span>Azure AI Foundry</h3>
-              <div class="tag">Responses API · gpt-6-sol</div>
-              <ul><li>API: AI investment analysis</li><li>Claw: screen + selection, agent chat, Telegram /ask</li></ul>
+              <div class="tag">Responses API</div>
+              <ul><li>API: AI investment analysis</li><li>Portfolio worker: watchlist and entry reviews</li></ul>
             </div>
           </div>
 
-          <!-- Container Apps -->
           <div class="group">
-            <div class="label">Container Apps env · market-edge-claw-env-01</div>
-            <div class="node clawn" id="n-claw">
-              <h3><span class="dot"></span>Claw gateway · market-edge-claw-01</h3>
-              <div class="tag">1 replica · replica-local state · image pinned by digest</div>
+            <div class="label">App Service · portfolio processing</div>
+            <div class="node portfolio" id="n-portfolio">
+              <h3><span class="dot"></span>MarketEdge.Portfolios.Worker</h3>
+              <div class="tag">.NET 8 · direct SQL access</div>
               <div class="inner" style="margin-top: 8px;">
-                <div class="chip" id="c-edge"><b>owner-edge (Go) :8080 — public ingress</b><span>Entra Easy Auth, exact owner OID + tenant, same-origin; proxies dashboard; exact owner commands (“force run”, “run paper trading now”)</span></div>
-                <div class="chip"><b>ZeroClaw native daemon :42641 (loopback, pairing required)</b><span>agents <span class="mono">india_swing</span> / <span class="mono">us_swing</span> · skill bundles (watchlist, entry-check) · native cron</span></div>
-                <div class="chip"><b>marketedge-swing-shadow (Rust)</b><span>paper-mcp stdio children per market · owner runs · LLM screen/select · <span class="mono">paper-owner-telegram-inbox</span> loop</span></div>
-                <div class="chip"><b>Native cron (Asia/Kolkata)</b><span>India watchlist 22:00 · US watchlist 05:00 · paper every 5 min (acts only in verified windows)</span></div>
-              </div>
-            </div>
-            <div class="inner" style="grid-template-columns: 1fr 1fr; margin-top: 18px;">
-              <div class="node infra" id="n-acr" style="padding: 10px 12px;">
-                <h3><span class="dot"></span>ACR</h3>
-                <div class="tag">marketedgeclawacr01</div>
-                <ul><li>claw-gateway images</li></ul>
-              </div>
-              <div class="node infra" id="n-mi" style="padding: 10px 12px;">
-                <h3><span class="dot"></span>Managed identities</h3>
-                <div class="tag">me-claw-chat-planner-mi · claw-pull-01</div>
-                <ul><li>Portfolio.Plan token · ACR pull</li></ul>
+                <div class="chip"><b>Long Swing</b><span>opening candles · daily evaluations · nightly reviews</span></div>
+                <div class="chip"><b>Intraday options</b><span>daily checks · simulations · separately gated personal execution</span></div>
+                <div class="chip"><b>Notifications</b><span>outbound delivery to subscribed Telegram topics</span></div>
               </div>
             </div>
           </div>
@@ -202,7 +186,7 @@
     <div class="legend">
       <span><i style="border-color: var(--worker)"></i>data pipeline</span>
       <span><i style="border-color: var(--api)"></i>API calls</span>
-      <span><i style="border-color: var(--claw)"></i>Claw → API (managed identity)</span>
+      <span><i style="border-color: var(--portfolio)"></i>portfolio processing</span>
       <span><i style="border-color: var(--ai)"></i>LLM inference</span>
       <span><i style="border-color: var(--tg)"></i>Telegram</span>
       <span><i style="border-color: #94a3b8; border-top-style: dashed"></i>user / deploy</span>
@@ -225,70 +209,43 @@
       <div class="arrow">➜</div>
       <div class="step"><div class="n">6</div><h4>Scanners · breakouts · regime</h4><p>Weighted scanner scores, breakouts &amp; breadth, index market regime (gates swing entries).</p><div class="where">scanners/ · market_regime_runner.py</div></div>
       <div class="arrow">➜</div>
-      <div class="step"><div class="n">7</div><h4>Serve &amp; enrich</h4><p>API serves Stage 2 lists to the SPA, AI investment analysis on candidates, and the <b>portfolio screen</b> snapshot for Claw.</p><div class="where">AnalysisPage · AiWorkspace · PortfolioScreening</div></div>
+      <div class="step"><div class="n">7</div><h4>Serve &amp; enrich</h4><p>API serves Stage 2 lists and AI analysis to the SPA. The portfolio worker reads the stored results for its review.</p><div class="where">AnalysisPage · AiWorkspace · PortfolioScreening</div></div>
     </div>
     <div class="rule"><b>Stage 2 rule (weekly):</b> close &gt; MA30 &nbsp;∧&nbsp; MA30 rising (MA30 &gt; MA30 four weeks ago) &nbsp;∧&nbsp; close &gt; MA10 &nbsp;∧&nbsp; MA10 &gt; MA30 &nbsp;∧&nbsp; RS score &gt; 0. &nbsp; Stage 4 is the bearish mirror (close &lt; MA10 &lt; MA30, MA30 falling, RS &lt; 0). Incomplete data is never classified.</div>
   </section>
 
-  <!-- =================== 3. Claw watchlist =================== -->
-  <section>
-    <h2><span class="num">3</span> Claw swing watchlist — from Stage 2 to an accepted paper plan</h2>
-    <div class="pipe cl">
-      <div class="step"><div class="n">1</div><h4>Trigger</h4><p>Native cron after the verified close (India 22:00 IST, US 05:00 IST), the owner’s “force run” in the dashboard, or <span class="mono">/watchlist</span> in Telegram.</p><div class="where">marketedge-cron · owner-edge · inbox</div></div>
-      <div class="arrow">➜</div>
-      <div class="step"><div class="n">2</div><h4>Claim &amp; screen</h4><p>Claims the SQL schedule slot, then fetches the server-built screen: Stage 2 candidates + regime + portfolio state for the target session.</p><div class="where">claw-schedule/claim · /agent/screen</div></div>
-      <div class="arrow">➜</div>
-      <div class="step"><div class="n">3</div><h4>Reserve budget</h4><p>Reserves the per-session inference budget. A refused or uncertain reservation stops the run — never a paid retry.</p><div class="where">screen/reserve (WatchlistBudget)</div></div>
-      <div class="arrow">➜</div>
-      <div class="step"><div class="n">4</div><h4>LLM screen</h4><p>Every candidate row reviewed once from compact summaries; returns a ranked shortlist.</p><div class="where">prompts/long-swing-screen.md · Foundry</div></div>
-      <div class="arrow">➜</div>
-      <div class="step"><div class="n">5</div><h4>LLM selection</h4><p>Up to 10 finalists with 60-bar charts → picks with trigger band, stop, expiry and thesis.</p><div class="where">prompts/long-swing-selection.md</div></div>
-      <div class="arrow">➜</div>
-      <div class="step"><div class="n">6</div><h4>Validate &amp; publish</h4><p>Reply bound to snapshot, portfolio and session; re-entry, cash and funding limits applied by the API. Publishes the plan or adds eligible picks.</p><div class="where">swing_validate_reply · proposals · plan</div></div>
-      <div class="arrow">➜</div>
-      <div class="step"><div class="n">7</div><h4>Notify</h4><p>Resulting SQL watchlist (tickers from SQL, not model prose) sent to the market’s Telegram topic.</p><div class="where">/agent/telegram/watchlist</div></div>
-    </div>
-    <div class="rule claw"><b>Guardrails:</b> force preview on a session that already has an accepted plan → <i>unpublished</i> proposal only · approve-and-add needs a saved proposal ID + explicit tickers · no broker orders, no generic executor credential in the gateway · every paid/state-changing tool is approval-gated in chat.</div>
-  </section>
-
-  <!-- =================== 4. Paper + Telegram =================== -->
   <section class="two">
     <div>
-      <h2><span class="num">4</span> Paper trading loop</h2>
+      <h2><span class="num">3</span> Long Swing</h2>
       <div class="pipe pp">
-        <div class="step"><div class="n">1</div><h4>Cron tick</h4><p>Every 5 min; acts only in verified open+30 / close−30 windows of an exchange session.</p><div class="where">marketedge-cron &lt;market&gt; paper</div></div>
+        <div class="step"><div class="n">1</div><h4>Review</h4><p>Claim a review job, reserve budget and rank pending setups and new candidates with Foundry.</p></div>
         <div class="arrow">➜</div>
-        <div class="step"><div class="n">2</div><h4>Evaluate candle</h4><p>API picks clock, prices, sizes; completed 5-min candle from the selected broker (IN) / Yahoo (US).</p><div class="where">ManualPaperRun · paper tick</div></div>
+        <div class="step"><div class="n">2</div><h4>Publish</h4><p>Check the lease, evidence and portfolio revision. Save the plan and review receipt together.</p></div>
         <div class="arrow">➜</div>
-        <div class="step"><div class="n">3</div><h4>Fill / exit</h4><p>Entry inside trigger band, stops, expiry; risk checks, dedupe, per-window receipt.</p><div class="where">SimulatedPositions · Activity</div></div>
-        <div class="arrow">➜</div>
-        <div class="step"><div class="n">4</div><h4>Notify</h4><p>Committed trade events → Telegram outbox for the topic.</p><div class="where">PortfolioTelegramOutbox</div></div>
+        <div class="step"><div class="n">3</div><h4>Evaluate</h4><p>Check completed five-minute candles against entries, stops, available cash and risk limits.</p></div>
       </div>
     </div>
     <div>
-      <h2><span class="num">5</span> Telegram two-way flow</h2>
+      <h2><span class="num">4</span> Telegram notifications</h2>
       <div class="pipe tgp">
-        <div class="step"><div class="n">1</div><h4>Owner message</h4><p>In a topic: <span class="mono">/ask</span>, <span class="mono">/watchlist</span>, <span class="mono">/paper</span>, <span class="mono">/schedule</span> or plain text. In the bot DM: any question.</p><div class="where">linked owner only</div></div>
+        <div class="step"><div class="n">1</div><h4>Subscribe</h4><p>Verify topics, then choose destinations in portfolio settings.</p></div>
         <div class="arrow">➜</div>
-        <div class="step"><div class="n">2</div><h4>API reads</h4><p>Claw long-polls the inbox; API calls getUpdates with the encrypted token, advances offset before dispatch.</p><div class="where">POST /agent/telegram/inbox</div></div>
+        <div class="step"><div class="n">2</div><h4>Queue</h4><p>Save notification parts with the event and the destination version.</p></div>
         <div class="arrow">➜</div>
-        <div class="step"><div class="n">3</div><h4>Claw handles</h4><p>Topic → that portfolio; DM → India + US status. Runs skill or answers via Foundry.</p><div class="where">topic_inbox.rs</div></div>
-        <div class="arrow">➜</div>
-        <div class="step"><div class="n">4</div><h4>Reply</h4><p>One reply per receipt to the same topic or DM; never retried or replayed.</p><div class="where">POST /agent/telegram/reply</div></div>
+        <div class="step"><div class="n">3</div><h4>Deliver</h4><p>Check bindings before sending. Record delivery per topic without retrying uncertain sends.</p></div>
       </div>
     </div>
   </section>
 
-  <!-- =================== 6. Deploy =================== -->
   <section>
-    <h2><span class="num">6</span> Build &amp; deploy</h2>
+    <h2><span class="num">5</span> Build &amp; deploy</h2>
     <table>
       <tr><th style="width:18%">Component</th><th style="width:26%">Script</th><th>What it does</th></tr>
       <tr><td>Database</td><td class="mono">deploy/deploy-database.ps1</td><td>Builds the SQL project dacpac and publishes it with sqlpackage (optional seed data / pre-migration).</td></tr>
       <tr><td>API + React UI</td><td class="mono">deploy/deploy-api.ps1</td><td>Vite build → <span class="mono">dotnet publish</span> into wwwroot → zip deploy to <span class="mono">market-edge-dr-api-01</span>.</td></tr>
       <tr><td>Worker</td><td class="mono">deploy/deploy-worker.ps1</td><td>Packages the Python worker and zip-deploys to <span class="mono">market-edge-dr-worker-01</span>.</td></tr>
-      <tr><td>Claw gateway</td><td class="mono">deploy/deploy-claw.ps1</td><td>Docker <span class="mono">aca-gateway-local</span> target (Rust runner, Go edge, skills) → push to ACR → roll the Container App to the digest (<span class="mono">native-&lt;sha8&gt;</span> revision).</td></tr>
-      <tr><td>All apps</td><td class="mono">deploy/deploy-apps.ps1</td><td>API + UI + Worker + Claw (<span class="mono">-SkipApi / -SkipWorker / -SkipClaw</span>).</td></tr>
+      <tr><td>Portfolio worker</td><td class="mono">deploy/deploy-portfolio-worker.ps1</td><td>Publishes the .NET portfolio worker to its own Web App.</td></tr>
+      <tr><td>All apps</td><td class="mono">deploy/deploy-apps.ps1</td><td>API + UI + Python worker + portfolio worker.</td></tr>
     </table>
   </section>
 </div>
@@ -299,18 +256,15 @@
     ['n-yahoo',   'n-worker',   'var(--worker)', 'daily bars · fundamentals',   'left',   'left',   false, 0.85, 0.35, 30, 0.12],
     ['n-catalog', 'n-sql',      '#64748b',       'seed (SeedData.sql)',         'bottom', 'top',    true,  0.5, 0.35, 50, 0.12],
     ['n-owner',   'n-api',      '#94a3b8',       'HTTPS · MSAL token',          'bottom', 'top',    true,  0.25, 0.3, 50, 0.5],
-    ['n-owner',   'c-edge',     '#94a3b8',       'Easy Auth · dashboard & chat','bottom', 'top',    true,  0.75, 0.25, 60, 0.3],
-    ['n-api',     'n-kite',     '#64748b',       '5-min candles (IN)',          'top',    'bottom', false, 0.7, 0.5, 50, 0.72],
-    ['n-api',     'n-telegram', 'var(--tg)',     'sendMessage · getUpdates',    'top',    'bottom', false, 0.88, 0.4, 60, 0.82],
-    ['n-claw',    'n-api',      'var(--claw)',   'Claw → API · Portfolio.Plan (managed identity)', 'top', 'top', false, 0.55, 0.55, 70, 0.32],
+    ['n-portfolio','n-kite',    '#64748b',       '5-min candles (IN)',          'top',    'bottom', false, 0.3, 0.5, 50, 0.72],
+    ['n-portfolio','n-telegram','var(--tg)',     'sendMessage',                 'top',    'bottom', false, 0.8, 0.4, 60, 0.82],
+    ['n-portfolio','n-sql',     'var(--portfolio)', 'jobs · portfolio data',    'left',   'right',  false, 0.3, 0.5, 50, 0.5],
     ['n-api',     'n-sql',      'var(--api)',    'EF Core',                     'right',  'left',   false, 0.3, 0.3, 50, 0.5],
     ['n-api',     'n-queue',    'var(--api)',    'enqueue job',                 'right',  'left',   false, 0.75, 0.3, 50, 0.5],
     ['n-queue',   'n-worker',   'var(--worker)', 'consume',                     'left',   'right',  false, 0.75, 0.3, 50, 0.5],
     ['n-worker',  'n-sql',      'var(--worker)', 'write results',               'right',  'left',   false, 0.7, 0.75, 50, 0.4],
     ['n-api',     'n-foundry',  'var(--ai)',     'AI analysis',                 'right',  'left',   false, 0.95, 0.3, 50, 0.55],
-    ['n-claw',    'n-foundry',  'var(--ai)',     'screen · select · chat',      'left',   'right',  false, 0.92, 0.5, 50, 0.5],
-    ['n-acr',     'n-claw',     '#94a3b8',       'image pull',                  'top',    'bottom', true,  0.5, 0.25, 20, 0.5],
-    ['n-mi',      'n-claw',     '#94a3b8',       'token',                       'top',    'bottom', true,  0.5, 0.75, 20, 0.5],
+    ['n-portfolio','n-foundry', 'var(--ai)',     'portfolio review',            'left',   'right',  false, 0.92, 0.5, 50, 0.5],
   ];
   function css(v) { return v.startsWith('var(') ? getComputedStyle(document.documentElement).getPropertyValue(v.slice(4, -1)).trim() : v; }
   function pt(r, side, t) {

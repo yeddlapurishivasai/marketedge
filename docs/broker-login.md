@@ -52,7 +52,7 @@ at the broker. Signing out of MarketEdge does not stop already authorized jobs.
 
 Paper portfolios use the owner’s selected read account, independently of **Use for
 data**. The dedicated .NET portfolio worker reads the broker directly. It never
-switches accounts and does not rely on a Claw route. Only the exact completed NSE
+switches accounts. Only the exact completed NSE
 five-minute candle is eligible.
 The response labels the source `zerodha` or `sahi`. Sahi uses its daily
 [instrument file](https://docs.sahi.com/api/v1/reference/scrip-master/) and
@@ -125,7 +125,7 @@ same ring and application name `MarketEdge.Brokers` across API replicas and the
 keys available for decryption; losing them requires account setup again. The API
 protects credentials and sessions separately by tenant, owner, broker and account.
 Only the API and the dedicated portfolio worker need access. Do not put broker keys, session
-tokens or TOTP seeds in source control or the Python or Claw environments.
+tokens or TOTP seeds in source control or the Python environment.
 
 ## Existing database cutover (manual)
 
@@ -133,7 +133,7 @@ Fresh installs need only the new DACPAC. For existing installations, use a maint
 window and a **verified, restorable backup**. No cleanup is run by deployment.
 
 1. Stop old producers, drain or cancel active options jobs, then stop the old API,
-   workers, Claw runners and ingestion writers. Keep them stopped through verification.
+   workers and ingestion writers. Keep them stopped through verification.
    Check active `options_analysis` and `options_strangle` jobs **before** publishing:
    the shared active-week unique index is rebuilt without their old exemptions.
 2. Back up the database and record counts for stock history, valid owner/account
@@ -154,7 +154,7 @@ window and a **verified, restorable backup**. No cleanup is run by deployment.
    explicitly acknowledge their loss. This removes all 25 old tables, the empty
    schema and just the two retired job types, including their history. Confirm the
    old schema is absent and preserved rows and other job counts are unchanged.
-6. Deploy the updated API, SPA, Python services and Claw together. Retire the old
+6. Deploy the updated API, SPA, Python services and portfolio worker together. Retire the old
    options settings and worker secrets. Owners use **Set up** and sign in again.
    Check an authorized paper candle and a stock fundamentals refresh. To roll back,
    stop writers, restore the backup and redeploy the matching old versions together.

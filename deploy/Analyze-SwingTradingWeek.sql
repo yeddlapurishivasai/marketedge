@@ -98,20 +98,19 @@ WHERE item.PortfolioId = @PortfolioId
   AND plan.At >= DATEADD(DAY, -14, @FromUtc)
 ORDER BY plan.At, item.ReviewPriority, item.Rank, item.Ticker;
 
--- Claimed morning/afternoon schedule jobs only; recurring candle checks are represented
--- by Ticks and native scheduler history, not by these one-off slot claims.
+-- Worker activity, including failed and stopped checks with no tick receipt.
 SELECT
     Session,
-    Slot,
-    DueAt AS DueAtUtc,
-    StartedAt AS StartedAtUtc,
-    FinishedAt AS FinishedAtUtc,
+    Kind,
+    Attempt,
+    CandleEnd AS CandleEndUtc,
+    At AS UpdatedAtUtc,
     Status,
-    ErrorCode
-FROM portfolio.SwingScheduleJobs
+    Detail
+FROM portfolio.WorkerJobs
 WHERE PortfolioId = @PortfolioId
-  AND DueAt >= @FromUtc AND DueAt < @ThroughUtc
-ORDER BY DueAt;
+  AND At >= @FromUtc AND At < @ThroughUtc
+ORDER BY At;
 
 -- Context for failures and owner actions recorded by the API.
 SELECT At AS RecordedAtUtc, Kind, Detail

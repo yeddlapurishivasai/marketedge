@@ -19,13 +19,43 @@ public sealed partial class PortfolioService
             .Select(w => new TelegramWatchlistPlan(w.Ticker, w.Trigger, w.MaxEntry, w.Stop, w.MaxQuantity,
                 awaitingOpen && w.FirstSession == day ? null : w.FirstSession, w.LastSession,
                 w.ReviewState == "unreviewed" ? w.Status : w.ReviewState)).ToArrayAsync(ct);
-        var text = TelegramPortfolioMessages.Watchlist(row.Market, awaitingOpen ? null : day, plans.Select(p => p.Ticker).ToArray(), false)
-            + "\n\n" + TelegramSettingsService.FormatWatchlistRunSummary(result.RunSummary)
-            + TelegramSettingsService.ReviewDetails(result)
+        var text = TelegramPortfolioMessages.Watchlist(row.Market, awaitingOpen ? null : day, plans.Select(p => p.Ticker).ToArray())
+            + "\n\n" + TelegramPortfolioMessages.FormatWatchlistRunSummary(result.RunSummary)
+            + TelegramPortfolioMessages.ReviewDetails(result)
             + "\n\n" + TelegramPortfolioMessages.WatchlistPlans(plans, row.Currency)
-            + TelegramSettingsService.ReviewComplete;
+            + TelegramPortfolioMessages.ReviewComplete;
         var header = FormattableString.Invariant($"**[{(row.Market == "india" ? "India" : "US")} Swing] Watchlist {(awaitingOpen ? "next trading day" : day.ToString("yyyy-MM-dd"))}**");
         await QueuePartsAsync(row, eventId, TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.TelegramLimit, header), now, ct);
+    }
+
+    private async Task<TelegramPaperNotification> EnqueueTelegramSwingAsync(PaperPortfolio row, SwingRunResult result,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var hasAction = result.Actions.Any(a => a.Kind is "entry" or "exit" or "stop_move");
+        var atFinalCandle = result.WindowStart is { } window
+            && window >= await Openings(row, now).Where(s => s.Date == result.Session)
+                .Select(s => s.Close).SingleAsync(ct);
+        if (!hasAction && !atFinalCandle) return new("deferred", false, []);
+        // Read the new fills, cash entries and stop changes in this transaction.
+        await db.SaveChangesAsync(ct);
+        string text;
+        if (hasAction)
+        {
+            var affected = result.Actions.Where(a => a.PositionId.HasValue).Select(a => a.PositionId!.Value).Distinct().ToArray();
+            var positions = await Positions(row).AsNoTracking()
+                .Where(p => p.Status == "open" || affected.Contains(p.Id)).ToArrayAsync(ct);
+            text = TelegramPortfolioMessages.PaperRun(row, result, positions, await CashAsync(row, ct));
+        }
+        else
+        {
+            var earlierChecks = await db.Set<PortfolioTick>().CountAsync(t => t.PortfolioId == row.Id
+                && t.Session == result.Session && t.WindowStart != null && t.WindowStart < result.WindowStart, ct);
+            text = TelegramPortfolioMessages.PaperDailyDigest(row, result, earlierChecks + 1);
+        }
+        var prefix = $"**[{(row.Market == "india" ? "India" : "US")} Swing]**\n\n";
+        var parts = TelegramPortfolioMessages.Split(text, TelegramPortfolioMessages.OutboxLimit - prefix.Length,
+            FormattableString.Invariant($"**Paper Swing {result.Session:yyyy-MM-dd}** | run {result.RunId:D}"));
+        return await QueuePartsAsync(row, result.RunId, parts.Select(p => prefix + p).ToArray(), now, ct);
     }
 
     private sealed record TopicBinding(Guid BindingId, Guid DestinationId, int DestinationVersion, int BotVersion);

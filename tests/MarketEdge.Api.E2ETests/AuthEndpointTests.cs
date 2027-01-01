@@ -1,12 +1,71 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using FluentAssertions;
+using MarketEdge.Api.Authentication;
+using MarketEdge.Api.Controllers;
+using MarketEdge.Api.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MarketEdge.Api.E2ETests;
+
+public class OpenClawAccessTests
+{
+    private const string Origin = "https://mec01.fixture.centralindia.azurecontainerapps.io";
+    private readonly MarketEdgeAccess access = new(Guid.NewGuid(), Guid.NewGuid());
+
+    private JsonElement Me(PortfolioActor actor, string? origin = Origin, bool enabled = true, bool app = false)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["OpenClaw:PublicOrigin"] = origin }).Build();
+        var http = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([
+                new Claim("tid", actor.TenantId.ToString()), new Claim("oid", actor.PrincipalId.ToString()),
+                new Claim("scp", "access_as_user"), new Claim("idtyp", app ? "app" : "user")
+            ], "fixture"))
+        };
+        http.Items[typeof(PortfolioActor)] = actor;
+        var controller = new AuthController(new(enabled, null, null, []), access, config, NullLogger<AuthController>.Instance)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http }
+        };
+        return JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(controller.Me()).Value).GetProperty("openClaw");
+    }
+
+    [Fact]
+    public void OnlyTheDelegatedRootGetsTheTwoBoundLoginDestinations()
+    {
+        var owner = new PortfolioActor(access.TenantId, access.RootAdminObjectId) { ApplicationRole = "Admin" };
+        var links = Me(owner);
+        Assert.Equal(Origin + "/.auth/login/aad?post_login_redirect_uri=/settings/mcp", links.GetProperty("connect").GetString());
+        Assert.Equal(Origin + "/.auth/login/aad?post_login_redirect_uri=/chat", links.GetProperty("chat").GetString());
+        Assert.Equal(JsonValueKind.Null, Me(owner with { PrincipalId = Guid.NewGuid() }).ValueKind);
+        Assert.Equal(JsonValueKind.Null, Me(owner with { ApplicationRole = "User" }).ValueKind);
+        Assert.Equal(JsonValueKind.Null, Me(owner with { TenantId = Guid.NewGuid() }).ValueKind);
+        Assert.Equal(JsonValueKind.Null, Me(owner, enabled: false).ValueKind);
+        Assert.Equal(JsonValueKind.Null, Me(owner, app: true).ValueKind);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("http://mec.fixture.centralindia.azurecontainerapps.io")]
+    [InlineData("https://other.fixture.centralindia.azurecontainerapps.io")]
+    [InlineData(Origin + "/?redirect=https://example.org")]
+    [InlineData(Origin + ".example.org")]
+    public void MissingOrInvalidOriginDisablesLinks(string? origin)
+    {
+        var owner = new PortfolioActor(access.TenantId, access.RootAdminObjectId) { ApplicationRole = "Admin" };
+        Assert.Equal(JsonValueKind.Null, Me(owner, origin).ValueKind);
+    }
+}
 
 public class AuthEndpointTests : IClassFixture<TestWebApplicationFactory>
 {

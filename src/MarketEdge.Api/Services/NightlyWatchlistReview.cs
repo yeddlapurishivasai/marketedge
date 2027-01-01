@@ -19,10 +19,10 @@ public sealed partial class PortfolioService
         && bar.High >= bar.Open && bar.High >= bar.Close && bar.Low <= bar.Open && bar.Low <= bar.Close
         && bar.Volume >= 0;
 
-    private void RequireNightlyActor(PaperPortfolio row, PortfolioActor actor)
+    private static void RequireNightlyActor(PaperPortfolio row, PortfolioActor actor)
     {
-        if (!ExplicitRun(actor, row) || actor.WatchlistRunId is null || actor.WatchlistRunId == Guid.Empty
-            || actor.ScheduleJobId is not null || actor.NativeScheduleVersion is not null)
+        if (actor.Worker is not { Kind: "review" } claim || claim.PortfolioId != row.Id
+            || claim.JobId == Guid.Empty || actor.WatchlistRunId != claim.JobId)
             throw Missing();
     }
 
@@ -31,7 +31,7 @@ public sealed partial class PortfolioService
     {
         var row = await db.Set<PaperPortfolio>().AsNoTracking()
             .SingleOrDefaultAsync(p => p.TenantId == actor.TenantId && p.Id == id, ct) ?? throw Missing();
-        await AuthorizeAsync(row, actor, "plan", ct, interactiveWatchlist: true);
+        await AuthorizeAsync(row, actor, "plan", ct);
         var now = clock.GetUtcNow();
         return (row, await NightlyInputAsync(row, actor, source, now, ct), now);
     }
@@ -40,7 +40,7 @@ public sealed partial class PortfolioService
         SwingPortfolioContextService source, DateTimeOffset now, CancellationToken ct)
     {
         RequireNightlyActor(row, actor);
-        var input = await PlanningInputAsync(row, source, now, ct, null, budgeted: true, caller: actor);
+        var input = await PlanningInputAsync(row, source, now, ct, null, budgeted: true);
         if (input.Evidence.IsIntraday || input.Previous.Close > now
             || actor.Worker is { } claim && input.Next.Date != claim.Session)
             throw Conflict("Watchlist review requires completed-session evidence.");
@@ -98,7 +98,7 @@ public sealed partial class PortfolioService
         SwingPortfolioContextService source, CancellationToken ct)
     {
         var (row, review, _) = await ReadNightlyInputAsync(actor, id, source, ct);
-        var screen = await EligibleScreenAsync(row, review.Planning, review.Snapshot, null, ct);
+        var screen = await EligibleScreenAsync(row, review.Planning, review.Snapshot, ct);
         return new
         {
             screen.SchemaVersion, screen.PortfolioId, screen.Market, screen.SnapshotId, screen.TargetSession,
@@ -119,11 +119,11 @@ public sealed partial class PortfolioService
             if (await db.Set<PortfolioActivity>().AnyAsync(a => a.Id == actor.WatchlistRunId, ct)
                 || await db.Set<WatchlistReviewRun>().AnyAsync(r => r.Id == actor.WatchlistRunId, ct))
                 throw Conflict("This nightly invocation was already admitted. No paid retry.");
-            var limit = actor.Worker is null ? 150_000 : await ReserveWorkerBudgetAsync(actor, row, ct);
+            var limit = await ReserveWorkerBudgetAsync(actor, row, ct);
             db.Add(new PortfolioActivity(actor.WatchlistRunId!.Value, id, actor.PrincipalId,
                 "watchlist_review_started", review.Snapshot, now));
             return new(id, review.Snapshot, request.TargetSession, true, limit);
-        }, ct, interactiveWatchlist: true);
+        }, ct);
 
     private async Task RequireNightlyReservationAsync(PortfolioActor actor, PaperPortfolio row, NightlyInput review,
         string? snapshot, CancellationToken ct)
@@ -293,16 +293,13 @@ public sealed partial class PortfolioService
                 JsonSerializer.Serialize(result, PlanningJson)));
             var awaitingOpen = input.Next.VerifiedAt == default;
             Event(row, actor, "watchlist_review_completed", ReviewSummary(result, awaitingOpen), now);
-            if (actor.Worker is not null)
-            {
-                await db.SaveChangesAsync(ct);
-                await AuthorizeAsync(row, actor, "plan", ct);
-                await EnqueueWorkerReviewAsync(row, result, actor.WatchlistRunId.Value, awaitingOpen, now, ct);
-                await AuthorizeAsync(row, actor, "plan", ct);
-                await CompleteWorkerJobAsync(actor.Worker, clock.GetUtcNow(), ct);
-            }
+            await db.SaveChangesAsync(ct);
+            await AuthorizeAsync(row, actor, "plan", ct);
+            await EnqueueWorkerReviewAsync(row, result, actor.WatchlistRunId.Value, awaitingOpen, now, ct);
+            await AuthorizeAsync(row, actor, "plan", ct);
+            await CompleteWorkerJobAsync(actor.Worker ?? throw Missing(), clock.GetUtcNow(), ct);
             return result;
-        }, ct, interactiveWatchlist: true);
+        }, ct);
 
     private static Dictionary<Guid, WatchlistReviewDecision> ValidateNightlyDecisions(PendingReview[] pending,
         IReadOnlyList<WatchlistReviewDecision> decisions)

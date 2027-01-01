@@ -61,17 +61,13 @@ public sealed class TelegramMessageFormattingTests
     }
 
     [Fact]
-    public void CurrentAndPreviewWatchlistsUseBoldSectionsAndOneStockPerLine()
+    public void CurrentWatchlistUsesBoldSectionsAndOneStockPerLine()
     {
-        foreach (var preview in new[] { false, true })
-        {
-            var message = TelegramMessageFormatting.Render(TelegramPortfolioMessages.Watchlist("us",
-                new(2026, 11, 30), ["BRK.B", "AAPL"], preview));
-            Assert.Equal($"[US Swing] {(preview ? "Unpublished watchlist preview" : "Current watchlist")}\n"
-                + "Session: 2026-11-30\n\nStocks (2)\n1. BRK.B\n2. AAPL", message.Text);
-            Assert.Equal(2, message.Entities.Count);
-        }
+        var message = TelegramMessageFormatting.Render(TelegramPortfolioMessages.Watchlist("us",
+            new(2026, 11, 30), ["BRK.B", "AAPL"]));
+        Assert.Equal("[US Swing] Current watchlist\nSession: 2026-11-30\n\nStocks (2)\n1. BRK.B\n2. AAPL", message.Text);
+        Assert.Equal(2, message.Entities.Count);
         Assert.EndsWith("Stocks (0)\nNone.", TelegramMessageFormatting.Render(
-            TelegramPortfolioMessages.Watchlist("india", new(2026, 11, 30), [], false)).Text);
+            TelegramPortfolioMessages.Watchlist("india", new(2026, 11, 30), [])).Text);
     }
 }

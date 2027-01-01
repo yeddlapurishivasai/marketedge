@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Deploys application code only (no database). The API publish builds the React
-    frontend (clientapp) and bundles it into wwwroot. Claw is deployed separately.
+    frontend (clientapp) and bundles it into wwwroot.
     Defaults target the 'dr' environment in resource group market-edge-dr-rg-01.
 
     App settings / connection strings are NOT changed here. Use -Configure (and supply

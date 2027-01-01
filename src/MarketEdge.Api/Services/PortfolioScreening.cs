@@ -1,6 +1,5 @@
 using MarketEdge.Api.Models;
 using Microsoft.EntityFrameworkCore;
-using System.Text.Json.Serialization;
 
 namespace MarketEdge.Api.Services;
 
@@ -34,42 +33,35 @@ public sealed partial class PortfolioService
     };
 
     private async Task<(PaperPortfolio Row, PlanningInput Input, DateTimeOffset Now)> ReadScreenInputAsync(
-        PortfolioActor actor, Guid id, SwingPortfolioContextService source, DateOnly? scheduledSession, CancellationToken ct,
-        bool interactiveWatchlist = false)
+        PortfolioActor actor, Guid id, SwingPortfolioContextService source, DateOnly? scheduledSession, CancellationToken ct)
     {
         var row = await db.Set<PaperPortfolio>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.TenantId == actor.TenantId && x.Id == id, ct) ?? throw Missing();
-        await AuthorizeAsync(row, actor, "plan", ct, interactiveWatchlist);
+        await AuthorizeAsync(row, actor, "plan", ct);
         var now = clock.GetUtcNow();
-        return (row, await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: true,
-            caller: interactiveWatchlist ? actor : null), now);
+        return (row, await PlanningInputAsync(row, source, now, ct, scheduledSession, budgeted: true), now);
     }
 
     public async Task<object> PlanningScreenAsync(PortfolioActor actor, Guid id, SwingPortfolioContextService source,
         CancellationToken ct, DateOnly? scheduledSession = null)
     {
-        var (row, input, _) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct, interactiveWatchlist: scheduledSession is null);
+        var (row, input, _) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct);
         var snapshot = input.Snapshot(row.Revision, scheduledSession);
         if (await AcceptedPlanAsync(row, input, ct) is { } plan)
             return await PreparedScreenAsync(row, input, plan, snapshot, ct);
-        return await EligibleScreenAsync(row, input, snapshot, null, ct);
+        return await EligibleScreenAsync(row, input, snapshot, ct);
     }
 
     private sealed record EligibleScreen(Guid PortfolioId, string Market, string SnapshotId, DateOnly TargetSession,
-        object Session, object PortfolioBrief, object[] Candidates,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? AcceptedPlanId)
+        object Session, object PortfolioBrief, object[] Candidates)
     {
         public string SchemaVersion => "marketedge.swing-shadow.v1";
         public bool PrerequisitesReady => true;
         public int EligibleCount => Candidates.Length;
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public bool? Preview => AcceptedPlanId.HasValue ? true : null;
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public int? TestMaxMicroUsd { get; init; }
     }
 
     private async Task<EligibleScreen> EligibleScreenAsync(PaperPortfolio row, PlanningInput input,
-        string snapshot, Guid? previewOf, CancellationToken ct)
+        string snapshot, CancellationToken ct)
     {
         var candidates = input.Shortlist.Candidates.Values.OrderBy(x => x.Ticker, StringComparer.Ordinal)
             .Select(ScreenRow).ToArray();
@@ -81,7 +73,7 @@ public sealed partial class PortfolioService
             MaxOpenSwingPositions = SwingRotationPolicy.MaxOpenPositions
         };
         return new(row.Id, row.Market, snapshot, input.Next.Date, new { input.Next.Date, input.Next.Open, input.Next.Close },
-            brief, candidates, previewOf);
+            brief, candidates);
     }
 
     internal static object ScreenRow(SwingPortfolioCandidate c)
@@ -139,14 +131,6 @@ public sealed partial class PortfolioService
     private async Task RequireScreenReservationAsync(PortfolioActor actor, PaperPortfolio row, PlanningInput input,
         string snapshot, CancellationToken ct)
     {
-        if (ExplicitRun(actor,row))
-        {
-            if (input.Shortlist.AvailableCount != 0 && !await db.Set<PortfolioActivity>().AnyAsync(a =>
-                a.Id == actor.WatchlistRunId && a.PortfolioId == row.Id && a.ActorId == actor.PrincipalId &&
-                a.Kind == "watchlist_run_started" && a.Detail == snapshot, ct))
-                throw Conflict("This watchlist run does not match the current screen.");
-            return;
-        }
         if (input.Shortlist.AvailableCount != 0 && !await db.Set<WatchlistBudgetReservation>().AsNoTracking()
             .AnyAsync(r => r.PortfolioId == row.Id && r.TargetSession == input.Next.Date
                 && r.ActorId == actor.PrincipalId && r.SnapshotId == snapshot, ct))
@@ -156,7 +140,7 @@ public sealed partial class PortfolioService
     public async Task<object> PlanningFinalistsAsync(PortfolioActor actor, Guid id, PlanningFinalistsRequest request,
         SwingPortfolioContextService source, CancellationToken ct, DateOnly? scheduledSession = null)
     {
-        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct, interactiveWatchlist: scheduledSession is null);
+        var (row, input, now) = await ReadScreenInputAsync(actor, id, source, scheduledSession, ct);
         ValidateFinalistTickers(request.Tickers);
         var snapshot = input.Snapshot(row.Revision, scheduledSession);
         var accepted = await AcceptedPlanAsync(row, input, ct);
@@ -169,12 +153,11 @@ public sealed partial class PortfolioService
     }
 
     private async Task<object> FinalistContextAsync(PortfolioActor actor, PaperPortfolio row, PlanningInput input,
-        DateTimeOffset now, string snapshot, IReadOnlyList<string> tickers, CancellationToken ct, PortfolioPlan? previewOf = null)
+        DateTimeOffset now, string snapshot, IReadOnlyList<string> tickers, CancellationToken ct)
     {
         var id = row.Id;
         var candidates = ScopeFinalists(input.Shortlist.Candidates, tickers);
-        if (previewOf is null) await RequireScreenReservationAsync(actor, row, input, snapshot, ct);
-        else await RequirePreviewPermitAsync(actor, row, input, previewOf, snapshot, now, ct);
+        await RequireScreenReservationAsync(actor, row, input, snapshot, ct);
         var summary = await SummaryAsync(row, ct);
         var open = await PlanningHoldingsAsync(row, input.Previous, now, ct);
         var theses = await PositionThesesAsync(row, open.Select(h => h.Position), ct);

@@ -78,9 +78,9 @@ BEGIN TRY
     IF EXISTS
     (
         SELECT 1
-        FROM portfolio.TelegramOutbox AS o WITH (UPDLOCK, HOLDLOCK)
+        FROM portfolio.NotificationParts AS o WITH (UPDLOCK, HOLDLOCK)
         JOIN @Targets AS t ON t.PortfolioId = o.PortfolioId
-        WHERE o.Kind = 'swing' AND o.Status IN ('pending', 'claimed', 'sending')
+        WHERE o.Status IN ('pending', 'sending')
     )
         THROW 51000, 'Reset stopped: a Swing Telegram delivery is pending or in flight; resolve it and rerun.', 1;
 
@@ -104,9 +104,9 @@ BEGIN TRY
         (SELECT COUNT_BIG(*) FROM portfolio.SwingEntryTheses AS s
          WHERE s.PortfolioId = t.PortfolioId
            AND (s.FilledPositionId IS NOT NULL OR s.ReplacePositionId IS NOT NULL)) AS ThesisPositionLinksToClear,
-        (SELECT COUNT_BIG(*) FROM portfolio.TelegramOutbox AS o
-         WHERE o.PortfolioId = t.PortfolioId AND o.Kind = 'swing') AS SwingOutboxRowsPreserved,
-        (SELECT COUNT_BIG(*) FROM portfolio.SwingScheduleJobs AS j
+        (SELECT COUNT_BIG(*) FROM portfolio.NotificationParts AS o
+         WHERE o.PortfolioId = t.PortfolioId) AS NotificationPartsPreserved,
+        (SELECT COUNT_BIG(*) FROM portfolio.WorkerJobs AS j
          WHERE j.PortfolioId = t.PortfolioId) AS ScheduleHistoryRowsPreserved
     FROM @Targets AS t
     JOIN @OpeningCapital AS opening ON opening.PortfolioId = t.PortfolioId
@@ -172,7 +172,7 @@ BEGIN TRY
     ORDER BY t.Market;
 
     COMMIT TRANSACTION;
-    PRINT 'Swing paper state reset committed. Watchlist and plan rows/statuses, schedule history, settings, and Telegram outbox were preserved.';
+    PRINT 'Swing paper state reset committed. Watchlist and plan rows/statuses, job history, settings, and Telegram notifications were preserved.';
 END TRY
 BEGIN CATCH
     IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;

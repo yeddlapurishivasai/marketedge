@@ -72,7 +72,6 @@ public class MarketEdgeDbContext : DbContext
         modelBuilder.Entity<BrokerAccount>().HasIndex(x => new { x.TenantId, x.OwnerId, x.Market })
             .IsUnique().HasFilter("[IsDataDefault] = 1");
         modelBuilder.ConfigurePortfolios();
-        modelBuilder.ConfigureTelegramSettings();
         modelBuilder.Entity<IndianSector>()
             .HasMany(s => s.Stocks)
             .WithOne(st => st.Sector)

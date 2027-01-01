@@ -1,0 +1,67 @@
+{
+  "gateway": {
+    "mode": "local",
+    "bind": "loopback",
+    "publicOrigin": "${MEC_ORIGIN}",
+    "trustedProxies": ["127.0.0.1"],
+    "controlUi": { "allowedOrigins": ["${MEC_ORIGIN}"] },
+    "auth": {
+      "mode": "trusted-proxy",
+      "trustedProxy": {
+        "allowLoopback": true,
+        "userHeader": "x-mec-user",
+        "requiredHeaders": ["x-forwarded-host", "x-forwarded-proto"],
+        "allowUsers": ["mec-owner"],
+        "deviceAutoApprove": { "enabled": true, "scopes": ["operator.read", "operator.write"] }
+      },
+      "identityScopes": { "mec-owner": ["operator.admin"] }
+    },
+    "cliAgents": { "enabled": false },
+    "terminal": { "enabled": false },
+    "uploads": { "enabled": false }
+  },
+  "models": {
+    "mode": "replace",
+    "providers": {
+      "microsoft-foundry": {
+        "baseUrl": "${MEC_FOUNDRY_BASE_URL}",
+        "api": "openai-responses",
+        "apiKey": { "source": "env", "provider": "default", "id": "MEC_FOUNDRY_KEY" },
+        "models": [
+          { "id": "gpt-6-sol", "name": "gpt-6-sol", "reasoning": true },
+          { "id": "gpt-6.3-astra", "name": "gpt-6.3-astra", "reasoning": true }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": { "primary": "microsoft-foundry/gpt-6-sol", "fallbacks": [] },
+      "utilityModel": "",
+      "models": {
+        "microsoft-foundry/gpt-6-sol": { "alias": "Sol" },
+        "microsoft-foundry/gpt-6.3-astra": { "alias": "Astra" }
+      },
+      "modelPolicy": { "allow": ["microsoft-foundry/gpt-6-sol", "microsoft-foundry/gpt-6.3-astra"] },
+      "skipBootstrap": true,
+      "skills": []
+    },
+    "entries": { "main": { "name": "Market Research" } }
+  },
+  "mcp": {
+    "servers": {
+      "thewrap": {
+        "url": "https://mcp.thewrap.in/mcp",
+        "transport": "streamable-http",
+        "auth": "oauth",
+        "oauth": { "scope": "read" }
+      }
+    }
+  },
+  "tools": {
+    "profile": "minimal",
+    "alsoAllow": ["bundle-mcp"],
+    "deny": ["gateway", "session_status", "message", "group:runtime", "group:fs", "group:automation"],
+    "elevated": { "enabled": false }
+  }
+}

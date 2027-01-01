@@ -9,6 +9,4 @@ Invoke-RestMethod 'http://localhost:5062/api/us/swing-shadow/readiness?session=2
 
 The date is the requested exchange-local session date, not the current UTC date. The result reports the latest completed Stage 2 job for the market (not pinned to the requested session), well-formed daily bar row counts for the date, recorded long-side hits from completed scanner jobs, and a regime snapshot for that exact date if present. A positive hit count is stored evidence, not proof the scan covered the correct universe. A zero count with `coverage: "unknown"` must not be interpreted as a complete no-hit result.
 
-`prerequisitesReady` is always `false` for this legacy evidence probe. It is not a gate for the Claw planner. The planner uses the separate [available session data](./SwingPortfolioContext.md) path. This endpoint does not verify bar finality or per-symbol scanner coverage, enqueue jobs, download prices, talk to a model, change data, or call a broker.
-
-See the [Long Swing shadow runner](../src/MarketEdge.Claw/README.md) for the offline workflow using synthetic or separately prepared snapshots.
+`prerequisitesReady` is always `false` for this diagnostic probe. It does not gate the portfolio worker, which uses [available session data](./SwingPortfolioContext.md). This endpoint does not verify bar finality or per-symbol scanner coverage, enqueue jobs, download prices, talk to a model, change data, or call a broker.

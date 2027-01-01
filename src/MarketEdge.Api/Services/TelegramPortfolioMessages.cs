@@ -39,10 +39,36 @@ internal static class TelegramPortfolioMessages
     internal static string RankedSymbols(IReadOnlyList<string> tickers) => tickers.Count == 0 ? "None." :
         string.Join("\n", tickers.Select((ticker, i) => FormattableString.Invariant($"{i + 1}. {ticker}")));
 
-    internal static string Watchlist(string market, DateOnly? session, IReadOnlyList<string> tickers, bool preview) =>
-        FormattableString.Invariant($"**[{(market == "india" ? "India" : "US")} Swing] {(preview ? "Unpublished watchlist preview" : "Current watchlist")}**")
+    internal static string Watchlist(string market, DateOnly? session, IReadOnlyList<string> tickers) =>
+        FormattableString.Invariant($"**[{(market == "india" ? "India" : "US")} Swing] Current watchlist**")
         + FormattableString.Invariant($"\nSession: {session?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "Next trading day"}\n\n**Stocks ({tickers.Count})**\n")
         + RankedSymbols(tickers);
+
+    internal const string ReviewComplete = "\n\n**Nightly review complete**\nPriority is not a buy order; fresh entry-band, cash and risk checks still apply.";
+
+    internal static string ReviewDetails(WatchlistReviewResult result) =>
+        (result.ReviewedTickers is { } reviewed
+            ? $"\n\n**Chart-reviewed new finalists ({reviewed.Count})**\n" + RankedSymbols(reviewed) : "")
+        + "\n\n**Nightly review**\n" + PortfolioService.ReviewSummary(result)
+        + "\n\n**Priority**\n" + RankedSymbols(result.Priority)
+        + "\n\n**Waiting for retest (do not chase)**\n" + RankedSymbols(result.Waiting)
+        + "\n\n**Suspended**\n" + RankedSymbols(result.Suspended)
+        + "\n\n**Retired**\n" + RankedSymbols(result.Retired)
+        + "\n\n**Review unavailable (entry blocked)**\n" + RankedSymbols(result.Unavailable);
+
+    internal static string FormatWatchlistRunSummary(TelegramWatchlistRunSummary? summary)
+    {
+        if (summary is null)
+            return "**Run summary**\nCounts unavailable for this run.\n\n**AI-shortlisted finalists**\nUnavailable."
+                + "\n\n**Selected for watchlist**\nSee current watchlist above.";
+        var shortlisted = PortfolioService.ValidateFinalistTickers(summary.ShortlistedTickers);
+        var selected = PortfolioService.ValidateFinalistTickers(summary.SelectedTickers);
+        if (summary.ScreenedCount is not { } screened || screened < shortlisted.Count || !selected.IsSubsetOf(shortlisted))
+            throw new PortfolioError(400, "Invalid watchlist run counts or selection.");
+        return FormattableString.Invariant($"**Run summary**\nLooked at: {screened}\nShortlisted: {shortlisted.Count}\nSelected: {selected.Count}")
+            + "\n\n**AI-shortlisted finalists**\n" + RankedSymbols(summary.ShortlistedTickers)
+            + "\n\n**Selected for watchlist this run**\n" + RankedSymbols(summary.SelectedTickers);
+    }
 
     internal static string WatchlistPlans(IReadOnlyList<TelegramWatchlistPlan> plans, string currency)
     {

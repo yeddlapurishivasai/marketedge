@@ -5,7 +5,7 @@ import { fetchSectors, fetchStocks, createSector, renameSector, deleteSector, de
 import { formatMarketCap } from './format';
 import { ThemeContext } from './theme';
 import {
-  Sun, Moon, ChevronLeft, Search, Plus, Pencil, Trash2, KeyRound,
+  Sun, Moon, ChevronLeft, Search, Plus, Pencil, Trash2, KeyRound, Bot,
   ArrowRightLeft, X, TrendingUp, LayoutGrid, BarChart3,
   IndianRupee, DollarSign, ChevronRight, Activity, Target, Database, Radar, LineChart, Gauge, BrainCircuit, Briefcase
 } from 'lucide-react';
@@ -25,6 +25,7 @@ import { ModelsPage, TelegramPage } from './pages/PortfolioCatalog';
 import AuthMenu from './auth/AuthMenu';
 import { useAuth } from './auth/AuthProvider';
 import UsersPage from './pages/UsersPage';
+import OpenClawPage from './pages/OpenClawPage';
 import './styles.css';
 
 // Theme context
@@ -73,7 +74,7 @@ function useToast() {
 
 // Nav bar
 function NavBar() {
-  const { canManage, enabled } = useAuth();
+  const { canManage, enabled, openClaw } = useAuth();
   const { theme, toggle } = useContext(ThemeContext);
   return (
     <header className="nav-header">
@@ -82,7 +83,10 @@ function NavBar() {
           <div className="nav-brand-icon"><TrendingUp size={18} /></div>
           <span className="nav-brand-text">MarketEdge</span>
         </NavLink>
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+          {openClaw && <NavLink to="/openclaw" className="btn btn-ghost openclaw-nav">
+            <Bot size={18} />OpenClaw
+          </NavLink>}
           <NavLink to="/india/brokers" className="btn btn-ghost broker-nav" title="Broker Login" aria-label="Broker Login">
             <KeyRound size={18} /><span>Broker Login</span>
           </NavLink>
@@ -101,7 +105,7 @@ function NavBar() {
 }
 
 function App() {
-  const { canManage, enabled } = useAuth();
+  const { canManage, enabled, openClaw } = useAuth();
   return (
     <ThemeProvider>
       <BrowserRouter>
@@ -109,6 +113,7 @@ function App() {
           <NavBar />
           <Routes>
             <Route path="/" element={<Home />} />
+            <Route path="/openclaw" element={openClaw ? <OpenClawPage links={openClaw} /> : <Navigate to="/" replace />} />
             <Route path="/portfolios" element={<Navigate to="/" replace />} />
             <Route path="/models" element={canManage ? <ModelsPage /> : <Navigate to="/" replace />} />
             <Route path="/telegram" element={canManage ? <TelegramPage /> : <Navigate to="/" replace />} />

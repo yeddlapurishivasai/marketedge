@@ -39,12 +39,12 @@ public sealed class BrokerCandles(BrokerSessions sessions, IKiteSwingCandleClien
 
 public sealed partial class PortfolioService
 {
-    internal async Task<PortfolioObservedPrice?> ReadBrokerCandleAsync(PortfolioActor agent, Guid id, string ticker,
-        DateTimeOffset windowEnd, BrokerCandles candles, CancellationToken ct, bool ownerCommand = false)
+    private async Task<PortfolioObservedPrice?> ReadBrokerCandleAsync(PortfolioActor actor, Guid id, string ticker,
+        DateTimeOffset windowEnd, BrokerCandles candles, CancellationToken ct)
     {
         var portfolio = await db.Set<PaperPortfolio>().AsNoTracking()
-            .SingleOrDefaultAsync(p => p.Id == id && p.TenantId == agent.TenantId, ct) ?? throw Missing();
-        await AuthorizeAsync(portfolio, agent, ownerCommand ? "manualPaperRun" : "execute", ct);
+            .SingleOrDefaultAsync(p => p.Id == id && p.TenantId == actor.TenantId, ct) ?? throw Missing();
+        await AuthorizeAsync(portfolio, actor, "manualPaperRun", ct);
         if (portfolio.Archived || portfolio.Market != "india" || portfolio.Strategy != "long_swing") throw Missing();
         if (!ValidTicker(ticker) || !char.IsAsciiLetterOrDigit(ticker[0])) throw Invalid("Invalid NSE symbol.");
 
@@ -61,8 +61,7 @@ public sealed partial class PortfolioService
                              select item.Id).AnyAsync(ct))
             throw Missing();
 
-        // The broker connection belongs to the portfolio owner, not to the app making the tool call.
-        var quote = await candles.ReadAsync(new(portfolio.TenantId, portfolio.OwnerId), ticker, windowEnd, ct, agent.Worker?.AccountId);
+        var quote = await candles.ReadAsync(new(portfolio.TenantId, portfolio.OwnerId), ticker, windowEnd, ct, actor.Worker?.AccountId);
         var finished = clock.GetUtcNow();
         var deadline = windowEnd == session.Close ? session.Close.AddMinutes(5) : session.Close;
         if (finished < now || finished >= deadline || windowEnd != PaperEvaluationWindow(session, finished))
