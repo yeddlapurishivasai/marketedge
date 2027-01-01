@@ -533,6 +533,9 @@ Typical "fresh database" flow:
 
 ### 3. Publish API + UI and both workers — `deploy-apps.ps1`
 
+The optional [owner-only OpenClaw integration](Mec.md) is a separate Container
+App. The normal app deployment does not provision it or enable its UI tab.
+
 Publishes application code only (no database). The API publish builds the React frontend and
 bundles it into `wwwroot`. The Python worker and .NET portfolio worker are deployed
 independently. Use `-PortfolioWorkerAppName` to

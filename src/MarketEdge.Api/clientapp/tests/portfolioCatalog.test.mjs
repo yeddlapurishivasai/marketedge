@@ -17,6 +17,24 @@ function load(file, modules = {}) {
   return sandbox.exports;
 }
 
+test('OpenClaw launches settings and chat separately without sharing the MarketEdge tab', () => {
+  const { default: OpenClawPage } = load('pages/OpenClawPage.tsx', {
+    'react/jsx-runtime': jsxRuntime,
+    'lucide-react': { Bot: 'span', ExternalLink: 'span', Link2: 'span', MessagesSquare: 'span' },
+  });
+  const login = 'https://mec02.fixture.centralindia.azurecontainerapps.io/.auth/login/aad?post_login_redirect_uri=';
+  const links = { connect: login + '/settings/mcp', chat: login + '/chat' };
+  const html = renderToStaticMarkup(OpenClawPage({ links }));
+  const anchors = [...html.matchAll(/<a (.*?)>(.*?)<\/a>/g)];
+  assert.equal(anchors.length, 2);
+  for (const [url, label] of [[links.connect, 'Connect TheWrap'], [links.chat, 'Open Chat']]) {
+    const link = anchors.find(([, , text]) => text.includes(label));
+    assert.ok(link?.[1].includes(`href="${url}"`));
+    assert.match(link[1], /target="_blank"/);
+    assert.match(link[1], /rel="noopener noreferrer"/);
+  }
+});
+
 const model = {
   id: 'm', version: 3, name: 'Swing', enabled: true, keyConfigured: true,
   endpoint: 'https://example.openai.azure.com/openai/v1/responses', deployment: 'example',

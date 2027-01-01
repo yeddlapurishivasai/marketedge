@@ -279,6 +279,16 @@ body {
 }
 
 /* Market menu */
+.openclaw-nav, .openclaw-page .menu-card { text-decoration: none; color: inherit; }
+.openclaw-nav.active { color: var(--primary-dark); background: var(--primary-light); }
+.openclaw-page .menu-grid { width: 100%; max-width: 800px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.openclaw-page .menu-card { text-align: left; align-items: flex-start; }
+.openclaw-page h2 { font-size: 1.05rem; margin-bottom: 6px; }
+.openclaw-page h2 svg { color: var(--primary); }
+.openclaw-page .menu-card-text p, .openclaw-notes { color: var(--text-secondary); font-size: .9rem; }
+.openclaw-notes { max-width: 680px; margin-top: 24px; }
+.openclaw-notes p + p { margin-top: 8px; }
+
 .menu-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

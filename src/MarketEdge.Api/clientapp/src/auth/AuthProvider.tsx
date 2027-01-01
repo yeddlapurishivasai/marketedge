@@ -19,6 +19,7 @@ export interface AuthState {
   /** True when Azure Entra auth is active; false when disabled via config. */
   enabled: boolean;
   canManage: boolean;
+  openClaw?: { connect: string; chat: string };
   accountId?: string;
   name: string | null;
   username: string | null;
@@ -147,7 +148,7 @@ function AuthedShell({ children }: { children: ReactNode }) {
   const { instance, accounts } = useMsal();
   const account = instance.getActiveAccount() ?? accounts[0] ?? null;
   const key = account && `${account.tenantId}:${account.localAccountId}`;
-  const [access, setAccess] = useState<{ key: string; role?: 'Admin' | 'User'; error?: string }>();
+  const [access, setAccess] = useState<{ key: string; role?: 'Admin' | 'User'; openClaw?: AuthState['openClaw']; error?: string }>();
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
@@ -159,9 +160,11 @@ function AuthedShell({ children }: { children: ReactNode }) {
           return;
         }
         if (!response.ok) throw new Error('Access check failed');
-        const { applicationRole } = await response.json();
+        const { applicationRole, openClaw } = await response.json();
         if (applicationRole !== 'Admin' && applicationRole !== 'User') throw new Error('Unknown role');
-        if (!controller.signal.aborted) setAccess({ key: id, role: applicationRole });
+        if (!controller.signal.aborted) setAccess({
+          key: id, role: applicationRole, openClaw: applicationRole === 'Admin' ? openClaw ?? undefined : undefined,
+        });
       } catch {
         if (!controller.signal.aborted) setAccess({ key: id, error: 'Cannot verify MarketEdge access. Reload to retry.' });
       }
@@ -177,14 +180,16 @@ function AuthedShell({ children }: { children: ReactNode }) {
     () => ({
       enabled: true,
       canManage: access?.role === 'Admin',
+      openClaw: access?.openClaw,
       accountId: account ? `${account.tenantId}:${account.localAccountId}` : undefined,
       name: account?.name ?? null,
       username: account?.username ?? null,
       signOut: () => {
+        setAccess(undefined);
         void instance.logoutRedirect();
       },
     }),
-    [instance, account, access?.role],
+    [instance, account, access?.role, access?.openClaw],
   );
 
   if (!key || access?.key !== key) return <AuthLoading />;
